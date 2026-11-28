@@ -1,0 +1,47 @@
+name: Offline Monte Carlo
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - scripts/monte_carlo.py
+      - .github/workflows/monte-carlo.yml
+  schedule:
+    - cron: '30 15 * * *'
+permissions:
+  contents: read
+concurrency:
+  group: offline-monte-carlo
+  cancel-in-progress: false
+jobs:
+  simulate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+      TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test simulation boundaries
+        run: |
+          python - <<'PY'
+          from scripts.monte_carlo import simulate
+          a=simulate([0.0]*50, runs=100)
+          b=simulate([1.0]*50, runs=100)
+          assert a['median_final_bankroll']==500
+          assert a['p05_final_bankroll']==500
+          assert a['median_max_drawdown']==500
+          assert b['median_final_bankroll']==1454.55
+          assert a['probability_of_ruin']==b['probability_of_ruin']==0
+          assert simulate([0.55]*50, runs=100)==simulate([0.55]*50, runs=100)
+          try:
+              simulate([0.5]*49)
+          except ValueError:
+              pass
+          else:
+              raise AssertionError('Insufficient history accepted')
+          PY
+      - name: Simulate and save results
+        run: python scripts/monte_carlo.py
