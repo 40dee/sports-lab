@@ -4830,6 +4830,26 @@ def render_fantasy_results(st, rows):
 
 def render_results_dashboard(wf, st):
     st.markdown('### Results')
+    with st.expander('Monte Carlo bankroll simulation', expanded=False):
+        try:
+            simulation = wf.store.get('monte_carlo_results', 'latest') or {}
+        except Exception:
+            simulation = {}
+            st.warning('Saved simulation results could not be loaded.')
+        if simulation:
+            a,b,c=st.columns(3)
+            a.metric('Median final bankroll', f"${simulation['median_final_bankroll']:,.2f}", border=True)
+            b.metric('5th percentile bankroll', f"${simulation['p05_final_bankroll']:,.2f}", border=True)
+            c.metric('Probability of ruin', f"{simulation['probability_of_ruin']:.1%}", border=True)
+            st.caption(f"{simulation['runs']:,} runs · {simulation['picks_per_run']} picks/run · "
+                       f"${simulation['starting_bankroll']:,} starting bankroll · ${simulation['stake']} stake · -110 odds")
+            st.caption(f"Eligible settled picks: {simulation['eligible_picks']:,} · "
+                       f"Median maximum drawdown: ${simulation['median_max_drawdown']:,.2f} · "
+                       f"Saved: {simulation['generated_at']}")
+            st.caption('Independent model-probability scenarios, not realized returns. '
+                       'Ruin is impossible with these fixed stakes and horizon. The 5th percentile is not maximum drawdown.')
+        else:
+            st.info('No saved Monte Carlo results yet. The offline GitHub Action generates them.')
     if st.session_state.get('results_view_tabs') == 'Fantasy':
         st.session_state['results_view_tabs'] = 'Overview'
     results_view = st.segmented_control(
