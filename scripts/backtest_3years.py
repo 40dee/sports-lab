@@ -32,6 +32,9 @@ STATS = ("PTS", "REB", "AST")
 COLUMNS = ("PLAYER_ID", "GAME_ID", "GAME_DATE", "MIN", *STATS)
 MC_RUNS = 10000
 MC_VARIANT = "market_proxy_mc"
+HYBRID_VARIANT = "hybrid"
+EXPECTED_COUNTS = {"PTS": 70846, "REB": 70393, "AST": 70102}
+EXPECTED_HASHES = ("3f7c28a526b1e77dd0dc5b328bbefdb2babcc2cc6745120b906f1a39ae828151", "cd8abb9512e9c5d208aaae501973659868a1c5510b3d6808f8607845ce8d3276", "b21624db301fb724a6aa4a13c96b26b0968ec2cf3c235b24e9c3cca65347ff88")
 CACHE = Path(".cache/nba_backtest")
 
 
@@ -287,6 +290,8 @@ def main():
     print(f"Loaded {len(all_games):,} player-game rows", flush=True)
     for season, frame in zip(SEASONS, frames):
         print(f'{season} rows={len(frame)} sha256={hashlib.sha256(frame.to_csv(index=False).encode()).hexdigest()}')
+    if tuple(hashlib.sha256(f.to_csv(index=False).encode()).hexdigest() for f in frames) != EXPECTED_HASHES:
+        raise RuntimeError("Historical input hashes differ from reference run; exact replay not verified")
     results = run(all_games)
     keys = ['season', 'player', 'game_id', 'stat']
     common = results.groupby(keys)['variant'].nunique().reset_index(name='variants')
@@ -303,7 +308,23 @@ def main():
         print(f"Anchor {source}: n={len(group)} accuracy={group.win.mean():.4%} brier={np.mean((group.probability-group.win)**2):.6f}")
     print("User supplied reference: accuracy=56.35%, Brier=0.244 (cohort equivalence not assumed)")
     print("Same-line anchor experiment cannot establish moved-line variance edge or real-market profitability.")
-    results.to_csv('backtest_results.csv', index=False)
+    analytical = paired[paired.variant == "combined"]
+    hybrid = pd.concat([analytical[analytical.stat.isin(["PTS", "REB"])],
+                        mc[mc.stat.eq("AST")]], ignore_index=True).copy()
+    if hybrid.duplicated(keys).any() or hybrid.groupby("stat").size().to_dict() != EXPECTED_COUNTS:
+        raise RuntimeError("Hybrid cohort differs from reference counts or contains duplicates")
+    if set(map(tuple, hybrid[keys].to_numpy())) != set(map(tuple, analytical[keys].to_numpy())):
+        raise RuntimeError("Hybrid and analytical sample identities differ")
+    hybrid["source_variant"] = hybrid["variant"]
+    hybrid["variant"] = HYBRID_VARIANT
+    print("\n=== Hybrid (matched cohort) ===")
+    report(hybrid)
+    accuracy = float(hybrid.win.mean())
+    print(f"Hybrid wins={int(hybrid.win.sum())}/{len(hybrid)}")
+    print(f"Hybrid accuracy delta vs combined: {(accuracy-analytical.win.mean())*100:+.6f} pp")
+    print(f"Hybrid target 56.80% (unrounded): {'MET' if accuracy >= .568 else 'NOT MET'}")
+    print("Retrospective model selection; independent holdout validation required.")
+    pd.concat([results, hybrid], ignore_index=True).to_csv('backtest_results.csv', index=False)
 
 
 if __name__ == "__main__":
