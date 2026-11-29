@@ -11428,16 +11428,17 @@ def ui_board(page):
         if st.session_state.get('plays_sharp_sort') not in (None,'Highest sharp %','Model score'):
             st.session_state.pop('plays_sharp_sort',None)
         sharp_sort=st.segmented_control('Sort by',['Model score','Highest sharp %'],default='Model score',key='plays_sharp_sort',width='stretch') or 'Model score'
-    stat = st.segmented_control('Stat', ['All','Points','Rebounds','Assists','PRA','Fantasy Score'], default=st.session_state.get('mobile_stat_pills','All'), key='mobile_stat_pills',label_visibility='collapsed',width='stretch') or 'All'
+    stat = st.segmented_control('Stat', ['All','Points','Rebounds','Assists','PRA','3PM','Fantasy Score'], default=st.session_state.get('mobile_stat_pills','All'), key='mobile_stat_pills',label_visibility='collapsed',width='stretch') or 'All'
     kind='Fantasy' if stat=='Fantasy Score' else 'All'
     confidence_filter = direction_filter = 'All'
-    if kind == 'Fantasy':
-        confidence_filter = st.segmented_control('Confidence Filter',
-            ['All', 'Gold Zone (50-65%)', 'High Confidence (65%+)'],
-            default='All', key='plays_confidence_filter', width='stretch') or 'All'
-        st.caption('Confidence filters use saved model estimates, not guaranteed hit rates or sportsbook probabilities.')
     if page == 'Plays':
-        direction_filter = st.segmented_control('Direction', ['All', 'MORE', 'LESS'], default='MORE', key='plays_direction_filter_v2', width='stretch') or 'MORE'
+        if st.session_state.get('plays_edge_filter_v1') not in (None, 'Proven Edges', 'All'):
+            st.session_state.pop('plays_edge_filter_v1', None)
+        confidence_filter = st.segmented_control('Confidence Filter',
+            ['Proven Edges', 'All'], default='Proven Edges',
+            key='plays_edge_filter_v1', width='stretch') or 'Proven Edges'
+        st.caption('Proven Edges: 3PM, Fantasy MORE, or calibrated confidence below 50%. Historical screen, not a guarantee of future results.')
+        direction_filter = st.segmented_control('Direction', ['All', 'MORE', 'LESS'], default='All', key='plays_direction_filter_v3', width='stretch') or 'All'
     with st.expander('Filters & Search'):
         platform_options=['All', 'PrizePicks', 'Kalshi']+(['DraftKings'] if page=='Saved' else [])
         if st.session_state.get('mobile_platform_buttons') not in platform_options:st.session_state.pop('mobile_platform_buttons',None)
@@ -11466,7 +11467,7 @@ def ui_board(page):
         if platform != 'All' and str(card.get('Platform')).lower() != platform.lower():
             continue
         stat_columns=set(market_columns(card))
-        required={'Points':{'PTS'},'Rebounds':{'REB'},'Assists':{'AST'},'PRA':{'PTS','REB','AST'}}
+        required={'Points':{'PTS'},'Rebounds':{'REB'},'Assists':{'AST'},'PRA':{'PTS','REB','AST'},'3PM':{'FG3M'}}
         if stat=='Fantasy Score' and not fantasy_weights(card):continue
         if stat in required and (fantasy_weights(card) or stat_columns!=required[stat]):continue
         if search.strip() and search.strip().lower() not in ui_name(card['Player']).lower():
@@ -11490,22 +11491,19 @@ def ui_board(page):
         direction = str(result.get('direction') or '').upper()
         return direction in ('MORE', 'LESS') and (direction_filter == 'All' or direction == direction_filter)
     records = [card for card in records if matches_direction(card)]
-    if confidence_filter != 'All':
-        def matches_confidence(card):
+    if confidence_filter == 'Proven Edges':
+        from probability_calibration import display_probability
+        def matches_proven_edges(card):
             result = (saved_prediction(forecasts, card) or {}).get('result') or {}
-            raw = __import__('probability_calibration').display_probability(result)
-            if isinstance(raw, bool):
+            direction = str(result.get('direction') or '').upper()
+            if direction not in ('MORE', 'LESS'):
                 return False
-            try:
-                probability = float(raw)
-            except (TypeError, ValueError, OverflowError):
-                return False
-            if not math.isfinite(probability) or not 0 <= probability <= 1:
-                return False
-            if confidence_filter == 'Gold Zone (50-65%)':
-                return 0.50 <= probability <= 0.65
-            return probability >= 0.65
-        records = [card for card in records if matches_confidence(card)]
+            is_fantasy = bool(fantasy_weights(card))
+            probability = display_probability(result)
+            return ((not is_fantasy and set(market_columns(card)) == {'FG3M'})
+                    or (is_fantasy and direction == 'MORE')
+                    or (probability is not None and 0 <= probability < 0.50))
+        records = [card for card in records if matches_proven_edges(card)]
     sharp_infos={}
     if page=='Plays' and (market_filter!='All' or sharp_sort=='Highest sharp %'):
         # Narrow candidate rows once; exact semantic matching still happens in engine_no_vig.
@@ -11899,10 +11897,10 @@ def render_native_kalshi_refresh():
 # trailing blocks. Only the lightweight status poll is a timed fragment.
 def render_app_pages():
     st.markdown("## ▥ SPORTS :green[LAB]")
-    if st.session_state.get('sports_lab_page_buttons') in ('Saved','Fantasy') or st.session_state.get('sports_lab_page') in ('Saved','Fantasy'):
+    if st.session_state.get('sports_lab_page_buttons') in ('Saved','Fantasy','Combos') or st.session_state.get('sports_lab_page') in ('Saved','Fantasy','Combos'):
         st.session_state['sports_lab_page_buttons']='Plays'
         st.session_state['sports_lab_page']='Plays'
-    app_page = (st.segmented_control("Navigation", ["Plays", "Combos", "Results", "Settings"], default=st.session_state.get("sports_lab_page", "Plays"), key="sports_lab_page_buttons", label_visibility="collapsed", width="stretch") or "Plays")
+    app_page = (st.segmented_control("Navigation", ["Plays", "Results", "Settings"], default=st.session_state.get("sports_lab_page", "Plays"), key="sports_lab_page_buttons", label_visibility="collapsed", width="stretch") or "Plays")
     if app_page!="Settings":render_live_board_status(workflow.store,st,detailed=False)
     st.session_state["sports_lab_page"] = app_page
     if st.session_state.get("last_ui_page") != app_page:
