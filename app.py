@@ -4329,7 +4329,7 @@ def preparation_panel(wf, st, rows):
                 [('Imported','imported'),('Ready','ready'),('Pending','upcoming_pending'),
                  ('Unavailable','upcoming_unavailable'),('Missed Start','missed_start')]])
             st.caption('Missed starts remain counted. Provider completeness is reported separately below.')
-    st.caption('The scheduled worker imports today’s lines and calculates them automatically when configured. This button resumes calculations using saved lines without a paid refresh.')
+    st.caption('The automated worker targets a pull 75 minutes before the first game of the selected slate (main afternoon slate when prioritized; otherwise the earliest upcoming game). Scheduled runs may start later. This button resumes calculations using saved lines without a paid refresh.')
     auto = wf.store.get('automation', slate_day()) or {}
     if auto:
         cap = auto.get('feed_cap', 10)
