@@ -4865,8 +4865,150 @@ def render_fantasy_results(st, rows):
     st.caption(f'Brier score uses {int(valid.sum())} settled picks with valid frozen probabilities. Pushes, pending, DNP and excluded picks do not count toward hit rate. No paid requests.')
 
 
+SHADOW_VERSION = "hybrid-proxy-v1"
+SHADOW_LIMIT = 500
+
+def shadow_comparison(store):
+    """Read paired grades only; never generate predictions in the browser."""
+    rows = store.query(
+        "SELECT s.payload,g.payload FROM sports_records s JOIN sports_records g "
+        "ON g.namespace=? AND g.key=s.key WHERE s.namespace=?",
+        ("grade", "shadow_hybrid"), True)
+    pairs = []
+    for sp, gp in rows:
+        shadow, grade = json.loads(sp), json.loads(gp)
+        if shadow.get("version") != SHADOW_VERSION or grade.get("outcome") not in ("WIN","LOSS"):
+            continue
+        try:
+            actual = float(grade["actual"])
+            line = float(shadow["line"])
+            if not math.isfinite(actual) or abs(actual-line)<1e-9:
+                continue
+            if not (utc_timestamp(shadow["frozen_at"]) < utc_timestamp(shadow["start"]) <= utc_timestamp(grade["graded_at"])):
+                continue
+            a = int((actual>line)==(shadow["analytical_direction"]=="MORE"))
+            h = int((actual>line)==(shadow["hybrid_direction"]=="MORE"))
+            if a != int(grade["outcome"]=="WIN"):
+                continue
+            pairs.append(dict(shadow, analytical_win=a, hybrid_win=h, graded_at=grade["graded_at"]))
+        except (KeyError, TypeError, ValueError):
+            continue
+    pairs.sort(key=lambda x:(utc_timestamp(x["graded_at"]), x["forecast_id"]))
+    return pairs[:SHADOW_LIMIT]
+
+def shadow_capture(wf):
+    """CLI-only shadow experiment using immutable pregame forecasts and saved history."""
+    from scripts.backtest_3years import bayesian_probability
+    store = wf.store
+    if len(shadow_comparison(store)) >= SHADOW_LIMIT:
+        return {"state":"complete"}
+    current = pd.Timestamp.now(tz="UTC")
+    board = store.get("board","board") or {}
+    scan = utc_timestamp(board.get("v4_scan_at"))
+    if pd.isna(scan) or slate_day(scan)!=slate_day(current):
+        return {"state":"no_current_board"}
+    existing = dict(store.items("shadow_hybrid"))
+    index = forecast_index(saved_forecast_records(store, reference=current))
+    counts = {"saved":0,"skipped":0,"existing":0}
+    for card in preparation_rows(board.get("v4_rows") or []):
+        if str(card.get("Platform","")).lower()!="prizepicks":
+            continue
+        cols = wf.e["market_columns"](card)
+        if cols not in (["PTS"],["REB"],["AST"]) or wf.e.get("fantasy_weights",lambda c:None)(card):
+            continue
+        frozen = saved_prediction(index,card)
+        if not frozen:
+            continue
+        key = frozen["id"]
+        if key in existing:
+            counts["existing"]+=1
+            continue
+        try:
+            fc = frozen["card"]
+            result = frozen["result"]
+            start = utc_timestamp(fc["Start (UTC)"])
+            created = utc_timestamp(frozen["created_at"])
+            if pd.isna(start) or pd.isna(created) or not created < start or start <= pd.Timestamp.now(tz="UTC"):
+                continue
+            if not pick_is_selectable(card,result) or result["direction"] not in ("MORE","LESS"):
+                continue
+            if set(pick_offered_sides(card) or []) != {"MORE","LESS"}:
+                continue
+            if float(fc["Line"]) != float(card["Line"]):
+                continue
+            line = float(fc["Line"])
+            if not math.isfinite(line) or line<=0:
+                continue
+            ap = float(display_probability(result))
+            if not math.isfinite(ap) or not 0<=ap<=1:
+                continue
+            direction, hp = result["direction"], ap
+            method = "analytical"
+            extra = {}
+            if cols==["AST"]:
+                history = result.get("games")
+                if isinstance(history,dict) and history.get("source_ref"):
+                    history = (store.get("source",history["source_ref"]) or {}).get("data")
+                if not isinstance(history,list):
+                    raise ValueError("missing history")
+                frame = pd.DataFrame(history)
+                dates = pd.to_datetime(frame["GAME_DATE"],utc=True,errors="coerce")
+                if dates.isna().any() or (dates>=created).any():
+                    raise ValueError("invalid history dates")
+                frame = frame.assign(_date=dates).sort_values("_date",ascending=False)
+                if "GAME_ID" in frame:
+                    frame = frame.drop_duplicates("GAME_ID")
+                values = pd.to_numeric(frame["AST"],errors="coerce").head(15)
+                if len(values)!=15 or not np.isfinite(values).all() or (values<0).any():
+                    raise ValueError("insufficient history")
+                seed = int(hashlib.sha256((SHADOW_VERSION+key).encode()).hexdigest()[:16],16)
+                direction,hp,exact,draws,method = bayesian_probability(values,line,line,np.random.default_rng(seed))
+                extra = {"runs":10000,"exact_more":exact,"mc_more":int(draws[0]),"mc_less":int(draws[1]),"mc_push":int(draws[2]),"anchor":"target_line","history_games":15}
+            stamp = now()
+            if utc_timestamp(stamp)>=start:
+                continue
+            record = dict(version=SHADOW_VERSION,forecast_id=key,stat=cols[0],line=line,
+                          start=start.isoformat(),frozen_at=stamp,analytical_created_at=frozen["created_at"],
+                          analytical_direction=result["direction"],analytical_probability=ap,
+                          hybrid_direction=direction,hybrid_probability=float(hp),method=method,**extra)
+            store.put("shadow_hybrid",key,record,immutable=True)
+            existing[key]=record
+            counts["saved"]+=1
+        except (ValueError,KeyError,TypeError,OverflowError,ZeroDivisionError) as error:
+            counts["skipped"]+=1
+            print("SHADOW_SKIP",key,type(error).__name__,flush=True)
+    return counts
+
+def render_shadow_comparison(store, st):
+    with st.expander("Shadow Model Comparison", expanded=False):
+        try:
+            pairs = shadow_comparison(store)
+        except Exception:
+            st.warning("Shadow comparison unavailable; saved forecasts preserved.")
+            return
+        st.progress(len(pairs)/SHADOW_LIMIT)
+        st.caption(f"{len(pairs)}/{SHADOW_LIMIT} matched settled picks · pregame only · proxy-anchor research")
+        if not pairs:
+            st.info("Waiting for paired shadow forecasts to settle.")
+            return
+        for label, group in (("Overall",pairs),("AST only",[p for p in pairs if p["stat"]=="AST"])):
+            if not group:
+                continue
+            st.markdown(f"**{label} — {len(group)} picks**")
+            a,b=st.columns(2)
+            for column, name, prefix in ((a,"Analytical","analytical"),(b,"Hybrid","hybrid")):
+                accuracy=np.mean([p[prefix+"_win"] for p in group])
+                brier=np.mean([(p[prefix+"_probability"]-p[prefix+"_win"])**2 for p in group])
+                column.metric(name,f"{accuracy:.2%}")
+                column.caption(f"Brier: {brier:.6f}")
+            h=sum(p["hybrid_win"]>p["analytical_win"] for p in group)
+            a_only=sum(p["analytical_win"]>p["hybrid_win"] for p in group)
+            st.caption(f"Hybrid-only correct: {h} · Analytical-only correct: {a_only}")
+        st.caption("500 settled picks are a research checkpoint, not proof of superiority. No live picks are changed.")
+
 def render_results_dashboard(wf, st):
     st.markdown('### Results')
+    render_shadow_comparison(wf.store, st)
     with st.expander('Monte Carlo bankroll simulation', expanded=False):
         try:
             simulation = wf.store.get('monte_carlo_results', 'latest') or {}
@@ -10630,6 +10772,10 @@ if '--auto-board' in sys.argv:
                   'capture_state',capture_state,flush=True)
         report = daily_cached_board_run(workflow,capture_due=explicit_refresh or not scheduled)
         print(encode(report))
+        try:
+            print('SHADOW_HYBRID',encode(shadow_capture(workflow)),flush=True)
+        except Exception as error:
+            print('::warning::Shadow capture failed: '+type(error).__name__,flush=True)
         coverage = report.get('coverage') or {}
         if report.get('feed_partial') or report.get('fantasy_partial'):
             print('::warning::Provider feed is incomplete. A successful worker run does not confirm full slate coverage.', flush=True)
