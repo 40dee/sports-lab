@@ -325,7 +325,7 @@ class Store:
                     return ('jsonb_build_object' if postgres else 'json_object')+'('+','.join(pairs)+')'
                 fields=projection(('id','created_at','event_id'))
                 card=projection(card_fields,'card')
-                result=projection(('direction','projection','selection_allowed','tie','estimated_hit_probability','market'),'result')
+                result=projection(('direction','projection','selection_allowed','tie','estimated_hit_probability','raw_p_more','raw_p_less','calibrated_probability','market'),'result')
                 if postgres:
                     expression="("+fields+" || jsonb_build_object('card',"+card+",'result',"+result+"))::text"
                 else:
@@ -2394,6 +2394,11 @@ class Workflow:
             else None
         )
 
+        from probability_calibration import raw_probability, display_probability
+        result["legacy_estimated_hit_probability"] = result["estimated_hit_probability"]
+        result["estimated_hit_probability"] = raw_probability(result)
+        result["calibrated_probability"] = display_probability(result)
+
         for source_field in (
             "advanced",
             "position_data",
@@ -3444,7 +3449,8 @@ class Workflow:
                 "Line": card["Line"],
                 "Pick": result["direction"],
                 "Projection": result["projection"],
-                "Estimated hit probability": result.get("estimated_hit_probability"),
+                "Estimated hit probability": __import__("probability_calibration").display_probability(result),
+                "Raw hit probability": __import__("probability_calibration").raw_probability(result),
                 "Market": result.get("market"),
                 "Available sides": card.get("Available Sides"),
                 "Actual": (
@@ -8136,10 +8142,10 @@ def render_calculated_pick(history, card, season):
         f"Matchup position: **{position}**"
     )
 
-    if result.get("estimated_hit_probability") is not None:
+    if __import__("probability_calibration").display_probability(result) is not None:
         st.write(
-            "**Estimated hit probability:** "
-            f"{result['estimated_hit_probability']:.1%} · "
+            "**Calibrated hit probability:** "
+            f"{__import__('probability_calibration').display_probability(result):.1%} · "
             f"{result.get('probability_sample_games', 0)} recent games"
         )
         st.caption(result.get(
@@ -10907,7 +10913,7 @@ def ui_card(card, frozen):
     health = ((workflow_store.get('health', slate_day()) or {}).get('players') or {}).get(player_health_key(card)) or {}
     direction = str(result.get('direction') or '').upper()
     projection = ui_number(result.get('projection'))
-    probability = ui_number(result.get('estimated_hit_probability'))
+    probability = ui_number(__import__('probability_calibration').display_probability(result))
     photo = ui_photo(frozen)
     name = ui_name(card.get('Player', 'Unknown player'))
     portrait = (f'<img class="sl-photo" src="{ui_text(photo)}" alt="Player portrait">'
@@ -11277,7 +11283,7 @@ def ui_detail(card, forecasts, selection_key='selected_prop_card', back_label='�
         if not pick_is_selectable(card, result):
             side = model_direction_label(result)
         projection = ui_number(result.get('projection'))
-        probability = ui_number(result.get('estimated_hit_probability'))
+        probability = ui_number(__import__('probability_calibration').display_probability(result))
         if not pick_is_selectable(card, result): probability = None
         st.markdown(ui_html(f'''<div class="sl-hero"><div class="sl-side {side_class}">{ui_text(side)} {line_text}</div>
         <div class="sl-proj"><small>Model projection</small><b>{f'{projection:.2f}' if projection is not None else '—'}</b></div>
@@ -11487,7 +11493,7 @@ def ui_board(page):
     if confidence_filter != 'All':
         def matches_confidence(card):
             result = (saved_prediction(forecasts, card) or {}).get('result') or {}
-            raw = result.get('estimated_hit_probability')
+            raw = __import__('probability_calibration').display_probability(result)
             if isinstance(raw, bool):
                 return False
             try:
