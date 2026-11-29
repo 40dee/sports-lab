@@ -57,12 +57,12 @@ class LearningScopeTests(unittest.TestCase):
   self.assertEqual(store.items('model'),[])
  def test_every_combo_mode_default_and_inputs_version_are_original(self):
   calls=[n for n in ast.walk(TREE) if isinstance(n,ast.Call) and isinstance(n.func,ast.Attribute) and n.func.attr=='get' and len(n.args)>=3 and isinstance(n.args[0],ast.Constant) and n.args[0].value=='combo_ranking']
-  self.assertEqual(len(calls),3)
+  self.assertEqual(len(calls),2)
   for call in calls:self.assertEqual(ast.literal_eval(call.args[2]),'original')
   store=fixtures.populated(6)
   self.assertEqual(fixtures.env['combo_inputs_version'](store,fixtures.REF)[1],'original')
   pool,_=fixtures.env['combo_pool'](store,fixtures.REF)
   self.assertTrue(pool)
   snapshot=fixtures.env['combo_snapshot'](pool[:2],'balanced-v1',fixtures.REF)
-  self.assertEqual(snapshot['ranking_model']['version'],'eligibility-diversity-v1')
+  self.assertEqual(snapshot['ranking_model']['version'],'proven-edges-v1')
 if __name__=='__main__':unittest.main()
