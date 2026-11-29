@@ -2,7 +2,9 @@
 import json
 import hashlib
 from datetime import datetime, timezone
-from zoneinfo import ZoneInfo
+from pathlib import Path
+import sys
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import numpy as np
 import pandas as pd
 from scripts.monte_carlo import query
@@ -72,7 +74,7 @@ def main():
     if not cards: raise SystemExit("No upcoming saved PrizePicks lines.")
     forecasts={}; last=""
     while True:
-        rows=query("""SELECT key,payload FROM sports_records WHERE namespace='forecast' AND key>? AND substr(json_extract(payload,'$.card."Start (UTC)"'),1,10) IN (?,?) ORDER BY key LIMIT 100""",(last,day,(current+pd.Timedelta(days=1)).date().isoformat() if current.date().isoformat()==day else current.date().isoformat()))
+        rows=query("""SELECT key,payload FROM sports_records WHERE namespace='forecast' AND key>? AND substr(json_extract(payload,'$.card."Start (UTC)"'),1,10) IN (?,?) ORDER BY key LIMIT 100""",(last,day,(pd.Timestamp(day)+pd.Timedelta(days=1)).date().isoformat()))
         if not rows: break
         for key,payload in rows:
             f=json.loads(payload); c=f.get("card") or {}
