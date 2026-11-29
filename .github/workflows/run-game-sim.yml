@@ -1,6 +1,12 @@
 name: Offline Game Monte Carlo
 on:
   workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: [market, historical]
+        default: market
+        required: true
 permissions:
   contents: read
 concurrency:
@@ -18,7 +24,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: pip install numpy pandas
+      - run: pip install -r requirements.txt scipy
       - name: Offline deterministic smoke tests
         run: |
           python - <<'PY'
@@ -36,7 +42,21 @@ jobs:
           p=probabilities(np.array([1,2,3]),2)
           assert p['more']==p['less']==p['push']==1 and p['conditional_more']==.5
           assert probabilities(np.array([2,2]),2)['conditional_more'] is None
+          from scripts.game_monte_carlo import market_distribution
+          a=market_distribution(h,cutoff,'2026-27',('PTS',),1.,20.5,.5,20.5,42)
+          assert abs(a['anchor_fit']-.5)<1e-8
+          assert abs(a['variance_delta'])<1e-8 and not a['variance_edge_candidate']
+          b=market_distribution(h,cutoff,'2026-27',('PTS',),1.,20,.55,18.5,42)
+          assert abs(b['anchor_fit']-.55)<1e-8
+          assert b['more']+b['less']+b['push']==10000
           print('Game simulation smoke tests passed')
           PY
       - name: Simulate saved pregame board
-        run: python scripts/game_monte_carlo.py
+        env:
+          SIM_MODE: ${{ inputs.mode }}
+        run: |
+          if [ "$SIM_MODE" = market ]; then
+            python scripts/game_monte_carlo.py --market
+          else
+            python scripts/game_monte_carlo.py
+          fi
