@@ -30,6 +30,8 @@ VARIANTS = (("baseline", 1.0, False), ("pts_only", .95, False),
 SEASONS = ("2022-23", "2023-24", "2024-25")
 STATS = ("PTS", "REB", "AST")
 COLUMNS = ("PLAYER_ID", "GAME_ID", "GAME_DATE", "MIN", *STATS)
+MC_RUNS = 10000
+MC_VARIANT = "market_proxy_mc"
 CACHE = Path(".cache/nba_backtest")
 
 
@@ -85,6 +87,10 @@ def normalize_box_scores(raw: pd.DataFrame, season: str) -> pd.DataFrame:
         raise ValueError(f"CSV for {season} missing required {sorted(missing)}; "
                          f"available columns: {sorted(frame.columns)}")
     out = frame[list(COLUMNS)].copy()
+    # Only explicitly named player-stat closing lines; never use team spreads/totals.
+    for stat in STATS:
+        name = next((c for c in (f"{stat.lower()}_closing_line", f"closing_{stat.lower()}_line", f"{stat.lower()}_vegas_line") if c in frame.columns), None)
+        out[f"{stat}_CLOSING"] = pd.to_numeric(frame[name], errors="coerce") if name else np.nan
     out["SEASON"] = season
     out["SYNTHETIC_DATE"] = synthetic
     out["GAME_DATE"] = pd.to_datetime(out["GAME_DATE"], utc=True, errors="coerce")
@@ -132,10 +138,48 @@ def load_season(season: str, refresh: bool = False) -> pd.DataFrame:
     return normalize_box_scores(raw, season)
 
 
+def bayesian_probability(recent, anchor, line, rng):
+    """Market-center proxy, not a posterior. Sample 10k independent outcomes."""
+    from scipy.stats import poisson, nbinom
+    values = np.asarray(recent, dtype=float)
+    variance = float(np.var(values, ddof=1))
+    if not np.isfinite(variance) or anchor <= 0:
+        raise ValueError("Invalid anchor or variance")
+    if anchor < 10:
+        # NB matches historical overdispersion; Poisson cannot match arbitrary variance.
+        if variance > anchor:
+            size = anchor**2 / (variance-anchor)
+            dist = nbinom(size, size/(size+anchor))
+        else:
+            dist = poisson(anchor)
+        more = float(dist.sf(math.floor(line)))
+        less = float(dist.cdf(math.ceil(line)-1))
+        method = "negative-binomial" if variance > anchor else "poisson"
+    else:
+        sd = max(.5, math.sqrt(variance))
+        # Rounded nonnegative normal counts; continuity correction handles pushes.
+        more = .5 * math.erfc((math.floor(line)+.5-anchor)/(sd*math.sqrt(2)))
+        less = .5 * math.erfc((anchor-math.ceil(line)+.5)/(sd*math.sqrt(2)))
+        method = "rounded-normal"
+    push = max(0.,1-more-less)
+    # Multinomial counts are exactly equivalent to 10,000 independent draws
+    # classified as over, under or push; no need to materialize 2 billion scores.
+    counts = rng.multinomial(MC_RUNS, np.array([more,less,push])/ (more+less+push))
+    settled = int(counts[0]+counts[1])
+    if not settled or more+less <= 0:
+        raise ValueError("No non-push probability")
+    exact = more/(more+less)
+    sampled = float(counts[0]/settled)
+    # Do not let Monte Carlo noise choose a direction when the exact model is tied.
+    direction = "MORE" if exact >= .5 else "LESS"
+    return direction, sampled if direction=="MORE" else 1-sampled, exact, counts, method
+
+
 def run(frame: pd.DataFrame) -> pd.DataFrame:
     # Only completed games earlier than the target calendar day can inform a pick.
     frame = frame.sort_values(["GAME_DATE", "GAME_ID"]).reset_index(drop=True)
     records = []
+    rng = np.random.default_rng(42)
     for player, games in frame.groupby("PLAYER_ID", sort=False):
         games = games.sort_values(["GAME_DATE", "GAME_ID"]).reset_index(drop=True)
         for idx in range(15, len(games)):
@@ -152,7 +196,10 @@ def run(frame: pd.DataFrame) -> pd.DataFrame:
             # The replay V2 robust minutes model uses recency and outlier clipping.
             minutes, _ = estimate_robust_minutes(current, None, None)
             for stat in STATS:
-                line = float(recent[stat].mean())
+                proxy_line = float(recent[stat].mean())
+                closing = target.get(f"{stat}_CLOSING", np.nan)
+                has_closing = bool(pd.notna(closing) and math.isfinite(float(closing)) and float(closing)>0)
+                line = float(closing) if has_closing else proxy_line
                 if line <= 0:
                     continue
                 try:
@@ -160,6 +207,15 @@ def run(frame: pd.DataFrame) -> pd.DataFrame:
                         history, current, stat, target["SEASON"], cutoff
                     )
                     base_projection = minutes * rate  # Neutral historical context.
+                    actual = float(target[stat])
+                    if abs(actual-line)>=1e-9:
+                        direction, probability, exact, counts, method = bayesian_probability(recent[stat], line, line, rng)
+                        records.append(dict(variant=MC_VARIANT,game_id=target["GAME_ID"],season=target["SEASON"],
+                            player=player,date=target["GAME_DATE"].isoformat(),synthetic_date=bool(target["SYNTHETIC_DATE"]),
+                            stat=stat,line=line,projection=line,actual=actual,direction=direction,probability=probability,
+                            win=int(actual>line if direction=="MORE" else actual<line),probability_method=method,
+                            anchor_source="closing" if has_closing else "rolling15",exact_more=exact,
+                            mc_more=int(counts[0]),mc_less=int(counts[1]),mc_push=int(counts[2])))
                     for variant, multiplier, cap in VARIANTS:
                         projection = base_projection * (multiplier if stat == 'PTS' else 1.0)
                         if not math.isfinite(projection) or abs(projection-line) < 1e-9:
@@ -185,6 +241,7 @@ def run(frame: pd.DataFrame) -> pd.DataFrame:
                             "actual": actual, "direction": direction,
                             "probability": probability, "win": win,
                             "probability_method": method,
+                            "anchor_source": "closing" if has_closing else "rolling15",
                         })
                 except (ValueError, KeyError, TypeError, OverflowError, ZeroDivisionError):
                     continue
@@ -233,12 +290,19 @@ def main():
     results = run(all_games)
     keys = ['season', 'player', 'game_id', 'stat']
     common = results.groupby(keys)['variant'].nunique().reset_index(name='variants')
-    paired = results.merge(common[common.variants == len(VARIANTS)][keys], on=keys)
+    paired = results.merge(common[common.variants == len(VARIANTS)+1][keys], on=keys)
     for variant, _, _ in VARIANTS:
         print(f'\\n=== {variant} (all eligible) ===')
         report(results[results.variant == variant])
         print(f'\\n=== {variant} (matched cohort) ===')
         report(paired[paired.variant == variant])
+    print("\\n=== Market proxy Monte Carlo (matched cohort) ===")
+    mc=paired[paired.variant==MC_VARIANT]
+    report(mc)
+    for source, group in mc.groupby("anchor_source"):
+        print(f"Anchor {source}: n={len(group)} accuracy={group.win.mean():.4%} brier={np.mean((group.probability-group.win)**2):.6f}")
+    print("User supplied reference: accuracy=56.35%, Brier=0.244 (cohort equivalence not assumed)")
+    print("Same-line anchor experiment cannot establish moved-line variance edge or real-market profitability.")
     results.to_csv('backtest_results.csv', index=False)
 
 
