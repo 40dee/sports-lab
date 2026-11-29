@@ -1,5 +1,9 @@
 """Offline model-implied bankroll simulation; no sports provider calls."""
 import json
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from probability_calibration import calibrated_probability
 import math
 import os
 import random
@@ -49,20 +53,26 @@ def query(sql, args=()):
 def main():
     # Join on the immutable forecast key; paginate to limit response size.
     probabilities=[]
+    baseline=[]
+    legacy_fallback=0
     actual_wins=0
     skipped=0
     last=""
     while True:
         rows=query("""SELECT g.key,json_extract(g.payload,'$.outcome'),
           json_extract(f.payload,'$.result.estimated_hit_probability'),
-          json_extract(f.payload,'$.result.direction')
+          json_extract(f.payload,'$.result.direction'),
+          json_extract(f.payload,'$.result.raw_p_more'),
+          json_extract(f.payload,'$.result.raw_p_less'),
+          json_extract(f.payload,'$.result.calibrated_probability'),
+          json_extract(f.payload,'$.result.legacy_estimated_hit_probability')
           FROM sports_records g LEFT JOIN sports_records f
           ON f.namespace='forecast' AND f.key=g.key
           WHERE g.namespace='grade' AND g.key>?
           AND json_extract(g.payload,'$.outcome') IN ('WIN','LOSS')
           ORDER BY g.key LIMIT 1000""",(last,))
         if not rows: break
-        for key,outcome,raw,direction in rows:
+        for key,outcome,raw,direction,more,less,saved_cal,legacy in rows:
             try:
                 p=float(raw)
                 if direction not in ('MORE','LESS') or not math.isfinite(p) or not 0<=p<=1:
@@ -70,10 +80,25 @@ def main():
             except (TypeError,ValueError):
                 skipped+=1
                 continue
-            probabilities.append(p)
+            original = more if direction == 'MORE' else less
+            if original is None:
+                original=p
+                legacy_fallback+=1
+            calibrated=calibrated_probability(original)
+            if calibrated is None:
+                skipped+=1
+                continue
+            if saved_cal is not None and not math.isclose(float(saved_cal),calibrated,abs_tol=1e-9):
+                raise ValueError('Stored calibration mismatch')
+            baseline.append(float(legacy) if legacy is not None else p)
+            probabilities.append(calibrated)
             actual_wins+=outcome=='WIN'
         last=rows[-1][0]
     result=simulate(probabilities)
+    result['before_calibration']=simulate(baseline)
+    result['before_mean_probability']=statistics.mean(baseline)
+    result['legacy_raw_fallback_count']=legacy_fallback
+    result['calibration_version']='raw-times-0.90-cap-0.60-v1'
     result.update(runs=RUNS,picks_per_run=PICKS,starting_bankroll=START,stake=STAKE,
                   american_odds=-110,seed=SEED,eligible_picks=len(probabilities),
                   skipped_picks=skipped,actual_hit_rate=actual_wins/len(probabilities),
