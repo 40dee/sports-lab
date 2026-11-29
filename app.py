@@ -942,6 +942,33 @@ def saved_forecast_records(store, reference=None, coverage=False):
     return reader() if callable(reader) else store.items('forecast')
 
 
+def combo_edge_evidence(card, result):
+    from probability_calibration import display_probability
+    from market_compare import sharp_weighted_market
+    side = result.get('direction')
+    group = 'fantasy' if fantasy_weights(card) else '3pm' if set(market_columns(card)) == {'FG3M'} else None
+    if side not in ('MORE','LESS') or not group or (group == 'fantasy' and side != 'MORE'):
+        return None
+    p = display_probability(result)
+    if p is None:
+        return None
+    market = sharp_weighted_market(result.get('market') or {})
+    more, less = ui_number(market.get('more')), ui_number(market.get('less'))
+    count = ui_number(market.get('book_count')) or len(market.get('books') or [])
+    sharp = (more is not None and less is not None and 0 <= more <= 1 and 0 <= less <= 1
+             and abs(more+less-1)<.001 and count>=2
+             and (more if side=='MORE' else less)>=.535)
+    if not (p < .50 or sharp):
+        return None
+    return {'group':group,'calibrated_probability':p,'sharp_aligned':bool(sharp),
+            'reason':'Low confidence + sharp aligned' if p<.50 and sharp else 'Low confidence' if p<.50 else 'Sharp aligned'}
+
+
+def combo_edge_pair_allowed(a,b):
+    return (str(a['event_id']) != str(b['event_id'])
+            or a['proven_edge']['group'] != b['proven_edge']['group'])
+
+
 def combo_pool(store, reference=None, tier_mode="mixed", quote_mode="verified"):
     current = combo_clock(reference)
     board = store.get('board', 'board') or {}
@@ -954,6 +981,7 @@ def combo_pool(store, reference=None, tier_mode="mixed", quote_mode="verified"):
     ranking_context=ranking_context_for(reliability_model,slate_day(current),ranking_mode)
     ranking_context=(dict(ranking_context,version='reliability-blend-v2-neutral-base',base_version='eligibility-diversity-v1')
                      if ranking_context else {'version':'eligibility-diversity-v1','experimental':True,'basis':'eligibility and diversification; gap is diagnostic only'})
+    ranking_context={'version':'proven-edges-v1','basis':'calibrated confidence and diversification'}
     from injury_news import read_posts, status_for
     news_posts = read_posts(store)
     pool, excluded, seen = [], {}, set()
@@ -1005,13 +1033,17 @@ def combo_pool(store, reference=None, tier_mode="mixed", quote_mode="verified"):
                 raise ValueError('weak or insufficient history')
         except (KeyError,ValueError,TypeError,OverflowError):
             reject('Insufficient history or invalid projection'); continue
+        edge=combo_edge_evidence(card,result)
+        if edge is None:
+            reject('Outside Proven Edges combo criteria'); continue
         raw_score=score
-        score,rank_adjustment=adjust_rank(.5,card,result,reliability_model,ranking_context if ranking_context.get('version')=='reliability-blend-v2-neutral-base' else None)
+        score,rank_adjustment=edge['calibrated_probability'],0.0
         seen.add(signature)
         pool.append({'forecast_id': frozen['id'], 'card': dict(card),
             'player_id': str(h['player_id']), 'team_id': str(h['team_id']),
             'event_id': str(frozen['event_id']), 'direction': result['direction'],
             'projection': projection, 'score': score, 'projected_gap_score':raw_score,
+            'proven_edge':edge, 'calibrated_probability':edge['calibrated_probability'],
             'reliability_adjustment':rank_adjustment,'ranking_model':ranking_context, 'games': games,
             'stat_group': result.get('stat_group') or str(card.get('Stat Key')),
             'health_checked_at': h['checked_at'], 'forecast_created_at': frozen['created_at']})
@@ -1059,7 +1091,7 @@ def combo_pair_correlation(leg_a, leg_b, policy):
 
 
 def combo_same_game_note(combo):
-    if combo.get('rules_version')!='distinct-teams-exposure-v5':
+    if combo.get('rules_version') not in ('distinct-teams-exposure-v5','proven-edges-v1'):
         return 'Historical combo: same-game adjustments follow its original saved rules.'
     contexts=set()
     legs=combo.get('legs') or []
@@ -1107,7 +1139,12 @@ def combo_candidates(pool, size, policy, exposure=None, *, tier_mode="mixed"):
         raise ValueError('Unknown combo tier mode')
     pool = [leg for leg in pool
             if str(leg.get('card', {}).get('Line Type', '')).strip().lower()
-            in allowed_tiers[tier_mode]]
+            in allowed_tiers[tier_mode] and leg.get('proven_edge') and
+            leg['proven_edge'].get('group') in ('3pm','fantasy') and
+            (leg['proven_edge']['group']!='fantasy' or leg.get('direction')=='MORE') and
+            leg.get('direction') in ('MORE','LESS') and
+            leg.get('calibrated_probability') is not None and
+            (0 <= leg['calibrated_probability'] < .50 or leg['proven_edge'].get('sharp_aligned'))]
     # Re-run a bounded beam for each option so new players are not discarded
     # before alternatives can account for the players already selected.
     game_limit=1 if len({leg['event_id'] for leg in pool})>=size else 2
@@ -1139,6 +1176,7 @@ def combo_candidates(pool, size, policy, exposure=None, *, tier_mode="mixed"):
                     legs=[pool[j] for j in indexes]
                     if len({str(x['team_id']) for x in legs})!=len(legs):continue
                     if sum(x['event_id']==pool[i]['event_id'] for x in legs)>game_limit:continue
+                    if any(not combo_edge_pair_allowed(a,b) for j,a in enumerate(legs) for b in legs[j+1:]):continue
                     next_beam.append(indexes)
             if not next_beam:
                 beam=[];break
@@ -1176,15 +1214,17 @@ def combo_snapshot(legs, policy, reference=None):
             raise ValueError('Combo snapshots must be saved before every leg starts.')
         if sum(x['event_id']==leg['event_id'] for x in legs)>2:
             raise ValueError('At most two players per game in this builder.')
+    if any(not leg.get('proven_edge') for leg in legs) or any(not combo_edge_pair_allowed(a,b) for i,a in enumerate(legs) for b in legs[i+1:]):
+        raise ValueError('Proven Edges eligibility or same-game stat group conflict.')
     ranking_context=next((leg.get('ranking_model') for leg in legs if leg.get('ranking_model')),None)
-    key_data=[slate_day(stamp),policy,'distinct-teams-exposure-v5',
+    key_data=[slate_day(stamp),policy,'proven-edges-v1',
         sorted([x['forecast_id'],identity(x['card']),x['direction']] for x in legs)]
     if ranking_context:key_data.append(ranking_context)
     key=hashlib.sha256(encode(key_data).encode()).hexdigest()
     return {'id': key, 'created_at': stamp.isoformat(), 'day': slate_day(stamp),
         'size': len(legs), 'policy':policy, 'platform':'prizepicks', 'kind':'paper',
         'legs':json_safe(legs), 'ranking_score':combo_rank(legs,policy),
-        'rules_version':'distinct-teams-exposure-v5', 'ranking_model':ranking_context or {'version':'eligibility-diversity-v1'}, 'payout_terms':None,
+        'rules_version':'proven-edges-v1', 'ranking_model':ranking_context or {'version':'eligibility-diversity-v1'}, 'payout_terms':None,
         'note':'Directional paper result. No entry submitted. No multiplied hit probabilities.'}
 
 
@@ -1212,7 +1252,7 @@ def combo_inputs_version(store, reference=None):
     board=store.get('board','board') or {}
     health=store.get('health',slate_day(current)) or {}
     prep=store.get('preparation','last') or {}
-    return ['distinct-teams-exposure-v5',store.get('combo_ranking','mode','original'),(store.get('pick_reliability_evaluation','latest') or {}).get('input_digest'),board.get('v4_scan_at'),health.get('checked_at'),prep.get('updated_at') or prep.get('run_at'),
+    return ['proven-edges-v1',store.get('combo_ranking','mode','original'),(store.get('pick_reliability_evaluation','latest') or {}).get('input_digest'),board.get('v4_scan_at'),health.get('checked_at'),prep.get('updated_at') or prep.get('run_at'),
             prep.get('ready'),int(current.timestamp()//300),board.get('_side_metadata_revision'),'eligibility-diversity-v1']
 
 
@@ -1573,10 +1613,12 @@ def combo_legs_html(legs, forecasts=None):
     rows=[]
     for leg in legs:
         card=leg['card'];side=leg['direction']
+        edge=leg.get('proven_edge') or {}
+        edge_tag=('<span class="sl-badge">Proven Edges · '+text(edge.get('reason'))+' · '+format(edge['calibrated_probability'],'.1%')+'</span>') if edge else ''
         evidence=((forecasts or {}).get(leg.get('forecast_id')) or {}).get('result') or leg.get('result') or {}
         direction_class='more' if side=='MORE' else 'less'
         rows.append('<div class="combo-leg"><div class="combo-player"><strong>'+text(ui_name(card['Player']))+' '+ui_tier_marker(card)+
-            '</strong>'+ui_card_badges(evidence,side)+'<span>'+text(ui_stat(card))+' · '+text(card.get('Line Type') or 'Unverified')+
+            '</strong>'+edge_tag+ui_card_badges(evidence,side)+'<span>'+text(ui_stat(card))+' · '+text(card.get('Line Type') or 'Unverified')+
             ' · '+text(leg['games'])+' history games</span></div><div class="combo-choice '+direction_class+'">'+
             ('↑ ' if side=='MORE' else '↓ ')+text(side)+'<strong>'+text(card['Line'])+
             '</strong></div><div class="combo-projection"><span>Projection</span><strong>'+format(leg['projection'],'.2f')+
@@ -1612,6 +1654,7 @@ def render_combos(wf, st):
             if key[1] in ('combo_suggestions','health','combo_model'):
                 cache.pop(key,None)
     st.subheader('Combos')
+    st.caption('Proven Edges: 3PM or Fantasy MORE, with calibrated confidence below 50% or aligned saved consensus (53.5%+, two books). No same-game repeated stat groups.')
     st.markdown(ui_html("""<style>
     [class*="st-key-combo_option_"]{background:radial-gradient(ellipse at 100% 0%,#8b5cf614,transparent 65%),#0d1822;border:1px solid #1d3242!important;border-radius:16px!important;padding:18px!important;box-shadow:0 8px 24px #00000024;}
     [class*="st-key-combo_option_"] [data-testid="stExpander"] details{background:#0d1822!important;border:1px solid #1d3242!important;border-radius:10px!important;overflow:hidden;}
@@ -1646,18 +1689,6 @@ def render_combos(wf, st):
             st.caption('Alternatives reduce player reuse across combo sizes when qualifying entries rank within 0.10 points. Limited pools can still require overlap; diversification does not establish a higher hit rate.')
             st.caption('Standard only uses regular lines. Mixed tiers can include Goblins and Demons. Exact offered directions are required in both views.')
             st.caption('Suggestions prioritize eligibility and diversification. Gap size is diagnostic, not validated confidence or expected return. Special tiers can lower payouts; check the actual PrizePicks entry. Browsing makes no odds requests.')
-            with st.container():
-                st.markdown('**Ranking settings**')
-                rank_mode=wf.store.get('combo_ranking','mode','original')
-                if st.session_state.get('combo_ranking_choice') not in (None,'Learned adjustment (experimental)','Eligibility & diversity'):
-                    st.session_state.pop('combo_ranking_choice',None)
-                choice=st.selectbox('Combo ranking',['Learned adjustment (experimental)','Eligibility & diversity'],
-                    index=0 if rank_mode=='learned_blend' else 1,key='combo_ranking_choice')
-                desired='learned_blend' if choice.startswith('Learned') else 'original'
-                if desired!=rank_mode:
-                    wf.store.put('combo_ranking','mode',desired)
-                    st.rerun()
-                st.caption('Learned mode adds at most ±0.05 to each projected-gap ranking score. This is an experimental cap, not a proven optimal blend. MORE/LESS projections and eligibility checks stay fixed.')
             if st.button('Build from saved board',key='combo_build'):
                 try:
                     if quote_mode=='research':combo_research_suggestions(wf.store,tier_mode,size)
@@ -1728,7 +1759,7 @@ def render_combos(wf, st):
             st.caption('A larger combo needs additional eligible players and games. Stale lines cannot be made current by rebuilding. Current lines can be confirmed in Settings → Enter current PrizePicks lines without API credits.')
         for number,key in enumerate(keys,1):
             combo=wf.store.get('combo',key)
-            if not combo:continue
+            if not combo or combo.get('rules_version')!='proven-edges-v1':continue
             allowed_tiers={'standard':{'standard','regular'},'goblin':{'goblin'},'demon':{'demon'}}
             if tier_mode!='mixed' and any(str(leg['card'].get('Line Type','')).lower() not in allowed_tiers[tier_mode] for leg in combo['legs']):
                 st.warning('Saved suggestion has a different line type and is hidden. Rebuild from the completed board.')
@@ -1746,7 +1777,7 @@ def render_combos(wf, st):
                     st.caption(f'Player overlap: {shared} of {size} also appear in other saved sizes or played entries. These slips share outcomes.')
                 st.markdown(ui_html(combo_legs_html(combo['legs'],{leg['forecast_id']:wf.store.get('forecast',leg['forecast_id']) for leg in combo['legs']})),unsafe_allow_html=True)
                 ranking_version=(combo.get('ranking_model') or {}).get('version','original-gap-v1')
-                st.caption('Ranking: '+ranking_version+' · Balances weakest and average separation, with pair adjustments and a repeated-stat penalty. Learned influence is capped and experimental; frozen MORE/LESS projections are unchanged.')
+                st.caption('Ranking: '+ranking_version+' · Balances weakest and average calibrated confidence with existing diversification adjustments; frozen MORE/LESS projections are unchanged.')
                 combo_played_button(wf.store,combo,st,'suggestion')
                 with st.expander('Optional: entry ID, stake and payout details'):
                     st.caption('Only record after submitting in PrizePicks and before the first game. Copy the entry’s actual payout schedule; no standard rates are assumed.')
@@ -11897,10 +11928,10 @@ def render_native_kalshi_refresh():
 # trailing blocks. Only the lightweight status poll is a timed fragment.
 def render_app_pages():
     st.markdown("## ▥ SPORTS :green[LAB]")
-    if st.session_state.get('sports_lab_page_buttons') in ('Saved','Fantasy','Combos') or st.session_state.get('sports_lab_page') in ('Saved','Fantasy','Combos'):
+    if st.session_state.get('sports_lab_page_buttons') in ('Saved','Fantasy') or st.session_state.get('sports_lab_page') in ('Saved','Fantasy'):
         st.session_state['sports_lab_page_buttons']='Plays'
         st.session_state['sports_lab_page']='Plays'
-    app_page = (st.segmented_control("Navigation", ["Plays", "Results", "Settings"], default=st.session_state.get("sports_lab_page", "Plays"), key="sports_lab_page_buttons", label_visibility="collapsed", width="stretch") or "Plays")
+    app_page = (st.segmented_control("Navigation", ["Plays", "Combos", "Results", "Settings"], default=st.session_state.get("sports_lab_page", "Plays"), key="sports_lab_page_buttons", label_visibility="collapsed", width="stretch") or "Plays")
     if app_page!="Settings":render_live_board_status(workflow.store,st,detailed=False)
     st.session_state["sports_lab_page"] = app_page
     if st.session_state.get("last_ui_page") != app_page:
