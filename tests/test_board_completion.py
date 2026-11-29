@@ -57,7 +57,7 @@ class BoardCompletionTests(unittest.TestCase):
         self.assertEqual(coverage['upcoming_unavailable'],1)
 
     def test_saved_combo_still_checks_its_own_lines_during_import(self):
-        store=self.ready();pool,_=fixture.env['combo_pool'](store,fixture.REF)
+        store=fixture.populated(2);pool,_=fixture.env['combo_pool'](store,fixture.REF)
         combo=fixture.env['combo_snapshot'](pool,'balanced-v1',fixture.REF)
         store.put('board_run','2026-11-09',{'stage':'importing'})
         self.assertTrue(fixture.env['combo_live_check'](store,combo,fixture.REF)[0])
