@@ -4865,11 +4865,11 @@ def render_fantasy_results(st, rows):
     st.caption(f'Brier score uses {int(valid.sum())} settled picks with valid frozen probabilities. Pushes, pending, DNP and excluded picks do not count toward hit rate. No paid requests.')
 
 
-SHADOW_VERSION = "hybrid-proxy-v1"
+SHADOW_VERSION = "hybrid-proxy-v2"
 SHADOW_LIMIT = 500
 
 def shadow_comparison(store):
-    """Read paired grades only; never generate predictions in the browser."""
+    """Read paired AST grades; order by scheduled start, not grading latency."""
     rows = store.query(
         "SELECT s.payload,g.payload FROM sports_records s JOIN sports_records g "
         "ON g.namespace=? AND g.key=s.key WHERE s.namespace=?",
@@ -4877,7 +4877,7 @@ def shadow_comparison(store):
     pairs = []
     for sp, gp in rows:
         shadow, grade = json.loads(sp), json.loads(gp)
-        if shadow.get("version") != SHADOW_VERSION or grade.get("outcome") not in ("WIN","LOSS"):
+        if shadow.get("version") != SHADOW_VERSION or shadow.get("stat") != "AST" or grade.get("outcome") not in ("WIN","LOSS"):
             continue
         try:
             actual = float(grade["actual"])
@@ -4893,118 +4893,160 @@ def shadow_comparison(store):
             pairs.append(dict(shadow, analytical_win=a, hybrid_win=h, graded_at=grade["graded_at"]))
         except (KeyError, TypeError, ValueError):
             continue
-    pairs.sort(key=lambda x:(utc_timestamp(x["graded_at"]), x["forecast_id"]))
+    pairs.sort(key=lambda x:(utc_timestamp(x["start"]), x["forecast_id"]))
     return pairs[:SHADOW_LIMIT]
 
+def shadow_mcnemar(pairs):
+    from scipy.stats import binomtest
+    h = sum(p["hybrid_win"]>p["analytical_win"] for p in pairs)
+    a = sum(p["analytical_win"]>p["hybrid_win"] for p in pairs)
+    return h, a, float(binomtest(h,h+a,p=.5,alternative="two-sided").pvalue) if h+a else 1.0
+
 def shadow_capture(wf):
-    """CLI-only shadow experiment using immutable pregame forecasts and saved history."""
+    """CLI-only AST experiment; preserve prior version records and audit exclusions."""
     from scripts.backtest_3years import bayesian_probability
     store = wf.store
-    if len(shadow_comparison(store)) >= SHADOW_LIMIT:
-        return {"state":"complete"}
     current = pd.Timestamp.now(tz="UTC")
     board = store.get("board","board") or {}
     scan = utc_timestamp(board.get("v4_scan_at"))
     if pd.isna(scan) or slate_day(scan)!=slate_day(current):
         return {"state":"no_current_board"}
     existing = dict(store.items("shadow_hybrid"))
+    audit = dict(store.items("shadow_hybrid_skips"))
     index = forecast_index(saved_forecast_records(store, reference=current))
-    counts = {"saved":0,"skipped":0,"existing":0}
-    for card in preparation_rows(board.get("v4_rows") or []):
-        if str(card.get("Platform","")).lower()!="prizepicks":
-            continue
-        cols = wf.e["market_columns"](card)
-        if cols not in (["PTS"],["REB"],["AST"]) or wf.e.get("fantasy_weights",lambda c:None)(card):
-            continue
-        frozen = saved_prediction(index,card)
-        if not frozen:
-            continue
-        key = frozen["id"]
-        if key in existing:
-            counts["existing"]+=1
-            continue
+    counts = {"saved":0,"skipped":0,"existing":0,"reasons":{}}
+    def skip(card, reason):
+        key = SHADOW_VERSION+":"+hashlib.sha256(encode([card.get(k) for k in ("Fixture ID","Platform","Player","Stat","Period","Line","Line Type","Start (UTC)")]).encode()).hexdigest()
+        prior = audit.get(key) or {}
+        record = dict(version=SHADOW_VERSION,reason=reason,first_seen=prior.get("first_seen",now()),last_seen=now(),
+                      reasons=sorted(set(prior.get("reasons",[])+[reason])),
+                      player=card.get("Player"),stat=card.get("Stat"),line=card.get("Line"),start=card.get("Start (UTC)"),platform=card.get("Platform"))
+        if prior.get("reason")!=reason:
+            store.put("shadow_hybrid_skips",key,record)
+            audit[key]=record
+        counts["skipped"]+=1
+        counts["reasons"][reason]=counts["reasons"].get(reason,0)+1
+    if len(shadow_comparison(store)) >= SHADOW_LIMIT:
+        return {"state":"complete"}
+    for card in board.get("v4_rows") or []:
+        reason = "invalid_market"
         try:
+            if str(card.get("Platform","")).lower()!="prizepicks":
+                continue
+            cols = wf.e["market_columns"](card)
+            if cols != ["AST"] or wf.e.get("fantasy_weights",lambda c:None)(card):
+                continue
+            reason = "invalid_line"
+            line = float(card["Line"])
+            if not math.isfinite(line) or line<=0:
+                raise ValueError(reason)
+            reason = "invalid_start"
+            start = utc_timestamp(card["Start (UTC)"])
+            if pd.isna(start):
+                raise ValueError(reason)
+            frozen = saved_prediction(index,card)
+            if frozen and frozen["id"] in existing:
+                counts["existing"]+=1
+                continue
+            reason = "game_started"
+            if start <= pd.Timestamp.now(tz="UTC"):
+                raise ValueError(reason)
+            reason = "undecoded_market"
+            if not card.get("Decoded"):
+                raise ValueError(reason)
+            reason = "missing_frozen_forecast"
+            if not frozen:
+                raise ValueError(reason)
+            key = frozen["id"]
             fc = frozen["card"]
             result = frozen["result"]
             start = utc_timestamp(fc["Start (UTC)"])
             created = utc_timestamp(frozen["created_at"])
+            reason = "invalid_pregame_timestamps"
             if pd.isna(start) or pd.isna(created) or not created < start or start <= pd.Timestamp.now(tz="UTC"):
-                continue
+                raise ValueError(reason)
+            reason = "analytical_not_selectable"
             if not pick_is_selectable(card,result) or result["direction"] not in ("MORE","LESS"):
-                continue
+                raise ValueError(reason)
+            reason = "not_two_sided"
             if set(pick_offered_sides(card) or []) != {"MORE","LESS"}:
-                continue
-            if float(fc["Line"]) != float(card["Line"]):
-                continue
-            line = float(fc["Line"])
-            if not math.isfinite(line) or line<=0:
-                continue
+                raise ValueError(reason)
+            reason = "line_mismatch"
+            if float(fc["Line"]) != line:
+                raise ValueError(reason)
+            reason = "invalid_analytical_probability"
             ap = float(display_probability(result))
             if not math.isfinite(ap) or not 0<=ap<=1:
-                continue
-            direction, hp = result["direction"], ap
-            method = "analytical"
-            extra = {}
-            if cols==["AST"]:
-                history = result.get("games")
-                if isinstance(history,dict) and history.get("source_ref"):
-                    history = (store.get("source",history["source_ref"]) or {}).get("data")
-                if not isinstance(history,list):
-                    raise ValueError("missing history")
-                frame = pd.DataFrame(history)
-                dates = pd.to_datetime(frame["GAME_DATE"],utc=True,errors="coerce")
-                if dates.isna().any() or (dates>=created).any():
-                    raise ValueError("invalid history dates")
-                frame = frame.assign(_date=dates).sort_values("_date",ascending=False)
-                if "GAME_ID" in frame:
-                    frame = frame.drop_duplicates("GAME_ID")
-                values = pd.to_numeric(frame["AST"],errors="coerce").head(15)
-                if len(values)!=15 or not np.isfinite(values).all() or (values<0).any():
-                    raise ValueError("insufficient history")
-                seed = int(hashlib.sha256((SHADOW_VERSION+key).encode()).hexdigest()[:16],16)
-                direction,hp,exact,draws,method = bayesian_probability(values,line,line,np.random.default_rng(seed))
-                extra = {"runs":10000,"exact_more":exact,"mc_more":int(draws[0]),"mc_less":int(draws[1]),"mc_push":int(draws[2]),"anchor":"target_line","history_games":15}
+                raise ValueError(reason)
+            reason = "missing_history"
+            history = result.get("games")
+            if isinstance(history,dict) and history.get("source_ref"):
+                history = (store.get("source",history["source_ref"]) or {}).get("data")
+            if not isinstance(history,list) or not history:
+                raise ValueError(reason)
+            frame = pd.DataFrame(history)
+            reason = "invalid_history_dates"
+            dates = pd.to_datetime(frame["GAME_DATE"],utc=True,errors="coerce")
+            if dates.isna().any() or (dates>=created).any():
+                raise ValueError(reason)
+            frame = frame.assign(_date=dates).sort_values("_date",ascending=False)
+            if "GAME_ID" in frame:
+                frame = frame.drop_duplicates("GAME_ID")
+            reason = "insufficient_history"
+            values = pd.to_numeric(frame["AST"],errors="coerce").head(15)
+            if len(values)!=15:
+                raise ValueError(reason)
+            reason = "invalid_history_values"
+            if not np.isfinite(values).all() or (values<0).any():
+                raise ValueError(reason)
+            reason = "simulation_failed"
+            seed = int(hashlib.sha256((SHADOW_VERSION+key).encode()).hexdigest()[:16],16)
+            direction,raw,exact,draws,method = bayesian_probability(values,line,line,np.random.default_rng(seed))
+            hp = min(.90*float(raw),.60)
             stamp = now()
+            reason = "game_started_during_simulation"
             if utc_timestamp(stamp)>=start:
-                continue
-            record = dict(version=SHADOW_VERSION,forecast_id=key,stat=cols[0],line=line,
+                raise ValueError(reason)
+            record = dict(version=SHADOW_VERSION,forecast_id=key,stat="AST",line=line,
                           start=start.isoformat(),frozen_at=stamp,analytical_created_at=frozen["created_at"],
                           analytical_direction=result["direction"],analytical_probability=ap,
-                          hybrid_direction=direction,hybrid_probability=float(hp),method=method,**extra)
+                          hybrid_direction=direction,hybrid_probability=hp,hybrid_raw_probability=float(raw),
+                          method=method,runs=10000,exact_more=exact,mc_more=int(draws[0]),mc_less=int(draws[1]),
+                          mc_push=int(draws[2]),anchor="target_line",history_games=15)
             store.put("shadow_hybrid",key,record,immutable=True)
             existing[key]=record
             counts["saved"]+=1
-        except (ValueError,KeyError,TypeError,OverflowError,ZeroDivisionError) as error:
-            counts["skipped"]+=1
-            print("SHADOW_SKIP",key,type(error).__name__,flush=True)
+        except (ValueError,KeyError,TypeError,OverflowError,ZeroDivisionError):
+            skip(card,reason)
     return counts
 
 def render_shadow_comparison(store, st):
     with st.expander("Shadow Model Comparison", expanded=False):
         try:
             pairs = shadow_comparison(store)
+            skips = [v for _,v in store.items("shadow_hybrid_skips") if v.get("version")==SHADOW_VERSION]
+            h,a_only,pvalue = shadow_mcnemar(pairs)
         except Exception:
             st.warning("Shadow comparison unavailable; saved forecasts preserved.")
             return
         st.progress(len(pairs)/SHADOW_LIMIT)
-        st.caption(f"{len(pairs)}/{SHADOW_LIMIT} matched settled picks · pregame only · proxy-anchor research")
-        if not pairs:
-            st.info("Waiting for paired shadow forecasts to settle.")
-            return
-        for label, group in (("Overall",pairs),("AST only",[p for p in pairs if p["stat"]=="AST"])):
-            if not group:
-                continue
-            st.markdown(f"**{label} — {len(group)} picks**")
+        st.caption(f"{len(pairs)}/{SHADOW_LIMIT} matched settled AST picks · ordered by game start")
+        if pairs:
             a,b=st.columns(2)
             for column, name, prefix in ((a,"Analytical","analytical"),(b,"Hybrid","hybrid")):
-                accuracy=np.mean([p[prefix+"_win"] for p in group])
-                brier=np.mean([(p[prefix+"_probability"]-p[prefix+"_win"])**2 for p in group])
+                accuracy=np.mean([p[prefix+"_win"] for p in pairs])
+                brier=np.mean([(p[prefix+"_probability"]-p[prefix+"_win"])**2 for p in pairs])
                 column.metric(name,f"{accuracy:.2%}")
                 column.caption(f"Brier: {brier:.6f}")
-            h=sum(p["hybrid_win"]>p["analytical_win"] for p in group)
-            a_only=sum(p["analytical_win"]>p["hybrid_win"] for p in group)
             st.caption(f"Hybrid-only correct: {h} · Analytical-only correct: {a_only}")
-        st.caption("500 settled picks are a research checkpoint, not proof of superiority. No live picks are changed.")
+            st.caption(f"Exact two-sided McNemar p-value: {pvalue:.6g}" if h+a_only else "McNemar: no discordant pairs (p=1).")
+        else:
+            st.info("Waiting for paired shadow AST forecasts to settle.")
+        if skips:
+            reasons = pd.Series([v["reason"] for v in skips]).value_counts()
+            st.caption("AST capture exclusions (unique cards, latest recorded reason; some may later recover):")
+            st.dataframe(reasons.rename("Cards").rename_axis("Reason").reset_index(),hide_index=True)
+        st.caption("500 settled AST picks are a research checkpoint. McNemar assumes independent pairs; shared games/players may violate this. No live picks are changed.")
 
 def render_results_dashboard(wf, st):
     st.markdown('### Results')
