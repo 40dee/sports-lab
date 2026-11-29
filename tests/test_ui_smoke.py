@@ -45,9 +45,10 @@ class NavigationTests(unittest.TestCase):
         app.run()
         self.assertFalse(app.exception,list(app.exception))
         cards=[item.value for item in app.markdown if 'sl-card sl-compact' in item.value and 'Player 0' in item.value]
-        self.assertEqual(app.session_state['plays_direction_filter_v2'], 'MORE')
-        self.assertEqual(len(cards), 0)
-        app.button_group(key='plays_direction_filter_v2').set_value('All').run()
+        self.assertEqual(app.session_state['plays_direction_filter_v3'], 'All')
+        app.button_group(key='plays_direction_filter_v3').set_value('MORE').run()
+        self.assertEqual(len([item for item in app.markdown if 'sl-card sl-compact' in item.value and 'Player 0' in item.value]), 0)
+        app.button_group(key='plays_direction_filter_v3').set_value('All').run()
         self.assertFalse(app.exception, list(app.exception))
         self.assertEqual(store.get('forecast',key)['result']['direction'],'LESS')
         self.assertEqual(store.get('forecast',key)['result']['projection'],0.49)
