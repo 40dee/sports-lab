@@ -1,0 +1,42 @@
+name: Offline Game Monte Carlo
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: offline-game-monte-carlo
+  cancel-in-progress: false
+jobs:
+  simulate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+      TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install numpy pandas
+      - name: Offline deterministic smoke tests
+        run: |
+          python - <<'PY'
+          import numpy as np
+          import pandas as pd
+          from scripts.game_monte_carlo import simulate,score,probabilities
+          h=[dict(GAME_DATE=f'2026-11-{i:02d}',GAME_ID=str(i),SEASON='2026-27',MIN=30,PTS=20,REB=5,AST=4,FG3M=2,STL=1,BLK=0,TOV=2) for i in range(1,10)]
+          cutoff=pd.Timestamp('2026-11-10',tz='UTC')
+          a,m,n=simulate(h,cutoff,'2026-27',1.,42)
+          b,_,_=simulate(h,cutoff,'2026-27',1.,42)
+          assert n==9 and len(m)==10000 and np.all(m==30)
+          assert all(np.array_equal(a[k],b[k]) for k in a)
+          assert np.all(a['PTS']>=3*a['FG3M'])
+          assert np.allclose(score(a,{'Stat':'Fantasy Score'}),a['PTS']+1.2*a['REB']+1.5*a['AST']+3*a['STL']+3*a['BLK']-a['TOV'])
+          p=probabilities(np.array([1,2,3]),2)
+          assert p['more']==p['less']==p['push']==1 and p['conditional_more']==.5
+          assert probabilities(np.array([2,2]),2)['conditional_more'] is None
+          print('Game simulation smoke tests passed')
+          PY
+      - name: Simulate saved pregame board
+        run: python scripts/game_monte_carlo.py
