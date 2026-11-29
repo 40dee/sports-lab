@@ -37,7 +37,7 @@ class ReplayTests(unittest.TestCase):
   self.assertEqual(v2.saved_book_direction(verified),'NEUTRAL')
   self.assertIsNone(v2.saved_book_direction(dict(verified,more=.7)))
  def setup_data(self):
-  store=fixtures.populated(2)
+  store=fixtures.populated(2, legacy_points=True)
   tree=fixtures.tree
   node=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=="score_frame")
   env=dict(fixtures.env,engine_team_key=lambda x:str(x).lower())
