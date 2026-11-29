@@ -31,17 +31,17 @@ class Memory:
  def items(self,ns):return [(k,copy.deepcopy(v)) for (n,k),v in self.records.items() if n==ns]
 
 
-def populated(count=18):
+def populated(count=18, *, legacy_points=False):
  store=Memory(); cards=[]; health={}
  for i in range(count):
   c={'Decoded':True,'Platform':'prizepicks','Fixture ID':str(i//2),'Game':f'Game {i//2}',
-     'Player':f'Player {i}','Stat':('3 Point FG' if i%2==0 else 'Fantasy Score'),'Stat Key':(['FG3M'] if i%2==0 else ['PTS','REB','AST','STL','BLK','TOV']),'Period':'result',
+     'Player':f'Player {i}','Stat':('Points' if legacy_points else '3 Point FG' if i%2==0 else 'Fantasy Score'),'Stat Key':(['PTS'] if legacy_points else ['FG3M'] if i%2==0 else ['PTS','REB','AST','STL','BLK','TOV']),'Period':('fullgame' if legacy_points else 'result'),
      'Odds checked (UTC)':REF,'Line':20.5,'Line Type':'Standard','Available Sides':['MORE','LESS'],
      'Start (UTC)':'2026-11-10T02:00:00Z'}
   k=env['identity'](c)
   f={'id':k,'card':copy.deepcopy(c),'created_at':'2026-11-09T16:00:00Z',
      'event_id':str(i//2),'result':{'player_id':str(i),'projection':24.,'direction':'MORE',
-     'ranking_games':8,'standardized_gap':.9-i*.01,'stat_group':('FG3M' if i%2==0 else 'PrizePicks Fantasy'),'estimated_hit_probability':.54,'calibrated_probability':.486}}
+     'ranking_games':8,'standardized_gap':.9-i*.01,'stat_group':('PTS' if legacy_points else 'FG3M' if i%2==0 else 'PrizePicks Fantasy'),'estimated_hit_probability':.54,'calibrated_probability':.486}}
   store.put('forecast',k,f)
   health[env['player_health_key'](c)]={'checked_at':REF,'injuries_available':True,
               'player_id':str(i),'team_id':str(i),'statuses':[],'blocked':False}
