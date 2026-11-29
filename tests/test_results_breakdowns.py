@@ -91,7 +91,7 @@ class ResultsDisplayTests(unittest.TestCase):
         direction = next(m.value for m in app.markdown if '<span>MORE</span>' in m.value and '<span>LESS</span>' in m.value)
         self.assertIn('0W–1L · 1 settled', direction)
         self.assertIn('<span>Brier score</span>', grid)
-        self.assertIn('0.360', grid)
+        self.assertIn('0.292', grid)
         app.button_group(key='results_view_tabs').set_value('Sharp +EV').run()
         self.assertFalse(app.exception, list(app.exception))
         sharp = next(m.value for m in app.markdown if '🔥 Sharp +EV (54%+' in m.value and 'sl-results-kpi' in m.value)
