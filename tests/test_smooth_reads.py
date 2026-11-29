@@ -43,14 +43,14 @@ class SmoothReadTests(unittest.TestCase):
   compact=self.store.research_forecast_items()
   self.assertLess(len(json.dumps(compact)),len(json.dumps(self.frozen))/50)
   self.assertEqual(compact[0][1]['result'],{'direction':'MORE','projection':14.5,
-   'selection_allowed':None,'tie':None,'estimated_hit_probability':.61,'market':None})
+   'selection_allowed':None,'tie':None,'estimated_hit_probability':.61,'raw_p_more':None,'raw_p_less':None,'calibrated_probability':None,'market':None})
   self.assertEqual(self.store.get('forecast','first'),self.frozen)
   engine={'market_columns':lambda card:[card['Stat']]}
   actual=env['research_rows'](SimpleNamespace(store=self.store,e=engine))
   full=SimpleNamespace(items=self.store.items,forecast_items=lambda:self.store.forecast_items())
   expected=env['research_rows'](SimpleNamespace(store=full,e=engine))
   self.assertEqual(actual,expected)
-  self.assertEqual(actual[0]['Estimated hit probability'],.61)
+  self.assertAlmostEqual(actual[0]['Estimated hit probability'],.549)
  def test_research_quotes_and_sides_survive_without_heavy_evidence(self):
   market={'match_method':'teams-time-player-stat-period-line','book':'pinnacle','more':.45,'less':.55}
   self.frozen['result'].update(market=market,roster={'huge':'x'*10000},games={'huge':'x'*10000})
