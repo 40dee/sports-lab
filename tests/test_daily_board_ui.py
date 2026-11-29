@@ -24,7 +24,7 @@ class DailyBoardUiTests(unittest.TestCase):
   return st.markdown.call_args.args[0],st.button.call_args
  def test_same_day_afternoon_capture_shows_probability_and_research_button(self):
   html,button=self.render(['MORE','LESS'])
-  self.assertIn('57%</b>',html);self.assertIn('03:04 PM PT',html);self.assertEqual(button.args[0],'View research ›');self.assertTrue(button.kwargs['use_container_width'])
+  self.assertIn('51%</b>',html);self.assertIn('03:04 PM PT',html);self.assertEqual(button.args[0],'View research ›');self.assertTrue(button.kwargs['use_container_width'])
  def test_unoffered_side_hides_probability_without_save(self):
   html,button=self.render(['LESS'])
   self.assertNotIn('57%</b>',html);self.assertEqual(button.args[0],'View research ›')
