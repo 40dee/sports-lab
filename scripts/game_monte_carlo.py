@@ -121,4 +121,137 @@ def main():
     print(json.dumps({k:v for k,v in report.items() if k not in ("results","skipped")},indent=2))
     print("Skipped lines:",len(skipped))
 
-if __name__=="__main__": main()
+
+# Market-specific marginal research; not a joint box-score model.
+def columns(card):
+    v=card.get("Stat Key")
+    if isinstance(v,str): v=v.split("+")
+    if not isinstance(v,(list,tuple)) or not v or any(x not in STATS for x in v):
+        return ()
+    return tuple(v)
+
+def fantasy(card):
+    return FANTASY if "fantasy" in str(card.get("Stat","")).lower() else {}
+
+def pinnacle_anchor(card,rows):
+    from market_compare import compare_no_vig
+    from line_edges import candidate_pairs
+    import re
+    def clean(v): return re.sub(r"[^a-z0-9]","",str(v).lower())
+    if fantasy(card) or not columns(card): return None
+    compare=lambda c,rs:compare_no_vig(c,rs,clean,clean,columns,fantasy)
+    pairs=candidate_pairs(card,rows,compare)
+    choices=[(line,b) for line,books in pairs for b in books if b["book"]=="pinnacle" and 0<float(b["more"])<1]
+    return min(choices,key=lambda x:abs(x[0]-float(card["Line"]))) if choices else None
+
+def market_distribution(history,cutoff,season,cols,pace,book_line,book_p,pp_line,seed,runs=RUNS):
+    from scipy.stats import poisson, nbinom
+    from scipy.optimize import brentq
+    h=pd.DataFrame(history)
+    h["GAME_DATE"]=pd.to_datetime(h["GAME_DATE"],utc=True,errors="coerce")
+    h=h[(h.GAME_DATE<cutoff)&(h.SEASON==season)].sort_values("GAME_DATE",ascending=False).drop_duplicates("GAME_ID").head(15)
+    h=h[["MIN",*cols]].apply(pd.to_numeric,errors="coerce").dropna()
+    h=h[(h.MIN>0)&(h.MIN<=70)&(h[list(cols)]>=0).all(axis=1)]
+    if len(h)<5 or not .9<=pace<=1.1: raise ValueError("Insufficient history or pace")
+    w=.90**np.arange(len(h));w/=w.sum()
+    m=np.minimum(48,h.MIN.to_numpy(float))
+    y=h[list(cols)].sum(axis=1).to_numpy(float)
+    if not np.all(y==np.floor(y)): raise ValueError("Noninteger counts")
+    exposure=m/np.dot(w,m)
+    hist_mean=float(np.dot(w,y))
+    hist_var=float(np.dot(w,(y-hist_mean)**2))
+    # Estimate residual dispersion after accounting for the minutes mixture.
+    expected=hist_mean*exposure
+    alpha=max(0.,float(np.dot(w,(y-expected)**2-expected))/max(1e-9,float(np.dot(w,expected**2))))
+    alpha=min(alpha,2.)
+    def tails(mu,line,historical):
+        lam=np.maximum(1e-12,mu*exposure) if historical else np.array([max(1e-12,mu)])
+        weights=w if historical else np.array([1.])
+        dist=nbinom(1/alpha,1/(1+alpha*lam)) if historical and alpha>1e-8 else poisson(lam)
+        more=float(np.dot(weights,dist.sf(np.floor(line))))
+        less=float(np.dot(weights,dist.cdf(np.ceil(line)-1)))
+        return more,less
+    def fit(historical):
+        def objective(mu):
+            a,b=tails(mu,book_line,historical)
+            return a/max(a+b,1e-15)-book_p
+        return float(brentq(objective,1e-8,max(500.,book_line*30+100)))
+    mu=fit(True); baseline_mu=fit(False)
+    rng=np.random.default_rng(seed)
+    mins=rng.choice(m,size=runs,p=w)
+    lam=mu*mins/np.dot(w,m)
+    values=rng.negative_binomial(1/alpha,1/(1+alpha*lam)) if alpha>1e-8 else rng.poisson(lam)
+    p=probabilities(values,pp_line)
+    a,b=tails(mu,pp_line,True); base_a,base_b=tails(baseline_mu,pp_line,False)
+    anchor_a,anchor_b=tails(mu,book_line,True)
+    model=a/(a+b); baseline=base_a/(base_a+base_b)
+    # Exact tails avoid mistaking simulation noise for a variance difference.
+    delta=model-baseline
+    n=p["more"]+p["less"]
+    se=(model*(1-model)/n)**.5 if n else 1.
+    return dict(**p,implied_mean=mu,poisson_reference_mean=baseline_mu,anchor_fit=anchor_a/(anchor_a+anchor_b),
+        historical_mean=hist_mean,historical_sd=hist_var**.5,dispersion=alpha,history_games=len(h),
+        mean_minutes=float(mins.mean()),pace_factor=pace,pace_absorbed_by_market_anchor=True,
+        exact_model_more=model,poisson_reference_more=baseline,variance_delta=delta,simulation_se=se,
+        variance_edge_candidate=abs(delta)>=.08 and abs(delta)>1.96*se and pp_line!=book_line,
+        variance_edge_side="MORE" if delta>0 else "LESS",positive_ev_verified=False)
+
+class CachedQuoteStore:
+    def query(self,sql,args,fetch): return query(sql,args)
+
+def market_main():
+    from line_edges import saved_quotes
+    current=pd.Timestamp.now(tz="UTC")
+    day=current.tz_convert("America/Los_Angeles").date().isoformat()
+    board=get("board","board") or {}
+    scan=stamp(board.get("v4_scan_at"))
+    if pd.isna(scan) or scan.tz_convert("America/Los_Angeles").date().isoformat()!=day:
+        raise SystemExit("No current-day saved board")
+    rows,_=saved_quotes(CachedQuoteStore(),day)
+    cards={}
+    for c in board.get("v4_rows",[]):
+        start=stamp(c.get("Start (UTC)"))
+        if str(c.get("Platform")).lower()=="prizepicks" and c.get("Decoded") and pd.notna(start) and start>current and start.tz_convert("America/Los_Angeles").date().isoformat()==day:
+            cards[signature(c)]=c
+    forecasts={};last=""
+    while True:
+        batch=query("""SELECT key,payload FROM sports_records WHERE namespace='forecast' AND key>? AND substr(json_extract(payload,'$.card."Start (UTC)"'),1,10) IN (?,?) ORDER BY key LIMIT 100""",(last,day,(pd.Timestamp(day)+pd.Timedelta(days=1)).date().isoformat()))
+        if not batch:break
+        for key,payload in batch:
+            f=json.loads(payload)
+            try:sig=signature(f["card"])
+            except (KeyError,ValueError,TypeError):continue
+            created=stamp(f.get("created_at"))
+            if sig in cards and pd.notna(created) and created<min(current,stamp(f["card"]["Start (UTC)"])):
+                if sig not in forecasts or created<stamp(forecasts[sig][1]["created_at"]):forecasts[sig]=(key,f)
+        last=batch[-1][0]
+    output=[];skipped=[];cache={}
+    for sig,c in cards.items():
+        try:
+            if sig not in forecasts:raise ValueError("No exact frozen forecast")
+            key,f=forecasts[sig];r=f["result"]
+            anchor=pinnacle_anchor(c,rows)
+            if not anchor:raise ValueError("No verified Pinnacle two-way anchor")
+            line,book=anchor
+            history=r["games"]
+            if isinstance(history,dict):
+                ref=history["source_ref"]
+                if ref not in cache:cache[ref]=(get("source",ref) or {})["data"]
+                history=cache[ref]
+            if isinstance(history,str):history=json.loads(history)
+            pace=float(r["components"][0]["Pace factor"])
+            seed=int.from_bytes(hashlib.sha256(repr((day,sig)).encode()).digest()[:8],"big")
+            p=market_distribution(history,stamp(f["created_at"]),f["season"],columns(c),pace,line,float(book["more"]),float(c["Line"]),seed)
+            if stamp(c["Start (UTC)"])<=pd.Timestamp.now(tz="UTC"):raise ValueError("Game started")
+            output.append(dict(forecast_id=key,player=sig[2],game=sig[0],start=sig[1],stat=c["Stat"],line=sig[-1],pinnacle_line=line,pinnacle_more=book["more"],pinnacle_quote=book,analytical_calibrated=display_probability(r),analytical_direction=r.get("direction"),**p))
+        except (ValueError,KeyError,TypeError,IndexError) as e:
+            skipped.append(dict(player=sig[2],stat=sig[4],line=sig[-1],reason=str(e)))
+    if not output:raise SystemExit("No eligible Pinnacle-anchored markets; existing results preserved")
+    generated=datetime.now(timezone.utc).isoformat()
+    report=dict(version="pinnacle-anchored-marginal-v1",day=day,generated_at=generated,board_scan=str(scan),runs=RUNS,board_lines=len(cards),simulated_lines=len(output),skipped=skipped,results=output,edge_candidates=sum(x["variance_edge_candidate"] for x in output))
+    query("""INSERT INTO sports_records(namespace,key,payload,updated) VALUES(?,?,?,?) ON CONFLICT(namespace,key) DO UPDATE SET payload=excluded.payload,updated=excluded.updated""",("monte_carlo_results","market_game_sim:"+day,json.dumps(report,allow_nan=False),generated))
+    print(json.dumps({k:v for k,v in report.items() if k not in ("results","skipped")},indent=2))
+    print("Skipped:",len(skipped))
+
+if __name__=="__main__":
+    market_main() if "--market" in sys.argv else main()
