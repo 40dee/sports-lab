@@ -942,6 +942,15 @@ def saved_forecast_records(store, reference=None, coverage=False):
     return reader() if callable(reader) else store.items('forecast')
 
 
+def ui_number(value, default=None):
+    try:
+        number = float(value)
+        return number if math.isfinite(number) else default
+    except (TypeError, ValueError):
+        return default
+
+
+
 def combo_edge_evidence(card, result):
     from probability_calibration import display_probability
     from market_compare import sharp_weighted_market
@@ -10824,6 +10833,8 @@ if '--auto-board' in sys.argv:
         if coverage.get('missed_start') or coverage.get('upcoming_unavailable'):
             print('::warning::Some imported lines missed tipoff or remain unavailable. See saved coverage and calculation reasons.', flush=True)
     except Exception as error:
+        if isinstance(error, NameError):
+            print('BOARD_NAME_ERROR', getattr(error, 'name', None), flush=True)
         raise SystemExit('Automatic board paused: ' + type(error).__name__ + '. Saved records preserved.') from None
     raise SystemExit(0)
 
@@ -10891,13 +10902,6 @@ def ui_html(value):
 def ui_text(value):
     return _html.escape(str(value if value is not None else ''))
 
-
-def ui_number(value, default=None):
-    try:
-        number = float(value)
-        return number if math.isfinite(number) else default
-    except (TypeError, ValueError):
-        return default
 
 
 def ui_name(value):
