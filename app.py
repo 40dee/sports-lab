@@ -4876,34 +4876,68 @@ def render_fantasy_results(st, rows):
 
 SHADOW_VERSION = "hybrid-proxy-v2"
 SHADOW_LIMIT = 500
+SHADOW_START = pd.Timestamp("2026-12-01T08:00:00Z")
 
-def shadow_comparison(store):
-    """Read paired AST grades; order by scheduled start, not grading latency."""
-    rows = store.query(
-        "SELECT s.payload,g.payload FROM sports_records s JOIN sports_records g "
-        "ON g.namespace=? AND g.key=s.key WHERE s.namespace=?",
-        ("grade", "shadow_hybrid"), True)
-    pairs = []
-    for sp, gp in rows:
-        shadow, grade = json.loads(sp), json.loads(gp)
-        if shadow.get("version") != SHADOW_VERSION or shadow.get("stat") != "AST" or grade.get("outcome") not in ("WIN","LOSS"):
+def shadow_key(forecast_id):
+    return SHADOW_VERSION+":"+str(forecast_id)
+
+def shadow_candidate(card):
+    return shadow_key(hashlib.sha256(encode([card.get(k) for k in ("Fixture ID","Platform","Player","Stat","Period","Line","Line Type","Start (UTC)")]).encode()).hexdigest())
+
+def shadow_audit(store,key,stage,reason,status):
+    key=stage+":"+key
+    prior=store.get("shadow_hybrid_skips",key) or {}
+    if status=="recovered" and not prior:
+        return
+    store.put("shadow_hybrid_skips",key,dict(version=SHADOW_VERSION,stage=stage,reason=reason,status=status,
+        first_seen=prior.get("first_seen",now()),last_seen=now(),reasons=sorted(set(prior.get("reasons",[])+[reason]))))
+
+def shadow_comparison(store, audit=False):
+    pairs=[]
+    for key, shadow in store.items("shadow_hybrid"):
+        if shadow.get("version")!=SHADOW_VERSION or key!=shadow_key(shadow.get("forecast_id")):
             continue
+        grade=store.get("grade",shadow["forecast_id"])
+        reason="awaiting_grade"
+        status="pending"
         try:
-            actual = float(grade["actual"])
-            line = float(shadow["line"])
-            if not math.isfinite(actual) or abs(actual-line)<1e-9:
-                continue
-            if not (utc_timestamp(shadow["frozen_at"]) < utc_timestamp(shadow["start"]) <= utc_timestamp(grade["graded_at"])):
-                continue
-            a = int((actual>line)==(shadow["analytical_direction"]=="MORE"))
-            h = int((actual>line)==(shadow["hybrid_direction"]=="MORE"))
-            if a != int(grade["outcome"]=="WIN"):
-                continue
-            pairs.append(dict(shadow, analytical_win=a, hybrid_win=h, graded_at=grade["graded_at"]))
-        except (KeyError, TypeError, ValueError):
-            continue
-    pairs.sort(key=lambda x:(utc_timestamp(x["start"]), x["forecast_id"]))
+            start=utc_timestamp(shadow["start"])
+            if pd.isna(start) or start<SHADOW_START or not utc_timestamp(shadow["frozen_at"])<start:
+                reason,status="invalid_pregame_timestamps","permanent"
+                raise ValueError(reason)
+            if not grade:
+                raise ValueError(reason)
+            reason,status="invalid_settlement","permanent"
+            if grade.get("outcome") not in ("WIN","LOSS"):
+                reason="non_binary_grade"
+                raise ValueError(reason)
+            actual,line=float(grade["actual"]),float(shadow["line"])
+            if not math.isfinite(actual) or abs(actual-line)<1e-9 or not start<=utc_timestamp(grade["graded_at"]):
+                raise ValueError(reason)
+            a=int((actual>line)==(shadow["analytical_direction"]=="MORE"))
+            h=int((actual>line)==(shadow["hybrid_direction"]=="MORE"))
+            if a!=int(grade["outcome"]=="WIN"):
+                reason="grade_mismatch"
+                raise ValueError(reason)
+            pairs.append(dict(shadow,analytical_win=a,hybrid_win=h,graded_at=grade["graded_at"]))
+            if audit:
+                shadow_audit(store,key,"settlement","valid_grade","recovered")
+        except (KeyError,TypeError,ValueError):
+            if audit:
+                shadow_audit(store,key,"settlement",reason,status)
+    pairs.sort(key=lambda x:(utc_timestamp(x["start"]),x["forecast_id"]))
     return pairs[:SHADOW_LIMIT]
+
+def shadow_metrics(pairs):
+    return {name:float(np.mean([(p[field]-p[outcome])**2 for p in pairs])) for name,field,outcome in (
+        ("analytical","analytical_probability","analytical_win"),
+        ("hybrid_raw","hybrid_raw_probability","hybrid_win"),
+        ("hybrid_calibrated","hybrid_probability","hybrid_win"))} if pairs else {}
+
+def shadow_coverage(store):
+    candidates={k for k,v in store.items("shadow_candidates") if v.get("version")==SHADOW_VERSION}
+    enrolled={v.get("candidate_id") for k,v in store.items("shadow_hybrid") if v.get("version")==SHADOW_VERSION and k==shadow_key(v.get("forecast_id"))}
+    return len(enrolled & candidates),len(candidates)
 
 def shadow_mcnemar(pairs):
     from scipy.stats import binomtest
@@ -4916,6 +4950,8 @@ def shadow_capture(wf):
     from scripts.backtest_3years import bayesian_probability
     store = wf.store
     current = pd.Timestamp.now(tz="UTC")
+    if current < SHADOW_START:
+        return {"state":"before_cohort"}
     board = store.get("board","board") or {}
     scan = utc_timestamp(board.get("v4_scan_at"))
     if pd.isna(scan) or slate_day(scan)!=slate_day(current):
@@ -4925,14 +4961,9 @@ def shadow_capture(wf):
     index = forecast_index(saved_forecast_records(store, reference=current))
     counts = {"saved":0,"skipped":0,"existing":0,"reasons":{}}
     def skip(card, reason):
-        key = SHADOW_VERSION+":"+hashlib.sha256(encode([card.get(k) for k in ("Fixture ID","Platform","Player","Stat","Period","Line","Line Type","Start (UTC)")]).encode()).hexdigest()
-        prior = audit.get(key) or {}
-        record = dict(version=SHADOW_VERSION,reason=reason,first_seen=prior.get("first_seen",now()),last_seen=now(),
-                      reasons=sorted(set(prior.get("reasons",[])+[reason])),
-                      player=card.get("Player"),stat=card.get("Stat"),line=card.get("Line"),start=card.get("Start (UTC)"),platform=card.get("Platform"))
-        if prior.get("reason")!=reason:
-            store.put("shadow_hybrid_skips",key,record)
-            audit[key]=record
+        key = shadow_candidate(card)
+        status = "permanent" if reason in ("game_started","game_started_during_simulation","invalid_start","invalid_line") else "pending"
+        shadow_audit(store,key,"capture",reason,status)
         counts["skipped"]+=1
         counts["reasons"][reason]=counts["reasons"].get(reason,0)+1
     if len(shadow_comparison(store)) >= SHADOW_LIMIT:
@@ -4953,8 +4984,12 @@ def shadow_capture(wf):
             start = utc_timestamp(card["Start (UTC)"])
             if pd.isna(start):
                 raise ValueError(reason)
+            if start < SHADOW_START:
+                continue
+            candidate = shadow_candidate(card)
+            store.put("shadow_candidates",candidate,{"version":SHADOW_VERSION,"start":start.isoformat()},immutable=True)
             frozen = saved_prediction(index,card)
-            if frozen and frozen["id"] in existing:
+            if frozen and shadow_key(frozen["id"]) in existing:
                 counts["existing"]+=1
                 continue
             reason = "game_started"
@@ -4972,7 +5007,7 @@ def shadow_capture(wf):
             start = utc_timestamp(fc["Start (UTC)"])
             created = utc_timestamp(frozen["created_at"])
             reason = "invalid_pregame_timestamps"
-            if pd.isna(start) or pd.isna(created) or not created < start or start <= pd.Timestamp.now(tz="UTC"):
+            if pd.isna(start) or pd.isna(created) or start < SHADOW_START or not created < start or start <= pd.Timestamp.now(tz="UTC"):
                 raise ValueError(reason)
             reason = "analytical_not_selectable"
             if not pick_is_selectable(card,result) or result["direction"] not in ("MORE","LESS"):
@@ -5016,14 +5051,15 @@ def shadow_capture(wf):
             reason = "game_started_during_simulation"
             if utc_timestamp(stamp)>=start:
                 raise ValueError(reason)
-            record = dict(version=SHADOW_VERSION,forecast_id=key,stat="AST",line=line,
+            record = dict(version=SHADOW_VERSION,candidate_id=candidate,forecast_id=key,stat="AST",line=line,
                           start=start.isoformat(),frozen_at=stamp,analytical_created_at=frozen["created_at"],
                           analytical_direction=result["direction"],analytical_probability=ap,
                           hybrid_direction=direction,hybrid_probability=hp,hybrid_raw_probability=float(raw),
                           method=method,runs=10000,exact_more=exact,mc_more=int(draws[0]),mc_less=int(draws[1]),
                           mc_push=int(draws[2]),anchor="target_line",history_games=15)
-            store.put("shadow_hybrid",key,record,immutable=True)
-            existing[key]=record
+            store.put("shadow_hybrid",shadow_key(key),record,immutable=True)
+            existing[shadow_key(key)]=record
+            shadow_audit(store,candidate,"capture","enrolled","recovered")
             counts["saved"]+=1
         except (ValueError,KeyError,TypeError,OverflowError,ZeroDivisionError):
             skip(card,reason)
@@ -5035,11 +5071,13 @@ def render_shadow_comparison(store, st):
             pairs = shadow_comparison(store)
             skips = [v for _,v in store.items("shadow_hybrid_skips") if v.get("version")==SHADOW_VERSION]
             h,a_only,pvalue = shadow_mcnemar(pairs)
+            enrolled,eligible=shadow_coverage(store)
         except Exception:
             st.warning("Shadow comparison unavailable; saved forecasts preserved.")
             return
         st.progress(len(pairs)/SHADOW_LIMIT)
         st.caption(f"{len(pairs)}/{SHADOW_LIMIT} matched settled AST picks · ordered by game start")
+        st.caption(f"Coverage: {enrolled}/{eligible} eligible candidates"+(f" ({enrolled/eligible:.1%})" if eligible else ""))
         if pairs:
             a,b=st.columns(2)
             for column, name, prefix in ((a,"Analytical","analytical"),(b,"Hybrid","hybrid")):
@@ -5047,12 +5085,13 @@ def render_shadow_comparison(store, st):
                 brier=np.mean([(p[prefix+"_probability"]-p[prefix+"_win"])**2 for p in pairs])
                 column.metric(name,f"{accuracy:.2%}")
                 column.caption(f"Brier: {brier:.6f}")
+            st.caption(f"Hybrid raw Brier: {shadow_metrics(pairs)['hybrid_raw']:.6f} · calibrated Brier: {shadow_metrics(pairs)['hybrid_calibrated']:.6f}")
             st.caption(f"Hybrid-only correct: {h} · Analytical-only correct: {a_only}")
             st.caption(f"Exact two-sided McNemar p-value: {pvalue:.6g}" if h+a_only else "McNemar: no discordant pairs (p=1).")
         else:
             st.info("Waiting for paired shadow AST forecasts to settle.")
         if skips:
-            reasons = pd.Series([v["reason"] for v in skips]).value_counts()
+            reasons = pd.Series([v.get("stage","capture")+": "+v.get("status","legacy")+" — "+v["reason"] for v in skips]).value_counts()
             st.caption("AST capture exclusions (unique cards, latest recorded reason; some may later recover):")
             st.dataframe(reasons.rename("Cards").rename_axis("Reason").reset_index(),hide_index=True)
         st.caption("500 settled AST picks are a research checkpoint. McNemar assumes independent pairs; shared games/players may violate this. No live picks are changed.")
@@ -10824,7 +10863,7 @@ if '--auto-board' in sys.argv:
         report = daily_cached_board_run(workflow,capture_due=explicit_refresh or not scheduled)
         print(encode(report))
         try:
-            print('SHADOW_HYBRID',encode(shadow_capture(workflow)),flush=True)
+            print('SHADOW_HYBRID',encode({'state':'paused_pending_approval'}),flush=True)
         except Exception as error:
             print('::warning::Shadow capture failed: '+type(error).__name__,flush=True)
         coverage = report.get('coverage') or {}
