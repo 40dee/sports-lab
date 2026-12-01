@@ -4892,7 +4892,7 @@ def shadow_audit(store,key,stage,reason,status):
     store.put("shadow_hybrid_skips",key,dict(version=SHADOW_VERSION,stage=stage,reason=reason,status=status,
         first_seen=prior.get("first_seen",now()),last_seen=now(),reasons=sorted(set(prior.get("reasons",[])+[reason]))))
 
-def shadow_comparison(store, audit=False):
+def shadow_comparison(store, audit=False, limit=SHADOW_LIMIT):
     pairs=[]
     for key, shadow in store.items("shadow_hybrid"):
         if shadow.get("version")!=SHADOW_VERSION or key!=shadow_key(shadow.get("forecast_id")):
@@ -4926,7 +4926,7 @@ def shadow_comparison(store, audit=False):
             if audit:
                 shadow_audit(store,key,"settlement",reason,status)
     pairs.sort(key=lambda x:(utc_timestamp(x["start"]),x["forecast_id"]))
-    return pairs[:SHADOW_LIMIT]
+    return pairs[:limit]
 
 def shadow_metrics(pairs):
     return {name:float(np.mean([(p[field]-p[outcome])**2 for p in pairs])) for name,field,outcome in (
@@ -4944,6 +4944,52 @@ def shadow_mcnemar(pairs):
     h = sum(p["hybrid_win"]>p["analytical_win"] for p in pairs)
     a = sum(p["analytical_win"]>p["hybrid_win"] for p in pairs)
     return h, a, float(binomtest(h,h+a,p=.5,alternative="two-sided").pvalue) if h+a else 1.0
+
+def shadow_checkpoint(store, audit=False):
+    """Freeze chronological paired prefix only after earlier enrollments resolve."""
+    first=store.get("shadow_checkpoints",shadow_key("500"))
+    target=1000 if first and not first["passed"] else 500
+    saved=store.get("shadow_checkpoints",shadow_key(str(target)))
+    pairs=shadow_comparison(store,audit=audit,limit=1000)
+    if saved:
+        by_id={p["forecast_id"]:p for p in pairs}
+        return saved, [by_id[k] for k in saved["ids"] if k in by_id], target
+    ordered=sorted((v for k,v in store.items("shadow_hybrid") if v.get("version")==SHADOW_VERSION and k==shadow_key(v.get("forecast_id"))),key=lambda v:(utc_timestamp(v["start"]),v["forecast_id"]))
+    valid={p["forecast_id"]:p for p in pairs}
+    prefix=[]
+    for v in ordered:
+        fid=v["forecast_id"]
+        if fid in valid:
+            prefix.append(valid[fid])
+        else:
+            exclusion=store.get("shadow_hybrid_skips","settlement:"+shadow_key(fid)) or {}
+            if exclusion.get("status")!="permanent":
+                break
+        if len(prefix)==target:
+            break
+    if len(prefix)<target:
+        return None,prefix,target
+    if first and [p["forecast_id"] for p in prefix[:500]]!=first["ids"]:
+        raise ValueError("Frozen cohort prefix changed")
+    boundary=utc_timestamp(prefix[-1]["start"])
+    candidates={k for k,v in store.items("shadow_candidates") if v.get("version")==SHADOW_VERSION and utc_timestamp(v["start"])<=boundary}
+    enrolled={v.get("candidate_id") for v in ordered if utc_timestamp(v["start"])<=boundary}
+    coverage=len(candidates & enrolled)/len(candidates) if candidates else 0.
+    h,a,p=shadow_mcnemar(prefix)
+    metrics=shadow_metrics(prefix)
+    gain=sum(v["hybrid_win"]-v["analytical_win"] for v in prefix)/target
+    improvement=metrics["analytical"]-metrics["hybrid_calibrated"]
+    result=dict(ids=[v["forecast_id"] for v in prefix],target=target,coverage=coverage,
+                eligible=len(candidates),enrolled=len(candidates & enrolled),pvalue=p,
+                accuracy_gain=gain,brier_improvement=improvement,brier=metrics,
+                passed=bool(h>a and p<.05 and improvement>.001 and gain>=.01 and coverage>.50))
+    if audit:
+        store.put("shadow_checkpoints",shadow_key(str(target)),result,immutable=True)
+    return result,prefix,target
+
+def shadow_worker_settlement(store):
+    result,pairs,target=shadow_checkpoint(store,audit=True)
+    return dict(target=target,settled=len(pairs),checkpoint=result)
 
 def shadow_capture(wf):
     """CLI-only AST experiment; preserve prior version records and audit exclusions."""
@@ -4966,7 +5012,8 @@ def shadow_capture(wf):
         shadow_audit(store,key,"capture",reason,status)
         counts["skipped"]+=1
         counts["reasons"][reason]=counts["reasons"].get(reason,0)+1
-    if len(shadow_comparison(store)) >= SHADOW_LIMIT:
+    checkpoint,_,target=shadow_checkpoint(store,audit=True)
+    if checkpoint and (checkpoint["passed"] or target==1000):
         return {"state":"complete"}
     for card in board.get("v4_rows") or []:
         reason = "invalid_market"
@@ -4986,7 +5033,11 @@ def shadow_capture(wf):
                 raise ValueError(reason)
             if start < SHADOW_START:
                 continue
+            if set(pick_offered_sides(card) or []) != {"MORE","LESS"}:
+                continue
             candidate = shadow_candidate(card)
+            if start <= current and not store.get("shadow_candidates",candidate):
+                continue
             store.put("shadow_candidates",candidate,{"version":SHADOW_VERSION,"start":start.isoformat()},immutable=True)
             frozen = saved_prediction(index,card)
             if frozen and shadow_key(frozen["id"]) in existing:
@@ -5068,15 +5119,15 @@ def shadow_capture(wf):
 def render_shadow_comparison(store, st):
     with st.expander("Shadow Model Comparison", expanded=False):
         try:
-            pairs = shadow_comparison(store)
+            checkpoint,pairs,target = shadow_checkpoint(store)
             skips = [v for _,v in store.items("shadow_hybrid_skips") if v.get("version")==SHADOW_VERSION]
             h,a_only,pvalue = shadow_mcnemar(pairs)
             enrolled,eligible=shadow_coverage(store)
         except Exception:
             st.warning("Shadow comparison unavailable; saved forecasts preserved.")
             return
-        st.progress(len(pairs)/SHADOW_LIMIT)
-        st.caption(f"{len(pairs)}/{SHADOW_LIMIT} matched settled AST picks · ordered by game start")
+        st.progress(len(pairs)/target)
+        st.caption(f"{len(pairs)}/{target} matched settled AST picks · ordered by game start")
         st.caption(f"Coverage: {enrolled}/{eligible} eligible candidates"+(f" ({enrolled/eligible:.1%})" if eligible else ""))
         if pairs:
             a,b=st.columns(2)
@@ -10901,6 +10952,10 @@ if "--maintenance" in sys.argv:
         raise SystemExit("Permanent database unavailable; maintenance skipped without changing saved data.")
 
     _report = run_audit_worker(workflow)
+    try:
+        print("SHADOW_SETTLEMENT",encode(shadow_worker_settlement(workflow_store)),flush=True)
+    except Exception as error:
+        print("::warning::Shadow settlement audit failed: "+type(error).__name__,flush=True)
     print({
         "run_at": _report["run_at"],
         "grading": _report["grading"],
