@@ -65,13 +65,13 @@ def main():
     board=get("board","board") or {}
     scan=stamp(board.get("v4_scan_at"))
     if pd.isna(scan) or scan.tz_convert("America/Los_Angeles").date().isoformat()!=day:
-        raise SystemExit("No current-day saved board; no simulation written.")
+        print("No current-day saved board; no simulation written."); return
     cards={}
     for c in board.get("v4_rows",[]):
         start=stamp(c.get("Start (UTC)"))
         if str(c.get("Platform")).lower()=="prizepicks" and c.get("Decoded") and pd.notna(start) and start>current and start.tz_convert("America/Los_Angeles").date().isoformat()==day:
             cards[signature(c)]=c
-    if not cards: raise SystemExit("No upcoming saved PrizePicks lines.")
+    if not cards: print("No upcoming saved PrizePicks lines."); return
     forecasts={}; last=""
     while True:
         rows=query("""SELECT key,payload FROM sports_records WHERE namespace='forecast' AND key>? AND substr(json_extract(payload,'$.card."Start (UTC)"'),1,10) IN (?,?) ORDER BY key LIMIT 100""",(last,day,(pd.Timestamp(day)+pd.Timedelta(days=1)).date().isoformat()))
@@ -113,13 +113,19 @@ def main():
             sim=p.get("conditional_"+str(side).lower())
             analytical=display_probability(result)
             output.append(dict(forecast_id=key,player=sig[2],game=sig[0],start=sig[1],stat=c["Stat"],line=sig[-1],direction=side,simulated_probability=sim,analytical_raw=raw_probability(result),analytical_calibrated=analytical,delta=sim-analytical if sim is not None and analytical is not None else None,history_games=n,pace_factor=pace,mean_minutes=float(minutes.mean()),mean_box_score={s:float(v.mean()) for s,v in box.items()},**p))
-    if not output: raise SystemExit("No eligible simulations; existing results preserved.")
-    generated=datetime.now(timezone.utc).isoformat()
-    report=dict(version=VERSION,day=day,generated_at=generated,board_scan=str(scan),runs=RUNS,board_lines=len(cards),simulated_lines=len(output),players=len({(x["game"],x["player"]) for x in output}),skipped=skipped,results=output,method="Recency-weighted empirical minutes and rate profiles; conditional Poisson counts; frozen pace; no cross-player joint simulation")
-    payload=json.dumps(report,allow_nan=False)
-    query("""INSERT INTO sports_records(namespace,key,payload,updated) VALUES(?,?,?,?) ON CONFLICT(namespace,key) DO UPDATE SET payload=excluded.payload,updated=excluded.updated""",("monte_carlo_results","game_sim:"+day,payload,generated))
-    print(json.dumps({k:v for k,v in report.items() if k not in ("results","skipped")},indent=2))
-    print("Skipped lines:",len(skipped))
+    # Freeze each forecast independently, never replace earlier research.
+    saved=0
+    for row in output:
+        generated=datetime.now(timezone.utc).isoformat()
+        if stamp(row["start"])<=stamp(generated):
+            continue
+        record=dict(row,version=VERSION,day=day,generated_at=generated,runs=RUNS,board_scan=str(scan))
+        payload=json.dumps(record,allow_nan=False)
+        if stamp(row["start"])<=pd.Timestamp.now(tz="UTC"):
+            continue
+        query("INSERT INTO sports_records(namespace,key,payload,updated) VALUES(?,?,?,?) ON CONFLICT(namespace,key) DO NOTHING",("monte_carlo_results",VERSION+":"+row["forecast_id"],payload,generated))
+        saved+=1
+    print(json.dumps(dict(version=VERSION,day=day,runs=RUNS,board_lines=len(cards),eligible=len(output),pregame_write_attempts=saved,skipped=len(skipped))))
 
 
 # Market-specific marginal research; not a joint box-score model.
