@@ -1,0 +1,21 @@
+name: Shadow regression tests
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements.txt pytest
+      - run: python -m pytest -ra --junitxml=shadow-test-results.xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shadow-test-results
+          path: shadow-test-results.xml
