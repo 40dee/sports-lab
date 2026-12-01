@@ -12253,24 +12253,14 @@ def render_app_pages():
             with board_settings:
                 render_live_board_status(workflow.store,st,detailed=True)
                 preparation_panel(workflow,st,[row for row in st.session_state.get('v4_rows',[]) if today_pregame(row.get('Start (UTC)'))])
-                st.markdown("**The Odds API — last reported credit balance**")
-                quota_key=str(setting("THE_ODDS_API_KEY", "") or "").strip()
-                quota_record=(workflow_store.get('source','the_odds_api_quota:'+hashlib.sha256(quota_key.encode()).hexdigest()[:20]) or {}) if quota_key else {}
-                quota_stamp=utc_timestamp(quota_record.get('checked_at'))
-                if 'credits_remaining' in quota_record and pd.notna(quota_stamp):
-                    quota_columns=st.columns(2)
-                    quota_columns[0].metric("Credits remaining (saved)",quota_record['credits_remaining'])
-                    quota_columns[1].metric("Credits used (saved)",quota_record.get('credits_used','Unknown'))
-                    st.caption("Last reported: "+quota_stamp.tz_convert(SLATE_TIMEZONE).strftime('%b %d, %Y %I:%M %p %Z')+" · Saved provider response; not a live balance. No API request made.")
-                    if quota_stamp.strftime('%Y-%m')!=pd.Timestamp.now(tz='UTC').strftime('%Y-%m'):
-                        st.warning("Saved balance is from a previous UTC month; current quota may differ.")
-                else:
-                    st.info("No verified saved credit balance for the configured key. The next normal provider response can update it.")
+            with st.expander("API Credit Dashboard",expanded=False):
+                from api_credit_dashboard import render_api_credit_dashboard
+                render_api_credit_dashboard(st,workflow_store,setting("THE_ODDS_API_KEY",""),
+                    bool(setting("PRIZEPICKS_API_KEY","")),slate_day(),feed_request_cap(),SLATE_TIMEZONE)
+            with st.expander("Historical connection diagnostics",expanded=False):
+                st.caption("Optional sample test can consume up to four credits. Not a balance refresh.")
                 from the_odds_api import render_probe as render_the_odds_api_probe
                 render_the_odds_api_probe(st, workflow_store, setting("THE_ODDS_API_KEY", ""))
-                st.caption("PrizePicksAPI credit status")
-                pp_budget=workflow_store.get('request_budget',slate_day()+':prizepicks') or 0
-                st.caption("PrizePicks requests today: "+str(pp_budget))
             with diagnostic_settings:
                 render_saved_workspace(controls=True)
                 render_workflow(workflow,st,[row for row in st.session_state.get('v4_rows',[]) if today_pregame(row.get('Start (UTC)'))],mode="settings")
