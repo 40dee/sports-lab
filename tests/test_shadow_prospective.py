@@ -7,7 +7,7 @@ import pandas as pd
 
 def load():
     tree=ast.parse((Path(__file__).resolve().parents[1]/"app.py").read_text())
-    names={"shadow_key","shadow_candidate","shadow_audit","shadow_comparison","shadow_metrics","shadow_coverage","shadow_mcnemar"}
+    names={"shadow_key","shadow_candidate","shadow_audit","shadow_comparison","shadow_metrics","shadow_coverage","shadow_mcnemar","shadow_checkpoint","shadow_worker_settlement"}
     nodes=[n for n in tree.body if (isinstance(n,ast.FunctionDef) and n.name in names) or (isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id in {"SHADOW_VERSION","SHADOW_LIMIT","SHADOW_START"} for t in n.targets))]
     env=dict(pd=pd,np=np,hashlib=hashlib,encode=json.dumps,now=lambda:"2026-12-02T00:00:00Z",utc_timestamp=lambda x:pd.to_datetime(x,utc=True,errors="coerce"))
     exec(compile(ast.Module(body=nodes,type_ignores=[]),"<shadow>","exec"),env)
@@ -53,3 +53,37 @@ def test_audit_recovery():
 
 def test_mcnemar_no_discordance():
     assert load()["shadow_mcnemar"]([dict(analytical_win=1,hybrid_win=1)])==(0,0,1.0)
+
+def populate(e,s,n,missing=None):
+    v=e["SHADOW_VERSION"]
+    for i in range(n):
+        fid=f"{i:04d}"
+        start=(pd.Timestamp("2026-12-02T00:00:00Z")+pd.Timedelta(minutes=i)).isoformat()
+        s.put("shadow_candidates",fid,dict(version=v,start=start),immutable=True)
+        s.put("shadow_hybrid",e["shadow_key"](fid),dict(version=v,forecast_id=fid,candidate_id=fid,start=start,frozen_at="2026-12-01T12:00:00Z",line=5.5,analytical_direction="MORE",hybrid_direction="MORE",analytical_probability=.55,hybrid_probability=.55,hybrid_raw_probability=.60),immutable=True)
+        if i!=missing:
+            s.put("grade",fid,dict(outcome="WIN",actual=6,graded_at="2026-12-04T00:00:00Z"),immutable=True)
+
+def test_pending_earlier_grade_blocks_checkpoint():
+    e=load(); s=Store(); populate(e,s,501,missing=0)
+    result,pairs,target=e["shadow_checkpoint"](s,audit=True)
+    assert result is None and not pairs and target==500
+    s.put("grade","0000",dict(outcome="WIN",actual=6,graded_at="2026-12-04T00:00:00Z"))
+    result,pairs,target=e["shadow_checkpoint"](s,audit=True)
+    assert len(pairs)==500 and result["ids"][0]=="0000" and not result["passed"]
+    assert s.get("shadow_hybrid_skips","settlement:"+e["shadow_key"]("0000"))["status"]=="recovered"
+
+def test_failed_checkpoint_extends_preserving_prefix():
+    e=load(); s=Store(); populate(e,s,500)
+    first,_,_=e["shadow_checkpoint"](s,audit=True)
+    populate(e,s,1000)
+    second,pairs,target=e["shadow_checkpoint"](s,audit=True)
+    assert target==1000 and len(pairs)==1000
+    assert second["ids"][:500]==first["ids"]
+    assert s.get("shadow_checkpoints",e["shadow_key"]("500"))==first
+    assert not second["passed"]
+
+def test_worker_audits_missing_grade():
+    e=load(); s=Store(); populate(e,s,1,missing=0)
+    assert e["shadow_worker_settlement"](s)["settled"]==0
+    assert s.get("shadow_hybrid_skips","settlement:"+e["shadow_key"]("0000"))["status"]=="pending"
