@@ -4991,6 +4991,12 @@ def shadow_worker_settlement(store):
     result,pairs,target=shadow_checkpoint(store,audit=True)
     return dict(target=target,settled=len(pairs),checkpoint=result)
 
+def shadow_require_pregame(start, current=None):
+    start=utc_timestamp(start)
+    current=utc_timestamp(now() if current is None else current)
+    if pd.isna(start) or pd.isna(current) or current>=start:
+        raise ValueError("game_started_or_invalid_time")
+
 def shadow_capture(wf):
     """CLI-only AST experiment; preserve prior version records and audit exclusions."""
     from scripts.backtest_3years import bayesian_probability
@@ -5036,16 +5042,16 @@ def shadow_capture(wf):
             if set(pick_offered_sides(card) or []) != {"MORE","LESS"}:
                 continue
             candidate = shadow_candidate(card)
-            if start <= current and not store.get("shadow_candidates",candidate):
-                continue
+            if not store.get("shadow_candidates",candidate):
+                reason = "game_started"
+                shadow_require_pregame(start)
             store.put("shadow_candidates",candidate,{"version":SHADOW_VERSION,"start":start.isoformat()},immutable=True)
             frozen = saved_prediction(index,card)
             if frozen and shadow_key(frozen["id"]) in existing:
                 counts["existing"]+=1
                 continue
             reason = "game_started"
-            if start <= pd.Timestamp.now(tz="UTC"):
-                raise ValueError(reason)
+            shadow_require_pregame(start)
             reason = "undecoded_market"
             if not card.get("Decoded"):
                 raise ValueError(reason)
@@ -5055,6 +5061,7 @@ def shadow_capture(wf):
             key = frozen["id"]
             fc = frozen["card"]
             result = frozen["result"]
+            board_start = start
             start = utc_timestamp(fc["Start (UTC)"])
             created = utc_timestamp(frozen["created_at"])
             reason = "invalid_pregame_timestamps"
@@ -5100,14 +5107,16 @@ def shadow_capture(wf):
             hp = min(.90*float(raw),.60)
             stamp = now()
             reason = "game_started_during_simulation"
-            if utc_timestamp(stamp)>=start:
-                raise ValueError(reason)
+            shadow_require_pregame(start,stamp)
+            shadow_require_pregame(board_start,stamp)
             record = dict(version=SHADOW_VERSION,candidate_id=candidate,forecast_id=key,stat="AST",line=line,
                           start=start.isoformat(),frozen_at=stamp,analytical_created_at=frozen["created_at"],
                           analytical_direction=result["direction"],analytical_probability=ap,
                           hybrid_direction=direction,hybrid_probability=hp,hybrid_raw_probability=float(raw),
                           method=method,runs=10000,exact_more=exact,mc_more=int(draws[0]),mc_less=int(draws[1]),
                           mc_push=int(draws[2]),anchor="target_line",history_games=15)
+            shadow_require_pregame(start)
+            shadow_require_pregame(board_start)
             store.put("shadow_hybrid",shadow_key(key),record,immutable=True)
             existing[shadow_key(key)]=record
             shadow_audit(store,candidate,"capture","enrolled","recovered")
@@ -10914,7 +10923,7 @@ if '--auto-board' in sys.argv:
         report = daily_cached_board_run(workflow,capture_due=explicit_refresh or not scheduled)
         print(encode(report))
         try:
-            print('SHADOW_HYBRID',encode({'state':'paused_pending_approval'}),flush=True)
+            print('SHADOW_HYBRID',encode(shadow_capture(workflow)),flush=True)
         except Exception as error:
             print('::warning::Shadow capture failed: '+type(error).__name__,flush=True)
         coverage = report.get('coverage') or {}
