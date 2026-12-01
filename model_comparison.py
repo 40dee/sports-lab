@@ -1,5 +1,6 @@
 """Read-only prospective comparison of frozen forecasts against final grades."""
 import math
+from html import escape
 import pandas as pd
 
 MODELS=("Analytical","Monte Carlo V1","Ghost V2")
@@ -43,8 +44,11 @@ def entry(row, model, side, p, raw, frozen_at, grade):
 
 def collect(rows, grades, mc, ghost):
     from result_scopes import standard_playable_rows
-    records=[]; invalid=0
+    records=[]; invalid=0; historical=0
     for row in standard_playable_rows(rows):
+        start=stamp(row.get("Start (UTC)"))
+        if pd.notna(start) and start<START:
+            historical+=1;continue
         fid=row["ID"]
         grade=grades.get(fid)
         try:
@@ -76,7 +80,7 @@ def collect(rows, grades, mc, ghost):
                     records.append(entry(row,model,v["hybrid_direction"],v["hybrid_probability"],v["hybrid_raw_probability"],v["frozen_at"],grade))
             except (KeyError,ValueError,TypeError,OverflowError):
                 invalid+=1
-    return pd.DataFrame(records,columns=["ID","Model","Stat","Date","Direction","Probability","Raw","Outcome"]),invalid
+    return pd.DataFrame(records,columns=["ID","Model","Stat","Date","Direction","Probability","Raw","Outcome"]),invalid,historical
 
 def summarize(frame):
     settled=frame[frame.Outcome.isin(["Win","Loss"])]
@@ -107,7 +111,7 @@ def render(wf,st):
         cache=getattr(wf.store,"_read_cache",None)
         if isinstance(cache,dict):cache.clear()
     try:
-        frame,invalid=collect(wf.research_rows(),dict(wf.store.items("grade")),dict(wf.store.items("monte_carlo_results")),dict(wf.store.items("shadow_hybrid")))
+        frame,invalid,historical=collect(wf.research_rows(),dict(wf.store.items("grade")),dict(wf.store.items("monte_carlo_results")),dict(wf.store.items("shadow_hybrid")))
     except Exception:
         st.warning("Comparison unavailable. Existing predictions and grades are unchanged.")
         return
@@ -125,34 +129,34 @@ def render(wf,st):
         st.caption("Different sample sizes and stat coverage; use matched cohorts for head-to-head conclusions.")
     def fmt(v,kind):
         return "—" if v is None else (f"{v:.2%}" if kind=="pct" else f"{v:.6f}" if kind=="brier" else str(v))
-    columns=st.columns(len(models))
-    summaries=[]
-    for col,model in zip(columns,models):
+    def cards(items):
+        html='<div class="sl-results-kpis">'
+        for label,value,detail in items:
+            html+='<div class="sl-results-kpi"><span>'+escape(str(label))+'</span><strong>'+escape(str(value))+'</strong><span>'+escape(str(detail))+'</span></div>'
+        st.markdown(html+'</div>',unsafe_allow_html=True)
+    for model in models:
         metrics=summarize(frame[frame.Model.eq(model)])
-        summaries.append(dict(Model=model,**metrics))
-        with col:
-            st.markdown("**"+model+"**")
-            st.metric("Accuracy",fmt(metrics["Accuracy"],"pct"),border=True)
-            st.metric("Brier score",fmt(metrics["Brier"],"brier"),border=True)
-            st.caption(f'{metrics["Wins"]} W / {metrics["Losses"]} L · {metrics["Settled"]} settled · {metrics["Pending"]} pending')
-    st.caption("Lower Brier is better. Analytical and Ghost use calibrated probabilities; V1 uses raw simulated probabilities. Raw Brier is shown separately for all.")
-    summary=pd.DataFrame(summaries).set_index("Model")
-    def table(data):
-        formatted=data.copy()
-        for c in formatted.columns:
-            if c in ("Accuracy","MORE hit rate","LESS hit rate","MORE share","LESS share"):
-                formatted[c]=formatted[c].map(lambda v:"—" if pd.isna(v) else f"{v:.2%}")
-            elif c in ("Brier","Raw Brier"):
-                formatted[c]=formatted[c].map(lambda v:"—" if pd.isna(v) else f"{v:.6f}")
-        st.dataframe(formatted,width="stretch")
-    st.markdown("#### Wins, losses and direction breakdown")
-    table(summary)
-    if summary.Settled.sum():
-        st.bar_chart(summary[["Wins","Losses"]],stack=True)
+        st.markdown("#### "+model)
+        cards([
+            ("Accuracy",fmt(metrics["Accuracy"],"pct"),f'{metrics["Settled"]} settled'),
+            ("Brier score",fmt(metrics["Brier"],"brier"),"Raw: "+fmt(metrics["Raw Brier"],"brier")),
+            ("Wins",metrics["Wins"],"Correct predictions"),
+            ("Losses",metrics["Losses"],"Incorrect predictions"),
+            ("Pending",metrics["Pending"],f'{metrics["Excluded"]} excluded'),
+        ])
+        cards([(side,fmt(metrics[side+" hit rate"],"pct"),
+            f'{metrics[side+" wins"]}W–{metrics[side+" losses"]}L · {fmt(metrics[side+" share"],"pct")} of settled picks') for side in ("MORE","LESS")])
+    st.caption("Lower Brier is better. Analytical and Ghost use calibrated probabilities; V1 uses raw simulated probabilities.")
     st.markdown("#### Performance by stat")
-    detail=[dict(Model=m,Stat=s,**summarize(g)) for (m,s),g in frame.groupby(["Model","Stat"])]
-    if detail:table(pd.DataFrame(detail).set_index(["Stat","Model"]))
-    else:st.info("No eligible predictions in this cohort yet.")
-    st.caption(f"Invalid or mismatched records excluded before filters: {invalid}. Pushes and DNPs are not wins or losses. Existing final grades are reused; no provider requests or model changes.")
+    if frame.empty:st.info("Waiting for eligible saved predictions in this cohort.")
+    for stat,group in frame.groupby("Stat"):
+        st.markdown("##### "+str(stat))
+        items=[]
+        for model in models:
+            m=summarize(group[group.Model.eq(model)])
+            items.append((model,fmt(m["Accuracy"],"pct"),f'{m["Wins"]}W–{m["Losses"]}L · Brier {fmt(m["Brier"],"brier")} · {m["Pending"]} pending'))
+        cards(items)
+    st.caption(f"Historical forecasts outside the prospective cohort: {historical}. Invalid or mismatched records: {invalid}. Pushes and DNPs are not wins or losses.")
     with st.expander("Prediction audit"):
-        st.dataframe(frame,width="stretch",hide_index=True)
+        st.download_button("Download prediction audit (CSV)",frame.to_csv(index=False),"model_comparison.csv","text/csv",key="compare_audit_csv")
+        st.caption(f"{len(frame)} prediction records in selected cohort.")
