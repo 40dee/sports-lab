@@ -807,17 +807,9 @@ def completed_actual(summary, player_id, columns):
                         for section in group.get('statistics', [])
                         for athlete in section.get('athletes', []))
     if not matching_rows:
-        # A completed ESPN game with an exact-ID Out listing and no boxscore
-        # appearance is a verified DNP, not a missing-stat grading error.
-        listed_out = any(
-            str(injury.get('athlete', {}).get('id', '')) == str(player_id)
-            and str(injury.get('status', '')).strip().lower() == 'out'
-            for group in summary.get('injuries', [])
-            for injury in group.get('injuries', [])
-        )
-        if listed_out:
-            return {'status': 'DNP', 'actual': None,
-                    'verification': 'Final game: player listed Out and absent from completed ESPN boxscore.'}
+        # Summary injury feeds can reflect current rather than historical status.
+        # An Out listing alone never establishes absence from this specific game.
+        # Require explicit event-specific retrospective evidence instead.
         verified = confirmed_recap_dnp(summary, player_id)
         if verified:
             return verified
@@ -2507,6 +2499,8 @@ class Workflow:
         snapshot=None,
     ):
         validate_forecast_numbers(card, result)
+        from grading_v3 import direction_for
+        direction_for(result)
         event, competition = self.event_for(card)
 
         start = pd.to_datetime(
@@ -2691,6 +2685,7 @@ class Workflow:
             {
                 "roster": player,
                 "roster_fetched_at": roster_time,
+                "verified_team_id": str(team["id"]),
             },
         )
 
@@ -2761,7 +2756,8 @@ class Workflow:
 
     def grade(self, limit=100, time_budget=120, force_retry=False, skip_ids=None):
         """Grade pregame forecasts fairly; keep failures inspectable and retryable."""
-        counts = {"graded": 0, "pending": 0, "errors": 0, "DNP": 0,
+        from grading_v3 import direction_for, retry_policy, IdentityReviewRequired, TemporaryGradingError, PermanentGradingError
+        counts = {"passes": 0, "identity_review": 0, "graded": 0, "pending": 0, "errors": 0, "DNP": 0,
                   "ties": 0, "attempted": 0, "deferred": 0, "remaining": 0,
                   "future_start": 0, "invalid_start": 0, "late_excluded": 0,
                   "earliest_future_start": None, "latest_future_start": None,
@@ -2769,7 +2765,8 @@ class Workflow:
         skip_ids = set(skip_ids or [])
         settled = {key for key, _ in self.store.items("grade")}
         records = [(key, frozen) for key, frozen in unique_forecasts(saved_forecast_records(self.store))
-                   if key not in settled and key not in skip_ids]
+                   if key not in settled and key not in skip_ids
+                   and not (self.store.get("audit_error", key) or {}).get("legacy_retired")]
         current = pd.Timestamp.now(tz="UTC")
         due = []
         for key, frozen in records:
@@ -2807,6 +2804,8 @@ class Workflow:
             bool(self.store.get("audit_error", item[0])),
             str(item[1].get("card", {}).get("Start (UTC)", "")), item[0]))
         event_pending = {}
+        summaries = {}
+        identities = {}
         began = time.monotonic()
         for index, (key, frozen) in enumerate(due):
             if counts["attempted"] >= limit or time.monotonic() - began > time_budget:
@@ -2832,13 +2831,80 @@ class Workflow:
                     counts["pending"] += 1
                     continue
                 event_id = str(frozen["event_id"])
-                summary = self.e["saved_fetch"](
-                    self.e["ESPN_BASE"] + "summary", {"event": event_id},
-                    ttl_seconds=300)
+                direction = direction_for(result)
+                if direction == "PASS":
+                    self.store.put("grade", key, {"status": "EXCLUDED", "outcome": "PASS",
+                        "actual": None, "graded_at": now(), "event_id": event_id,
+                        "note": "Intentional model PASS."}, immutable=True)
+                    prior = self.store.get("audit_error", key) or {}
+                    self.store.put("audit_error", key, dict(prior, resolved=True, resolved_at=now()))
+                    counts["passes"] += 1
+                    continue
+                player_id = str(result["player_id"])
+                incident_key = event_id + ":" + player_id
+                existing_incident = self.store.get("player_grade_error", incident_key) or {}
+                if existing_incident.get("state") == "identity_review":
+                    affected = set(existing_incident.get("forecast_ids", []))
+                    if key not in affected:
+                        affected.add(key)
+                        self.store.put("player_grade_error", incident_key, dict(existing_incident,
+                            forecast_ids=sorted(affected), affected_count=len(affected), last_seen=now()))
+                    counts["deferred"] += 1
+                    continue
+                if event_id not in summaries:
+                    summaries[event_id] = self.e["saved_fetch"](
+                        self.e["ESPN_BASE"] + "summary", {"event": event_id}, ttl_seconds=300)
+                summary = summaries[event_id]
                 if str(summary.get("header", {}).get("id")) != event_id:
                     raise ValueError("ESPN event ID does not match frozen event")
-                actual = completed_actual(
-                    summary, result["player_id"], self.e["market_columns"](card))
+                columns = self.e["market_columns"](card)
+                actual = completed_actual(summary, player_id, columns)
+                verification = "exact_id"
+                final = any(c.get("status", {}).get("type", {}).get("completed")
+                            for c in summary.get("header", {}).get("competitions", []))
+                if final and actual is None and missing_actual_reason(summary, player_id, columns).startswith(("Final game: exact player ID absent", "Final game: player listed Out, absent")):
+                    from grading_v3 import roster_candidate
+                    incident = self.store.get("player_grade_error", incident_key) or {}
+                    if incident.get("state") == "identity_review":
+                        identities[incident_key] = None
+                    if incident_key not in identities:
+                        try:
+                            snapshot = frozen.get("snapshot") or {}
+                            roster = snapshot.get("verified_game_roster") or []
+                            team_id = snapshot.get("verified_team_id")
+                            # Frozen roster evidence is preferred; never fetch a current roster
+                            # to infer membership in a historical game.
+                            saved_roster = snapshot.get("roster") or {}
+                            if not team_id:
+                                team_id = (saved_roster.get("team") or {}).get("id")
+                            if not roster and team_id and saved_roster.get("id"):
+                                roster = [{"id": saved_roster["id"],
+                                           "name": saved_roster.get("displayName"),
+                                           "team_id": team_id}]
+                            rows = []
+                            for group in summary.get("boxscore", {}).get("players", []):
+                                for section in group.get("statistics", []):
+                                    for row in section.get("athletes", []):
+                                        athlete = row.get("athlete") or {}
+                                        rows.append({"id": athlete.get("id"), "name": athlete.get("displayName"),
+                                                     "team_id": group.get("team", {}).get("id")})
+                            identities[incident_key] = roster_candidate(card.get("Player"), team_id, roster, rows)
+                        except IdentityReviewRequired:
+                            identities[incident_key] = None
+                    recovered = identities[incident_key]
+                    if recovered is None:
+                        affected = set(incident.get("forecast_ids", []))
+                        affected.add(key)
+                        self.store.put("player_grade_error", incident_key, dict(incident,
+                            event_id=event_id, player_id=player_id, state="identity_review",
+                            reason="missing_or_unverified_game_roster_identity",
+                            forecast_ids=sorted(affected), affected_count=len(affected),
+                            first_seen=incident.get("first_seen", now()), last_seen=now()))
+                        counts["identity_review"] += int(not incident)
+                        continue
+                    actual = completed_actual(summary, recovered, columns)
+                    verification = "verified_roster_name"
+                    player_id = recovered
                 if actual is None:
                     # A final boxscore may still omit a player or unsupported market.
                     # Do not silently mark missing data as DNP or a loss.
@@ -2863,12 +2929,11 @@ class Workflow:
                     if abs(difference) < 1e-9:
                         outcome = "TIE"
                     else:
-                        if result["direction"] not in ("MORE", "LESS"):
-                            raise ValueError("Forecast has no valid MORE/LESS direction")
-                        correct = (difference > 0) == (result["direction"] == "MORE")
+                        correct = (difference > 0) == (direction == "MORE")
                         outcome = "WIN" if correct else "LOSS"
                 grade = dict(actual, outcome=outcome, graded_at=now(),
-                             event_id=event_id,
+                             event_id=event_id, resolved_player_id=player_id,
+                             identity_verification=verification,
                              note="Directional research grade; platform settlement and priced paper ROI are separate.")
                 self.store.put("grade", key, grade, immutable=True)
                 self.store.put("audit_error", key, {"resolved": True, "resolved_at": now()})
@@ -2898,14 +2963,16 @@ class Workflow:
                 reason = str(error) if isinstance(error, (ValueError, KeyError, TypeError)) else type(error).__name__
                 if not isinstance(error, (ValueError, KeyError, TypeError)):
                     reason = "Unexpected " + type(error).__name__
-                permanent = permanent_final_absence(reason, attempts, frozen.get('card', {}).get('Start (UTC)'), pd.Timestamp.now(tz='UTC'))
+                category, delay = retry_policy(error, attempts)
+                permanent = delay is None
                 self.store.put("audit_error", key, {
-                    "verification_version": 2,
+                    "verification_version": 3, "category": category,
+                    "first_seen": prior.get("first_seen", now()),
                     "resolved": False, "type": type(error).__name__,
                     "reason": reason[:180], "attempts": attempts,
                     "last_attempt": now(),
                     "retry_after": None if permanent else (pd.Timestamp.now(tz="UTC") +
-                                    pd.Timedelta(minutes=min(360, 15 * 2 ** min(attempts - 1, 5)))).isoformat(),
+                                    pd.Timedelta(minutes=delay)).isoformat(),
                     "deferred_permanently": permanent,
                     "event_id": str(frozen.get("event_id", ""))[:32],
                     "player": str(frozen.get("card", {}).get("Player", ""))[:90],
@@ -5431,7 +5498,7 @@ def render_workflow(wf, st, rows, mode="settings"):
                 st.warning(f"{g['late_excluded']} post-start forecasts excluded from pregame scoring.")
         errors = [{"Forecast ID": key, **value}
                   for key, value in wf.store.items("audit_error")
-                  if not value.get("resolved")]
+                  if not value.get("resolved") and not value.get("legacy_retired")]
         if errors:
             st.warning(f"{len(errors)} forecast(s) need another grading attempt")
             st.caption("Original picks are retained. Recheck completed games to retry eligible records.")

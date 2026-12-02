@@ -37,8 +37,8 @@ class PreparationSpeedTests(unittest.TestCase):
         card['Start (UTC)']='2030-11-10T02:00:00Z'
         for line in range(1,41):
             c=dict(card,Line=float(line))
-            first=env['freeze'](wf,c,{'projection':22},'2026-27')
-            second=env['freeze'](wf,c,{'projection':999},'2026-27')
+            first=env['freeze'](wf,c,{'projection':22,'direction':'MORE'},'2026-27')
+            second=env['freeze'](wf,c,{'projection':999,'direction':'MORE'},'2026-27')
             self.assertEqual(first,second)
             self.assertEqual(second['result']['projection'],22)
         env['unique_forecasts'].assert_not_called()
