@@ -18,8 +18,8 @@ def implied_mean(line, p):
         return a/(a+b)-p
     return brentq(objective,1e-8,max(500,line*30+100))
 
-def simulate_synthetic_pinnacle_fantasy(history, cutoff, anchors, line, direction, seed):
-    h = pd.DataFrame(history)
+def simulate_synthetic_pinnacle_fantasy(history, cutoff, anchors, line, direction, seed, *, history_override=None):
+    h = pd.DataFrame(history if history_override is None else history_override)
     h["GAME_DATE"] = pd.to_datetime(h["GAME_DATE"],utc=True,errors="coerce")
     # Date-only logs cannot establish same-day chronology: exclude cutoff UTC date.
     h = h[h.GAME_DATE < pd.Timestamp(cutoff).normalize()].sort_values("GAME_DATE",ascending=False).drop_duplicates("GAME_ID")
