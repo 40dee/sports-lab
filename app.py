@@ -2811,6 +2811,7 @@ class Workflow:
             str(item[1].get("card", {}).get("Start (UTC)", "")), item[0]))
         event_pending = {}
         summaries = {}
+        identities = {}
         began = time.monotonic()
         for index, (key, frozen) in enumerate(due):
             if counts["attempted"] >= limit or time.monotonic() - began > time_budget:
@@ -2851,8 +2852,47 @@ class Workflow:
                 summary = summaries[event_id]
                 if str(summary.get("header", {}).get("id")) != event_id:
                     raise ValueError("ESPN event ID does not match frozen event")
-                actual = completed_actual(
-                    summary, result["player_id"], self.e["market_columns"](card))
+                columns = self.e["market_columns"](card)
+                player_id = str(result["player_id"])
+                incident_key = event_id + ":" + player_id
+                actual = completed_actual(summary, player_id, columns)
+                verification = "exact_id"
+                final = any(c.get("status", {}).get("type", {}).get("completed")
+                            for c in summary.get("header", {}).get("competitions", []))
+                if final and actual is None and missing_actual_reason(summary, player_id, columns).startswith("Final game: exact player ID absent"):
+                    from grading_v3 import roster_candidate
+                    incident = self.store.get("player_grade_error", incident_key) or {}
+                    if incident.get("state") == "identity_review":
+                        identities[incident_key] = None
+                    if incident_key not in identities:
+                        try:
+                            snapshot = frozen.get("snapshot") or {}
+                            roster = snapshot.get("verified_game_roster") or []
+                            team_id = snapshot.get("verified_team_id")
+                            rows = []
+                            for group in summary.get("boxscore", {}).get("players", []):
+                                for section in group.get("statistics", []):
+                                    for row in section.get("athletes", []):
+                                        athlete = row.get("athlete") or {}
+                                        rows.append({"id": athlete.get("id"), "name": athlete.get("displayName"),
+                                                     "team_id": group.get("team", {}).get("id")})
+                            identities[incident_key] = roster_candidate(card.get("Player"), team_id, roster, rows)
+                        except IdentityReviewRequired:
+                            identities[incident_key] = None
+                    recovered = identities[incident_key]
+                    if recovered is None:
+                        affected = set(incident.get("forecast_ids", []))
+                        affected.add(key)
+                        self.store.put("player_grade_error", incident_key, dict(incident,
+                            event_id=event_id, player_id=player_id, state="identity_review",
+                            reason="missing_or_unverified_game_roster_identity",
+                            forecast_ids=sorted(affected), affected_count=len(affected),
+                            first_seen=incident.get("first_seen", now()), last_seen=now()))
+                        counts["identity_review"] += int(not incident)
+                        continue
+                    actual = completed_actual(summary, recovered, columns)
+                    verification = "verified_roster_name"
+                    player_id = recovered
                 if actual is None:
                     # A final boxscore may still omit a player or unsupported market.
                     # Do not silently mark missing data as DNP or a loss.
@@ -2880,7 +2920,8 @@ class Workflow:
                         correct = (difference > 0) == (direction == "MORE")
                         outcome = "WIN" if correct else "LOSS"
                 grade = dict(actual, outcome=outcome, graded_at=now(),
-                             event_id=event_id,
+                             event_id=event_id, resolved_player_id=player_id,
+                             identity_verification=verification,
                              note="Directional research grade; platform settlement and priced paper ROI are separate.")
                 self.store.put("grade", key, grade, immutable=True)
                 self.store.put("audit_error", key, {"resolved": True, "resolved_at": now()})
