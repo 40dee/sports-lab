@@ -1,0 +1,31 @@
+name: Run MC V2 research backtest
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  backtest:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+      TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: research/mc-v2
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - run: python -m py_compile scripts/monte_carlo_v2.py scripts/backtest_mc_v2.py
+      - run: python -m scripts.backtest_mc_v2
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mc-v2-research
+          path: |
+            mc_v2_*.csv
+            mc_v2_report.json
+          if-no-files-found: error
