@@ -5,7 +5,7 @@ on:
       mode:
         description: Research task
         type: choice
-        options: [backtest, history-probe]
+        options: [backtest, history-probe, phase-b-mini]
         default: backtest
 permissions:
   contents: read
@@ -54,4 +54,32 @@ jobs:
         with:
           name: history-refetch-probe
           path: research_outputs/history_refetch_probe_*.json
+          if-no-files-found: error
+  phase-b-mini:
+    if: github.ref == 'refs/heads/research/mc-v2' && inputs.mode == 'phase-b-mini'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - name: Download pinned Phase A artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api repos/${{ github.repository }}/actions/artifacts/15658470849/zip > phase-a.zip
+      - run: python -m py_compile scripts/phase_b_mini_validate.py
+      - run: python -m scripts.phase_b_mini_validate
+        env:
+          PHASE_A_ZIP: phase-a.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: phase-b-mini
+          path: research_outputs/phase_b_mini_*
           if-no-files-found: error
