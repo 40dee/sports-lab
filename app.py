@@ -2693,6 +2693,7 @@ class Workflow:
             {
                 "roster": player,
                 "roster_fetched_at": roster_time,
+                "verified_team_id": str(team["id"]),
             },
         )
 
@@ -2855,6 +2856,15 @@ class Workflow:
                 columns = self.e["market_columns"](card)
                 player_id = str(result["player_id"])
                 incident_key = event_id + ":" + player_id
+                existing_incident = self.store.get("player_grade_error", incident_key) or {}
+                if existing_incident.get("state") == "identity_review":
+                    affected = set(existing_incident.get("forecast_ids", []))
+                    if key not in affected:
+                        affected.add(key)
+                        self.store.put("player_grade_error", incident_key, dict(existing_incident,
+                            forecast_ids=sorted(affected), affected_count=len(affected), last_seen=now()))
+                    counts["deferred"] += 1
+                    continue
                 actual = completed_actual(summary, player_id, columns)
                 verification = "exact_id"
                 final = any(c.get("status", {}).get("type", {}).get("completed")
@@ -2869,6 +2879,15 @@ class Workflow:
                             snapshot = frozen.get("snapshot") or {}
                             roster = snapshot.get("verified_game_roster") or []
                             team_id = snapshot.get("verified_team_id")
+                            # Frozen roster evidence is preferred; never fetch a current roster
+                            # to infer membership in a historical game.
+                            saved_roster = snapshot.get("roster") or {}
+                            if not team_id:
+                                team_id = (saved_roster.get("team") or {}).get("id")
+                            if not roster and team_id and saved_roster.get("id"):
+                                roster = [{"id": saved_roster["id"],
+                                           "name": saved_roster.get("displayName"),
+                                           "team_id": team_id}]
                             rows = []
                             for group in summary.get("boxscore", {}).get("players", []):
                                 for section in group.get("statistics", []):
