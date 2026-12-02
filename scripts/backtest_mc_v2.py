@@ -16,29 +16,81 @@ import re
 def norm(s):
     return re.sub(r"[^a-z0-9]","",str(s).lower())
 
+STAT_KEY_MAP={"points":"PTS","rebounds":"REB","assists":"AST","steals":"STL","blocks":"BLK","turnovers":"TOV","three_point_fg":"3PM","fg3m":"3PM","3pt":"3PM"}
 def cols(c):
     v=c.get("Stat Key")
-    return tuple(v.split("+") if isinstance(v,str) else v or [])
+    return tuple(STAT_KEY_MAP.get(str(s).lower(),str(s).upper()) for s in (v.split("+") if isinstance(v,str) else v or []))
 
-def anchors(card, quotes, cutoff):
+def full_name(s):
+    s=str(s or "")
+    if "," in s:
+        last,first=s.split(",",1)
+        s=first+" "+last
+    return norm(s)
+
+def base_name(s):
+    s=str(s or "")
+    if "," in s:
+        last,first=s.split(",",1)
+        s=first+" "+last
+    return norm(re.sub(r"\s+(jr\.?|sr\.?|ii|iii|iv|v)$","",s.strip(),flags=re.I))
+
+def teams(s):
+    return tuple(sorted(norm(t) for t in str(s).split(" vs ")))
+
+def game_match(card,q):
+    start=stamp(card["Start (UTC)"]); other=stamp(q["Start (UTC)"])
+    return bool(start and other and len(teams(card["Game"]))==2 and teams(card["Game"])==teams(q["Game"]) and abs((other-start).total_seconds())<=900)
+
+def fresh_quote(q,cutoff,start):
+    captured=stamp(q["Provider fetched at"]); observed=stamp(q["Odds checked (UTC)"])
+    return bool(captured and observed and observed<=captured<=cutoff<start and 0<=(cutoff-captured).total_seconds()<=1800 and 0<=(captured-observed).total_seconds()<=1800 and "_alternate" not in q["Market ID"])
+
+def identity_rows(card,rows,forecast_names):
+    base=base_name(card["Player"])
+    same=[q for q in rows if base_name(q["Player"])==base]
+    game=[q for q in same if game_match(card,q)]
+    names={full_name(q["Player"]) for q in game}
+    own=full_name(card["Player"])
+    if len(names)>1 or len(forecast_names.get(base,set()))>1:
+        raise ValueError("ambiguous player identity")
+    if names and own not in names and base not in names and own!=base:
+        raise ValueError("conflicting player suffix")
+    return same,game
+
+def anchors(card, quotes, cutoff, funnel=None, forecast_names=None):
+    funnel=funnel if funnel is not None else Counter()
     start=stamp(card["Start (UTC)"])
-    rows=[q for q in quotes if q["Platform"]=="pinnacle"
-          and stamp(q["Provider fetched at"])<=cutoff
-          and stamp(q["Odds checked (UTC)"])<=cutoff
-          and 0<=(cutoff-stamp(q["Provider fetched at"])).total_seconds()<=1800
-          and "_alternate" not in q["Market ID"]]
+    pin=[q for q in quotes if q["Platform"]=="pinnacle"]
+    same,game=identity_rows(card,pin,forecast_names or {})
+    if not same:raise ValueError("missing player match")
+    funnel["player_match"]+=1
+    if not game:raise ValueError("missing game match")
+    funnel["game_match"]+=1
+    rows=[q for q in game if fresh_quote(q,cutoff,start)]
+    if not rows:raise ValueError("missing timestamp eligible quotes")
+    funnel["timestamp"]+=1
     out={}
     for stat in ("PTS","REB","AST"):
         candidates=[]
         for line in sorted({q["Line"] for q in rows if cols(q)==(stat,)}):
             c=dict(card,Line=line,**{"Stat Key":[stat]})
-            p=compare_no_vig(c,rows,norm,norm,cols,lambda c:{})
+            p=compare_no_vig(c,rows,base_name,norm,cols,lambda c:{})
             if p and p.get("book")=="pinnacle":
                 candidates.append((line,p["more"]))
         if len(candidates)!=1:
             raise ValueError("missing or ambiguous "+stat+" anchor")
         out[stat]=candidates[0]
+        funnel[stat+"_anchor"]+=1
     return out
+
+def history_count(h,cutoff):
+    from scripts.monte_carlo_v2 import STATS
+    h=pd.DataFrame(h)
+    h["GAME_DATE"]=pd.to_datetime(h["GAME_DATE"],utc=True,errors="coerce")
+    h=h[h.GAME_DATE<pd.Timestamp(cutoff).normalize()].sort_values("GAME_DATE",ascending=False).drop_duplicates("GAME_ID")
+    h=h[["MIN",*STATS]].apply(pd.to_numeric,errors="coerce").dropna()
+    return len(h[(h.MIN>0)&(h.MIN<=70)&(h[STATS]>=0).all(axis=1)])
 
 def diagnostic(f, quotes, number, reason):
     card=f["card"]
@@ -53,7 +105,7 @@ def diagnostic(f, quotes, number, reason):
     def teams(s):
         return tuple(sorted(norm(t) for t in str(s).split(" vs ")))
     pin=[q for q in quotes if q["Platform"]=="pinnacle"]
-    same=[q for q in pin if player(q["Player"])==player(card["Player"])]
+    same=[q for q in pin if base_name(q["Player"])==base_name(card["Player"])]
     game=[q for q in same if teams(q["Game"])==teams(card["Game"]) and start and stamp(q["Start (UTC)"]) and abs((stamp(q["Start (UTC)"])-start).total_seconds())<=900]
     pts=[q for q in game if cols(q)==("PTS",)]
     standard=[q for q in pts if "_alternate" not in q["Market ID"]]
@@ -85,7 +137,10 @@ def main():
             if t and all(e.get(k) for k in ("id","home_team","away_team","commence_time")):
                 quotes.extend(capture_quotes(e,t.isoformat(),t,MARKETS))
         last=batch[-1][0]
-    rows=[]; skipped=Counter(); last=""; total=0; diagnosed=0
+    rows=[]; eligible=[]; funnel=Counter({k:0 for k in ("player_match","game_match","timestamp","PTS_anchor","REB_anchor","AST_anchor","history_15","history_30")}); skipped=Counter(); last=""; total=0; diagnosed=0
+    identities={}
+    for game, start, name in query("SELECT DISTINCT json_extract(payload,'$.card.Game'),json_extract(payload,'$.card.Start (UTC)'),json_extract(payload,'$.card.Player') FROM sports_records WHERE namespace='forecast'",()):
+        identities.setdefault((teams(game),start),{}).setdefault(base_name(name),set()).add(full_name(name))
     while True:
         batch=query("""SELECT f.key,f.payload,g.payload,m.payload FROM sports_records f
         JOIN sports_records g ON g.namespace='grade' AND g.key=f.key
@@ -105,21 +160,34 @@ def main():
                     raise ValueError("invalid frozen pairing")
                 p0=float(m["analytical_calibrated"]); p1=float(m["simulated_probability"])
                 if not all(np.isfinite(p) and 0<=p<=1 for p in (p0,p1)):raise ValueError("invalid baseline probability")
-                a=anchors(c,quotes,cutoff)
+                a=anchors(c,quotes,cutoff,funnel,identities.get((teams(c["Game"]),c["Start (UTC)"]),{}))
                 h=r["games"]
                 if isinstance(h,dict):
                     src=query("SELECT payload FROM sports_records WHERE namespace='source' AND key=?",(h["source_ref"],))
                     if not src:raise ValueError("missing history source")
                     h=json.loads(src[0][0])["data"]
                 if isinstance(h,str):h=json.loads(h)
-                v=simulate_synthetic_pinnacle_fantasy(h,cutoff,a,float(c["Line"]),side,int(hashlib.sha256(key.encode()).hexdigest()[:16],16))
-                rows.append(dict(forecast_id=key,created_at=f["created_at"],event_id=f.get("event_id"),player=c["Player"],line=c["Line"],direction=side,y=int(g["outcome"]=="WIN"),Analytical=p0,MC_V1=p1,MC_V2_A=v["A"],MC_V2_B=v["B"],historical_mean=v["historical_mean"],synthetic_mean=v["synthetic_mean"],blended_mean=v["blended_mean"],variance_A=v["variance_A"],variance_B=v["variance_B"],anchors=json.dumps(a)))
+                n=history_count(h,cutoff)
+                if n>=15:funnel["history_15"]+=1
+                if n<30:raise ValueError("requires 30 appearances")
+                funnel["history_30"]+=1
+                eligible.append((key,f,g,m,c,r,cutoff,side,p0,p1,a,h))
             except (ValueError,TypeError,KeyError,IndexError,ZeroDivisionError) as e:
                 skipped[str(e) if isinstance(e,ValueError) else type(e).__name__]+=1
                 if diagnosed<10:
                     diagnosed+=1
                     diagnostic(f,quotes,diagnosed,str(e))
         last=batch[-1][0]
+    print("MC_V2_FUNNEL "+json.dumps(dict(candidate_count=total,**funnel),sort_keys=True),flush=True)
+    if len(eligible)>50:
+        for key,f,g,m,c,r,cutoff,side,p0,p1,a,h in eligible:
+            try:
+                v=simulate_synthetic_pinnacle_fantasy(h,cutoff,a,float(c["Line"]),side,int(hashlib.sha256(key.encode()).hexdigest()[:16],16))
+                rows.append(dict(forecast_id=key,created_at=f["created_at"],event_id=f.get("event_id"),player=c["Player"],line=c["Line"],direction=side,y=int(g["outcome"]=="WIN"),Analytical=p0,MC_V1=p1,MC_V2_A=v["A"],MC_V2_B=v["B"],historical_mean=v["historical_mean"],synthetic_mean=v["synthetic_mean"],blended_mean=v["blended_mean"],variance_A=v["variance_A"],variance_B=v["variance_B"],anchors=json.dumps(a)))
+            except (ValueError,TypeError,KeyError,IndexError,ZeroDivisionError) as e:
+                skipped["simulation: "+str(e)]+=1
+    if len(rows)<=50:
+        rows=[]
     models=["Analytical","MC_V1","MC_V2_A","MC_V2_B"]
     df=pd.DataFrame(rows,columns=["forecast_id","created_at","event_id","player","line","direction","y",*models,"historical_mean","synthetic_mean","blended_mean","variance_A","variance_B","anchors"])
     df.to_csv("mc_v2_matched.csv",index=False)
@@ -133,7 +201,7 @@ def main():
             if mask.any():calibration.append(dict(model=model,bucket=i,n=int(mask.sum()),mean_probability=float(p[mask].mean()),hit_rate=float(y[mask].mean())))
     pd.DataFrame(metrics,columns=["model","n","brier","log_loss","hit_rate","mean_probability","directional_accuracy"]).to_csv("mc_v2_metrics.csv",index=False)
     pd.DataFrame(calibration,columns=["model","bucket","n","mean_probability","hit_rate"]).to_csv("mc_v2_calibration.csv",index=False)
-    report=dict(candidate_count=total,matched=len(rows),skipped=dict(skipped),quote_rows=len(quotes),metrics=metrics,method="continuous Gaussian moment approximation; same frozen direction; no push mass in V2")
+    report=dict(candidate_count=total,funnel=dict(funnel),eligible_before_simulation=len(eligible),minimum_required=51,matched=len(rows),skipped=dict(skipped),quote_rows=len(quotes),metrics=metrics,method="continuous Gaussian moment approximation; same frozen direction; no push mass in V2")
     with open("mc_v2_report.json","w") as out:json.dump(report,out,indent=2)
     print(json.dumps(report,indent=2))
 
