@@ -205,4 +205,9 @@ def main():
     with open("mc_v2_report.json","w") as out:json.dump(report,out,indent=2)
     print(json.dumps(report,indent=2))
 
-if __name__=="__main__":main()
+if __name__=="__main__":
+    import unittest
+    from scripts import test_mc_v2_matching
+    result=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromModule(test_mc_v2_matching))
+    if not result.wasSuccessful():raise SystemExit(1)
+    main()
