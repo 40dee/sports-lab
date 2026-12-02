@@ -2507,6 +2507,8 @@ class Workflow:
         snapshot=None,
     ):
         validate_forecast_numbers(card, result)
+        from grading_v3 import direction_for
+        direction_for(result)
         event, competition = self.event_for(card)
 
         start = pd.to_datetime(
@@ -2761,7 +2763,8 @@ class Workflow:
 
     def grade(self, limit=100, time_budget=120, force_retry=False, skip_ids=None):
         """Grade pregame forecasts fairly; keep failures inspectable and retryable."""
-        counts = {"graded": 0, "pending": 0, "errors": 0, "DNP": 0,
+        from grading_v3 import direction_for, retry_policy, IdentityReviewRequired, TemporaryGradingError, PermanentGradingError
+        counts = {"passes": 0, "identity_review": 0, "graded": 0, "pending": 0, "errors": 0, "DNP": 0,
                   "ties": 0, "attempted": 0, "deferred": 0, "remaining": 0,
                   "future_start": 0, "invalid_start": 0, "late_excluded": 0,
                   "earliest_future_start": None, "latest_future_start": None,
@@ -2807,6 +2810,7 @@ class Workflow:
             bool(self.store.get("audit_error", item[0])),
             str(item[1].get("card", {}).get("Start (UTC)", "")), item[0]))
         event_pending = {}
+        summaries = {}
         began = time.monotonic()
         for index, (key, frozen) in enumerate(due):
             if counts["attempted"] >= limit or time.monotonic() - began > time_budget:
@@ -2832,9 +2836,19 @@ class Workflow:
                     counts["pending"] += 1
                     continue
                 event_id = str(frozen["event_id"])
-                summary = self.e["saved_fetch"](
-                    self.e["ESPN_BASE"] + "summary", {"event": event_id},
-                    ttl_seconds=300)
+                direction = direction_for(result)
+                if direction == "PASS":
+                    self.store.put("grade", key, {"status": "EXCLUDED", "outcome": "PASS",
+                        "actual": None, "graded_at": now(), "event_id": event_id,
+                        "note": "Intentional model PASS."}, immutable=True)
+                    prior = self.store.get("audit_error", key) or {}
+                    self.store.put("audit_error", key, dict(prior, resolved=True, resolved_at=now()))
+                    counts["passes"] += 1
+                    continue
+                if event_id not in summaries:
+                    summaries[event_id] = self.e["saved_fetch"](
+                        self.e["ESPN_BASE"] + "summary", {"event": event_id}, ttl_seconds=300)
+                summary = summaries[event_id]
                 if str(summary.get("header", {}).get("id")) != event_id:
                     raise ValueError("ESPN event ID does not match frozen event")
                 actual = completed_actual(
@@ -2863,9 +2877,7 @@ class Workflow:
                     if abs(difference) < 1e-9:
                         outcome = "TIE"
                     else:
-                        if result["direction"] not in ("MORE", "LESS"):
-                            raise ValueError("Forecast has no valid MORE/LESS direction")
-                        correct = (difference > 0) == (result["direction"] == "MORE")
+                        correct = (difference > 0) == (direction == "MORE")
                         outcome = "WIN" if correct else "LOSS"
                 grade = dict(actual, outcome=outcome, graded_at=now(),
                              event_id=event_id,
@@ -2898,14 +2910,16 @@ class Workflow:
                 reason = str(error) if isinstance(error, (ValueError, KeyError, TypeError)) else type(error).__name__
                 if not isinstance(error, (ValueError, KeyError, TypeError)):
                     reason = "Unexpected " + type(error).__name__
-                permanent = permanent_final_absence(reason, attempts, frozen.get('card', {}).get('Start (UTC)'), pd.Timestamp.now(tz='UTC'))
+                category, delay = retry_policy(error, attempts)
+                permanent = delay is None
                 self.store.put("audit_error", key, {
-                    "verification_version": 2,
+                    "verification_version": 3, "category": category,
+                    "first_seen": prior.get("first_seen", now()),
                     "resolved": False, "type": type(error).__name__,
                     "reason": reason[:180], "attempts": attempts,
                     "last_attempt": now(),
                     "retry_after": None if permanent else (pd.Timestamp.now(tz="UTC") +
-                                    pd.Timedelta(minutes=min(360, 15 * 2 ** min(attempts - 1, 5)))).isoformat(),
+                                    pd.Timedelta(minutes=delay)).isoformat(),
                     "deferred_permanently": permanent,
                     "event_id": str(frozen.get("event_id", ""))[:32],
                     "player": str(frozen.get("card", {}).get("Player", ""))[:90],
