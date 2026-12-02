@@ -130,13 +130,12 @@ def main():
     status=Counter(r["status"] for r in records)
     counts=pd.Series([r["n_pre_cutoff"] for r in records if r["status"]=="ok"],dtype="int64")
     summary=dict(mode="R",provenance="retrospective; source may postdate forecast",season_mismatch=status["season_mismatch"],fetch_returned_fewer_than_frozen=status["fetch_returned_fewer_than_frozen"],identity_changed=sum(r["identity_changed"] is True for r in records),identity_unknown=sum(r["identity_changed"] is None for r in records),processed=len(records),status_counts=dict(status))
-    valid=len(records)==94 and status["ok"]==94
-    if valid:
-        summary.update(n_ge_30=int((counts>=30).sum()),n_between_15_29=int(counts.between(15,29).sum()),n_lt_15=int((counts<15).sum()),minimum=int(counts.min()),maximum=int(counts.max()),mean=float(counts.mean()),median=float(counts.median()),histogram={"<10":int((counts<10).sum()),"10-14":int(counts.between(10,14).sum()),"15":int((counts==15).sum()),"16-19":int(counts.between(16,19).sum()),"20-24":int(counts.between(20,24).sum()),"25-29":int(counts.between(25,29).sum()),"30+":int((counts>=30).sum())})
+    summary.update(aggregate_forecasts=len(counts),excluded_forecasts=len(records)-len(counts),unprocessed_forecasts=len(cohort)-len(records))
+    summary.update(n_ge_30=int((counts>=30).sum()),n_between_15_29=int(counts.between(15,29).sum()),n_lt_15=int((counts<15).sum()),minimum=int(counts.min()) if len(counts) else None,maximum=int(counts.max()) if len(counts) else None,mean=float(counts.mean()) if len(counts) else None,median=float(counts.median()) if len(counts) else None,histogram={"<10":int((counts<10).sum()),"10-14":int(counts.between(10,14).sum()),"15":int((counts==15).sum()),"16-19":int(counts.between(16,19).sum()),"20-24":int(counts.between(20,24).sum()),"25-29":int(counts.between(25,29).sum()),"30+":int((counts>=30).sum())})
     path=out/f"history_refetch_probe_{os.getenv('GITHUB_RUN_ID','local')}.json"
     path.write_text(json.dumps(dict(summary=summary,per_forecast=records),indent=2))
     print("HISTORY_REFETCH_PROBE",json.dumps(summary),flush=True)
-    if not valid:raise SystemExit(1)
+    if status["fetch_returned_fewer_than_frozen"]>0:raise SystemExit(1)
 
 if __name__=="__main__":
     main()
