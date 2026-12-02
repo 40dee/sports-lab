@@ -2765,7 +2765,8 @@ class Workflow:
         skip_ids = set(skip_ids or [])
         settled = {key for key, _ in self.store.items("grade")}
         records = [(key, frozen) for key, frozen in unique_forecasts(saved_forecast_records(self.store))
-                   if key not in settled and key not in skip_ids]
+                   if key not in settled and key not in skip_ids
+                   and not (self.store.get("audit_error", key) or {}).get("legacy_retired")]
         current = pd.Timestamp.now(tz="UTC")
         due = []
         for key, frozen in records:
@@ -5497,7 +5498,7 @@ def render_workflow(wf, st, rows, mode="settings"):
                 st.warning(f"{g['late_excluded']} post-start forecasts excluded from pregame scoring.")
         errors = [{"Forecast ID": key, **value}
                   for key, value in wf.store.items("audit_error")
-                  if not value.get("resolved")]
+                  if not value.get("resolved") and not value.get("legacy_retired")]
         if errors:
             st.warning(f"{len(errors)} forecast(s) need another grading attempt")
             st.caption("Original picks are retained. Recheck completed games to retry eligible records.")
