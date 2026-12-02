@@ -20,9 +20,18 @@ jobs:
       - run: python -m pip install requests
       - name: Export unresolved grading records (SELECT only)
         run: python scripts/audit_export.py --output grading_recovery_audit.csv
+      - name: Reconcile unmatched forecast keys (SELECT only)
+        run: python scripts/diagnose_orphans.py
+      - name: Verify historical ESPN event (free endpoint)
+        if: always()
+        run: python scripts/verify_lavine.py
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: grading-recovery-audit
-          path: grading_recovery_audit.csv
+          path: |
+            grading_recovery_audit.csv
+            orphan_diagnostic.json
+            lavine_evidence.json
           if-no-files-found: error
           retention-days: 3
