@@ -2840,13 +2840,6 @@ class Workflow:
                     self.store.put("audit_error", key, dict(prior, resolved=True, resolved_at=now()))
                     counts["passes"] += 1
                     continue
-                if event_id not in summaries:
-                    summaries[event_id] = self.e["saved_fetch"](
-                        self.e["ESPN_BASE"] + "summary", {"event": event_id}, ttl_seconds=300)
-                summary = summaries[event_id]
-                if str(summary.get("header", {}).get("id")) != event_id:
-                    raise ValueError("ESPN event ID does not match frozen event")
-                columns = self.e["market_columns"](card)
                 player_id = str(result["player_id"])
                 incident_key = event_id + ":" + player_id
                 existing_incident = self.store.get("player_grade_error", incident_key) or {}
@@ -2858,11 +2851,18 @@ class Workflow:
                             forecast_ids=sorted(affected), affected_count=len(affected), last_seen=now()))
                     counts["deferred"] += 1
                     continue
+                if event_id not in summaries:
+                    summaries[event_id] = self.e["saved_fetch"](
+                        self.e["ESPN_BASE"] + "summary", {"event": event_id}, ttl_seconds=300)
+                summary = summaries[event_id]
+                if str(summary.get("header", {}).get("id")) != event_id:
+                    raise ValueError("ESPN event ID does not match frozen event")
+                columns = self.e["market_columns"](card)
                 actual = completed_actual(summary, player_id, columns)
                 verification = "exact_id"
                 final = any(c.get("status", {}).get("type", {}).get("completed")
                             for c in summary.get("header", {}).get("competitions", []))
-                if final and actual is None and missing_actual_reason(summary, player_id, columns).startswith("Final game: exact player ID absent"):
+                if final and actual is None and missing_actual_reason(summary, player_id, columns).startswith(("Final game: exact player ID absent", "Final game: player listed Out, absent")):
                     from grading_v3 import roster_candidate
                     incident = self.store.get("player_grade_error", incident_key) or {}
                     if incident.get("state") == "identity_review":
