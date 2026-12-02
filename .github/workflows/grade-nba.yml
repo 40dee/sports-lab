@@ -1,12 +1,6 @@
 name: Prepare today's NBA board and grade results
 on:
-  push:
-    branches: [main]
-    paths:
-      - app.py
-      - odds_fallback.py
-      - the_odds_api.py
-      - .github/workflows/grade-nba.yml
+  # Code deployments must not initiate provider capture; use scheduled or explicit manual runs.
   workflow_dispatch:
     inputs:
       refresh:
