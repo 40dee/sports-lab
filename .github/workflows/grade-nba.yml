@@ -3,6 +3,10 @@ on:
   # Code deployments must not initiate provider capture; use scheduled or explicit manual runs.
   workflow_dispatch:
     inputs:
+      grading_only:
+        description: 'Grade saved predictions only (no paid provider credentials)'
+        type: boolean
+        default: true
       refresh:
         description: 'Run guarded line update (saved cache + targeted checks)'
         type: boolean
@@ -17,6 +21,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   board:
+    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.grading_only }}
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     env:
@@ -50,7 +55,24 @@ jobs:
         if: ${{ success() }}
         continue-on-error: true
         run: python scripts/game_monte_carlo.py
-      - name: Grade completed games
-        if: ${{ !cancelled() }}
-        run: python app.py --maintenance
 
+
+
+  grade:
+    needs: board
+    if: ${{ always() && !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+      TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: python -m pip install -r requirements.txt
+      - name: Grade saved predictions without paid provider credentials
+        run: python app.py --maintenance
