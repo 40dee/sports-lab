@@ -31,7 +31,8 @@ class TursoTransaction:
         self.baton=body.get("baton")
         item=body["results"][0]
         if item["type"]!="ok": raise RuntimeError("Turso rejected migration statement")
-        if not self.baton: raise RuntimeError("Transaction stream lost")
+        if not self.baton and sql.strip().upper() not in ("COMMIT","ROLLBACK"):
+            raise RuntimeError("Transaction stream lost")
         rows=item["response"]["result"].get("rows",[])
         class Cursor:
             def fetchone(self):
@@ -96,7 +97,10 @@ def migrate(db, groups, apply=False):
         else: db.rollback()
         return counts
     except BaseException:
-        db.rollback()
+        try:
+            db.rollback()
+        except Exception:
+            pass  # Preserve original failure; never retry a potentially committed transaction.
         raise
 
 def main():
