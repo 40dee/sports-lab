@@ -807,17 +807,9 @@ def completed_actual(summary, player_id, columns):
                         for section in group.get('statistics', [])
                         for athlete in section.get('athletes', []))
     if not matching_rows:
-        # A completed ESPN game with an exact-ID Out listing and no boxscore
-        # appearance is a verified DNP, not a missing-stat grading error.
-        listed_out = any(
-            str(injury.get('athlete', {}).get('id', '')) == str(player_id)
-            and str(injury.get('status', '')).strip().lower() == 'out'
-            for group in summary.get('injuries', [])
-            for injury in group.get('injuries', [])
-        )
-        if listed_out:
-            return {'status': 'DNP', 'actual': None,
-                    'verification': 'Final game: player listed Out and absent from completed ESPN boxscore.'}
+        # Summary injury feeds can reflect current rather than historical status.
+        # An Out listing alone never establishes absence from this specific game.
+        # Require explicit event-specific retrospective evidence instead.
         verified = confirmed_recap_dnp(summary, player_id)
         if verified:
             return verified
