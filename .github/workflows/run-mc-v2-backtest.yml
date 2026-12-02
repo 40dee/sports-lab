@@ -5,7 +5,7 @@ on:
       mode:
         description: Research task
         type: choice
-        options: [backtest, history-probe, phase-b-mini]
+        options: [backtest, history-probe, phase-b-mini, shadow-dry-run, shadow-write]
         default: backtest
 permissions:
   contents: read
@@ -96,3 +96,31 @@ jobs:
           name: phase-b-mini
           path: research_outputs/phase_b_mini_*
           if-no-files-found: error
+
+  shadow-dispatch:
+    if: github.ref == 'refs/heads/research/mc-v2' && (inputs.mode == 'shadow-dry-run' || inputs.mode == 'shadow-write')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    concurrency:
+      group: mc-v2-shadow-manual
+      cancel-in-progress: false
+    env:
+      TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+      TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+      SHADOW_MODE: ${{ inputs.mode }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - run: python -m py_compile scripts/shadow_mc_v2.py
+      - name: Saved-board shadow only
+        run: |
+          if [ "$SHADOW_MODE" = "shadow-write" ]; then
+            python -m scripts.shadow_mc_v2 --strict
+          else
+            python -m scripts.shadow_mc_v2 --dry-run --strict
+          fi
