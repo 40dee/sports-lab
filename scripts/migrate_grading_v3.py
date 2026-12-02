@@ -11,6 +11,35 @@ import requests
 
 import sqlite3
 
+class TursoTransaction:
+    """One Hrana stream, with baton preserved across all SQL statements."""
+    def __init__(self):
+        url=os.environ.get("TURSO_DATABASE_URL") or os.environ.get("TURSO_URL") or os.environ.get("DATABASE_URL","")
+        self.token=os.environ.get("TURSO_AUTH_TOKEN") or os.environ.get("TURSO_TOKEN")
+        parsed=urlparse(url.replace("libsql://","https://",1))
+        if parsed.scheme!="https" or not parsed.hostname or not parsed.hostname.endswith(".turso.io") or parsed.username or parsed.password or parsed.query or not self.token:
+            raise ValueError("Invalid Turso credentials")
+        self.url="https://"+parsed.netloc+"/v2/pipeline"
+        self.baton=None
+    def execute(self,sql,params=()):
+        args=[{"type":"null"} if v is None else {"type":"text","value":str(v)} for v in params]
+        payload={"requests":[{"type":"execute","stmt":{"sql":sql,"args":args,"want_rows":True}}]}
+        if self.baton: payload["baton"]=self.baton
+        response=requests.post(self.url,headers={"Authorization":"Bearer "+self.token},json=payload,timeout=60,allow_redirects=False)
+        response.raise_for_status()
+        body=response.json()
+        self.baton=body.get("baton")
+        item=body["results"][0]
+        if item["type"]!="ok": raise RuntimeError("Turso rejected migration statement")
+        if not self.baton: raise RuntimeError("Transaction stream lost")
+        rows=item["response"]["result"].get("rows",[])
+        class Cursor:
+            def fetchone(self):
+                return tuple(c.get("value") for c in rows[0]) if rows else None
+        return Cursor()
+    def commit(self): self.execute("COMMIT")
+    def rollback(self): self.execute("ROLLBACK")
+
 INCIDENT="401909324:3064440"
 TAG="grading-v3-historical"
 
@@ -75,6 +104,7 @@ def main():
     p.add_argument("manifest")
     p.add_argument("--apply",action="store_true")
     p.add_argument("--fixture-db",help="Local isolated SQLite fixture only")
+    p.add_argument("--production",action="store_true",help="Explicitly select Turso")
     p.add_argument("--confirm",default="")
     args=p.parse_args()
     raw=open(args.manifest,"rb").read()
@@ -100,10 +130,13 @@ def main():
     print(json.dumps({"manifest_sha256":digest,"counts":{k:len(v) for k,v in groups.items()},"apply":args.apply}))
     if args.apply and args.confirm != "APPLY_GRADING_V3:"+digest:
         raise SystemExit("Explicit manifest confirmation required")
-    if not args.fixture_db:
-        raise SystemExit("Production adapter locked pending review; provide isolated fixture database.")
-    with sqlite3.connect(args.fixture_db) as db:
-        print(json.dumps(migrate(db,groups,args.apply)))
+    if bool(args.fixture_db)==args.production:
+        raise SystemExit("Select exactly one database target")
+    if args.production:
+        print(json.dumps(migrate(TursoTransaction(),groups,args.apply)))
+    else:
+        with sqlite3.connect(args.fixture_db) as db:
+            print(json.dumps(migrate(db,groups,args.apply)))
 
 if __name__=="__main__":
     main()
