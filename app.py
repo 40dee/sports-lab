@@ -2806,6 +2806,7 @@ class Workflow:
         due.sort(key=lambda item: (
             bool(self.store.get("audit_error", item[0])),
             str(item[1].get("card", {}).get("Start (UTC)", "")), item[0]))
+        event_pending = {}
         began = time.monotonic()
         for index, (key, frozen) in enumerate(due):
             if counts["attempted"] >= limit or time.monotonic() - began > time_budget:
@@ -2847,6 +2848,9 @@ class Workflow:
                         raise ValueError(missing_actual_reason(summary, result["player_id"], self.e["market_columns"](card)))
                     self.store.put('grade_run', 'pending:' + key,
                                    {'reason': 'not_final', 'checked_at': now()})
+                    status = (summary.get('header', {}).get('competitions') or [{}])[0].get('status', {}).get('type', {})
+                    bucket = event_pending.setdefault(event_id, {'state': str(status.get('state', 'unknown')), 'name': str(status.get('name', 'unknown')), 'pending': 0})
+                    bucket['pending'] += 1
                     counts["pending"] += 1
                     continue
                 weights = self.e.get("fantasy_weights", lambda record: None)(card)
@@ -2907,6 +2911,7 @@ class Workflow:
                     "player": str(frozen.get("card", {}).get("Player", ""))[:90],
                     "market": str(frozen.get("card", {}).get("Stat", ""))[:90],
                 })
+        print('GRADING_PENDING_EVENTS', json.dumps(event_pending, sort_keys=True), flush=True)
         return counts
 
     def record_paper_forecast(self, frozen):
