@@ -5000,6 +5000,7 @@ def shadow_require_pregame(start, current=None):
 def shadow_capture(wf):
     """CLI-only AST experiment; preserve prior version records and audit exclusions."""
     from scripts.backtest_3years import bayesian_probability
+    from probability_calibration import display_probability
     store = wf.store
     current = pd.Timestamp.now(tz="UTC")
     if current < SHADOW_START:
@@ -10905,7 +10906,7 @@ if '--auto-board' in sys.argv:
         try:
             print('SHADOW_HYBRID',encode(shadow_capture(workflow)),flush=True)
         except Exception as error:
-            print('::warning::Shadow capture failed: '+type(error).__name__,flush=True)
+            print('::warning::Shadow capture failed: '+type(error).__name__+(' missing name: '+str(error.name) if isinstance(error,NameError) else ''),flush=True)
         coverage = report.get('coverage') or {}
         if report.get('feed_partial') or report.get('fantasy_partial'):
             print('::warning::Provider feed is incomplete. A successful worker run does not confirm full slate coverage.', flush=True)
