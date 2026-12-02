@@ -127,10 +127,25 @@ def diagnostic(f, quotes, number, reason):
     print("MC_V2_MATCH_DIAGNOSTIC "+json.dumps(report,ensure_ascii=False),flush=True)
 
 def main():
+    import os, zipfile, io
+    from pathlib import Path
+    from scripts.history_refetch_probe import history_functions
+    with zipfile.ZipFile(os.environ['PHASE_B_ZIP']) as z:
+        cohort=pd.read_csv(io.BytesIO(z.read('phase_b_mini_forecasts.csv')),dtype={'forecast_id':str,'player_id':str})
+    cohort=cohort[cohort.eligible.astype(str).str.lower()=='true'].set_index('forecast_id',verify_integrity=True)
+    assert len(cohort)==83
+    with zipfile.ZipFile(os.environ['PHASE_A_ZIP']) as z:
+        phase_a={r['forecast_id']:r for r in json.loads(z.read('history_refetch_probe_46978799064.json'))['per_forecast']}
+    env=history_functions()
+    original_query=query
+    def read_only(sql,args):
+        assert sql.lstrip().upper().startswith('SELECT ')
+        return original_query(sql,args)
+    global_query_guard=read_only
     quotes=[]
     last=""
     while True:
-        batch=query("SELECT key,payload FROM sports_records WHERE namespace='source' AND key LIKE 'the_odds_api_game_v2:%' AND key>? ORDER BY key LIMIT 20",(last,))
+        batch=read_only("SELECT key,payload FROM sports_records WHERE namespace='source' AND key LIKE 'the_odds_api_game_v2:%' AND key>? ORDER BY key LIMIT 20",(last,))
         if not batch:break
         for key,payload in batch:
             r=json.loads(payload); t=stamp(r.get("fetched_at")); e=r.get("event") or {}
@@ -139,10 +154,10 @@ def main():
         last=batch[-1][0]
     rows=[]; eligible=[]; funnel=Counter({k:0 for k in ("player_match","game_match","timestamp","PTS_anchor","REB_anchor","AST_anchor","history_15","history_30")}); skipped=Counter(); last=""; total=0; diagnosed=0
     identities={}
-    for game, start, name in query("SELECT DISTINCT json_extract(payload,'$.card.Game'),json_extract(payload,'$.card.Start (UTC)'),json_extract(payload,'$.card.Player') FROM sports_records WHERE namespace='forecast'",()):
+    for game, start, name in read_only("SELECT DISTINCT json_extract(payload,'$.card.Game'),json_extract(payload,'$.card.Start (UTC)'),json_extract(payload,'$.card.Player') FROM sports_records WHERE namespace='forecast'",()):
         identities.setdefault((teams(game),start),{}).setdefault(base_name(name),set()).add(full_name(name))
     while True:
-        batch=query("""SELECT f.key,f.payload,g.payload,m.payload FROM sports_records f
+        batch=read_only("""SELECT f.key,f.payload,g.payload,m.payload FROM sports_records f
         JOIN sports_records g ON g.namespace='grade' AND g.key=f.key
         JOIN sports_records m ON m.namespace='monte_carlo_results' AND m.key='player-game-mc-v1:'||f.key
         LEFT JOIN sports_records a ON a.namespace='audit_error' AND a.key=f.key
@@ -151,6 +166,7 @@ def main():
         AND COALESCE(json_extract(a.payload,'$.legacy_retired'),0)=0 ORDER BY f.key LIMIT 30""",(last,))
         if not batch:break
         for key,fp,gp,mp in batch:
+            if key not in cohort.index:continue
             total+=1
             f,g,m=map(json.loads,(fp,gp,mp)); c=f["card"]; r=f["result"]
             try:
@@ -161,14 +177,18 @@ def main():
                 p0=float(m["analytical_calibrated"]); p1=float(m["simulated_probability"])
                 if not all(np.isfinite(p) and 0<=p<=1 for p in (p0,p1)):raise ValueError("invalid baseline probability")
                 a=anchors(c,quotes,cutoff,funnel,identities.get((teams(c["Game"]),c["Start (UTC)"]),{}))
-                h=r["games"]
-                if isinstance(h,dict):
-                    src=query("SELECT payload FROM sports_records WHERE namespace='source' AND key=?",(h["source_ref"],))
-                    if not src:raise ValueError("missing history source")
-                    h=json.loads(src[0][0])["data"]
-                if isinstance(h,str):h=json.loads(h)
+                rec=phase_a[key]; row=cohort.loc[key]
+                assert rec["status"]=="ok" and str(rec["player_id"])==str(row.player_id)
+                if c["Player"].strip().casefold()!=rec["player_name"].strip().casefold() or pd.Timestamp(cutoff)!=pd.Timestamp(rec["forecast_creation_timestamp"]):
+                    raise ValueError("cohort identity or cutoff changed")
+                h=env["fetch_player_history"](rec["player_id"],rec["player_name"],season=rec["forecast_season"])
+                if h.attrs.get("history_warnings"):raise ValueError("season warning on refetch")
+                if not h.PLAYER_ID.astype(str).eq(str(rec["player_id"])).all():raise ValueError("history identity changed")
+                h=h.drop_duplicates(["PLAYER_ID","GAME_ID"])
+                h=h[pd.to_datetime(h.GAME_DATE,utc=True,errors="coerce")<pd.Timestamp(cutoff)]
+                core=h[["PTS","REB","AST"]].apply(pd.to_numeric,errors="coerce")
+                if int(np.isfinite(core).all(axis=1).sum())!=int(row.n_pre_cutoff):raise ValueError("history count changed")
                 n=history_count(h,cutoff)
-                if n>=15:funnel["history_15"]+=1
                 if n<30:raise ValueError("requires 30 appearances")
                 funnel["history_30"]+=1
                 eligible.append((key,f,g,m,c,r,cutoff,side,p0,p1,a,h))
@@ -179,17 +199,18 @@ def main():
                     diagnostic(f,quotes,diagnosed,str(e))
         last=batch[-1][0]
     print("MC_V2_FUNNEL "+json.dumps(dict(candidate_count=total,**funnel),sort_keys=True),flush=True)
-    if len(eligible)>50:
+    if len(eligible)==83:
         for key,f,g,m,c,r,cutoff,side,p0,p1,a,h in eligible:
             try:
-                v=simulate_synthetic_pinnacle_fantasy(h,cutoff,a,float(c["Line"]),side,int(hashlib.sha256(key.encode()).hexdigest()[:16],16))
-                rows.append(dict(forecast_id=key,created_at=f["created_at"],event_id=f.get("event_id"),player=c["Player"],line=c["Line"],direction=side,y=int(g["outcome"]=="WIN"),Analytical=p0,MC_V1=p1,MC_V2_A=v["A"],MC_V2_B=v["B"],historical_mean=v["historical_mean"],synthetic_mean=v["synthetic_mean"],blended_mean=v["blended_mean"],variance_A=v["variance_A"],variance_B=v["variance_B"],anchors=json.dumps(a)))
+                v=simulate_synthetic_pinnacle_fantasy(None,cutoff,a,float(c["Line"]),side,int(hashlib.sha256(key.encode()).hexdigest()[:16],16),history_override=h)
+                rows.append(dict(forecast_id=key,created_at=f["created_at"],event_id=f.get("event_id"),player=c["Player"],player_id=str(cohort.loc[key].player_id),line=c["Line"],direction=side,y=int(g["outcome"]=="WIN"),Analytical=p0,MC_V1=p1,MC_V2_A=v["A"],MC_V2_B=v["B"],historical_mean=v["historical_mean"],synthetic_mean=v["synthetic_mean"],blended_mean=v["blended_mean"],variance_A=v["variance_A"],variance_B=v["variance_B"],anchors=json.dumps(a)))
             except (ValueError,TypeError,KeyError,IndexError,ZeroDivisionError) as e:
                 skipped["simulation: "+str(e)]+=1
-    if len(rows)<=50:
-        rows=[]
+    if len(rows)!=83 or {r['forecast_id'] for r in rows}!=set(cohort.index):
+        print('COHORT_FAILURE',json.dumps(dict(matched=len(rows),skipped=dict(skipped))),flush=True)
+        raise SystemExit('Exact 83-forecast cohort required')
     models=["Analytical","MC_V1","MC_V2_A","MC_V2_B"]
-    df=pd.DataFrame(rows,columns=["forecast_id","created_at","event_id","player","line","direction","y",*models,"historical_mean","synthetic_mean","blended_mean","variance_A","variance_B","anchors"])
+    df=pd.DataFrame(rows,columns=["forecast_id","created_at","event_id","player","player_id","line","direction","y",*models,"historical_mean","synthetic_mean","blended_mean","variance_A","variance_B","anchors"])
     df.to_csv("mc_v2_matched.csv",index=False)
     metrics=[]; calibration=[]
     for model in models:
@@ -203,6 +224,26 @@ def main():
     pd.DataFrame(calibration,columns=["model","bucket","n","mean_probability","hit_rate"]).to_csv("mc_v2_calibration.csv",index=False)
     report=dict(candidate_count=total,funnel=dict(funnel),eligible_before_simulation=len(eligible),minimum_required=51,matched=len(rows),skipped=dict(skipped),quote_rows=len(quotes),metrics=metrics,method="continuous Gaussian moment approximation; same frozen direction; no push mass in V2")
     with open("mc_v2_report.json","w") as out:json.dump(report,out,indent=2)
+    rng=np.random.default_rng(20261202)
+    groups=[np.flatnonzero(df.player_id.to_numpy()==pid) for pid in sorted(df.player_id.unique())]
+    draws=[np.concatenate([groups[i] for i in rng.integers(0,len(groups),len(groups))]) for _ in range(10000)]
+    output={"sample_size":len(df),"unique_players":len(groups),"mode":"R","history_provenance":"retrospective ESPN refetch; exact cutoff and existing conservative UTC-date gate","bootstrap_method":"paired player-cluster percentile bootstrap, 10000 draws; negative delta favors V2","engines":{},"method":report["method"]}
+    for model in models:
+        p=df[model].to_numpy(); y=df.y.to_numpy()
+        loss=(p-y)**2
+        base=next(m for m in metrics if m["model"]==model)
+        buckets={}
+        for label,mask in [("<50%",p<.5),("50-65%",(p>=.5)&(p<.65)),("65%+",p>=.65)]:
+            buckets[label]={"n":int(mask.sum()),"brier_score":float(loss[mask].mean()) if mask.any() else None}
+        entry=dict(sample_size=len(y),brier_score=base["brier"],log_loss=base["log_loss"],hit_rate=base["hit_rate"],directional_accuracy=base["directional_accuracy"],brier_by_confidence=buckets,calibration_curve=[dict(bucket=i,n=next((x["n"] for x in calibration if x["model"]==model and x["bucket"]==i),0),mean_probability=next((x["mean_probability"] for x in calibration if x["model"]==model and x["bucket"]==i),None),hit_rate=next((x["hit_rate"] for x in calibration if x["model"]==model and x["bucket"]==i),None)) for i in range(10)])
+        if model in ("MC_V2_A","MC_V2_B"):
+            delta=loss-(df.Analytical.to_numpy()-y)**2
+            ci=np.percentile([delta[idx].mean() for idx in draws],[2.5,97.5])
+            entry["bootstrap_ci_brier_delta"]={"delta":float(delta.mean()),"lower":float(ci[0]),"upper":float(ci[1])}
+        output["engines"][model]=entry
+    out=Path("research_outputs");out.mkdir(exist_ok=True)
+    (out/"four_engine_results.json").write_text(json.dumps(output,indent=2,allow_nan=False))
+    print("FOUR_ENGINE_RESULTS",json.dumps(output,allow_nan=False),flush=True)
     print(json.dumps(report,indent=2))
 
 if __name__=="__main__":
