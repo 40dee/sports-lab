@@ -1,6 +1,8 @@
 """Explicit database-only cleanup; no provider calls or forecast rewrites."""
 import ast
 from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from collections import Counter
 source = Path("app.py").read_text()
 nodes = []
