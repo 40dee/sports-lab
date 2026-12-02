@@ -14,6 +14,9 @@ jobs:
     if: github.ref == 'refs/heads/research/mc-v2' && inputs.mode == 'backtest'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
     env:
       TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
       TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
@@ -24,13 +27,23 @@ jobs:
           python-version: '3.12'
       - run: pip install -r requirements.txt
       - run: python -m py_compile scripts/monte_carlo_v2.py scripts/backtest_mc_v2.py
+      - name: Download pinned validation artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/${{ github.repository }}/actions/artifacts/15658470849/zip > phase-a.zip
+          gh api repos/${{ github.repository }}/actions/artifacts/15658594854/zip > phase-b.zip
       - run: python -m scripts.backtest_mc_v2
+        env:
+          PHASE_A_ZIP: phase-a.zip
+          PHASE_B_ZIP: phase-b.zip
       - uses: actions/upload-artifact@v4
         with:
           name: mc-v2-research
           path: |
             mc_v2_*.csv
             mc_v2_report.json
+            research_outputs/four_engine_results.json
           if-no-files-found: error
   history-probe:
     if: github.ref == 'refs/heads/research/mc-v2' && inputs.mode == 'history-probe'
