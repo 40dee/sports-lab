@@ -137,6 +137,20 @@ def main():
     with zipfile.ZipFile(os.environ['PHASE_A_ZIP']) as z:
         phase_a={r['forecast_id']:r for r in json.loads(z.read('history_refetch_probe_46978799064.json'))['per_forecast']}
     env=history_functions()
+    # Research-only, fresh ESPN responses; no SQLite or persistent cache.
+    import requests
+    responses={}
+    def direct_fetch(url,params,*args,**kwargs):
+        if not url.startswith("https://site.web.api.espn.com/apis/common/v3/sports/basketball/nba/athletes/") or not url.endswith("/gamelog"):
+            raise RuntimeError("Unexpected provider request")
+        key=(url,tuple(sorted(params.items())))
+        if key not in responses:
+            response=requests.get(url,params=params,timeout=25)
+            response.raise_for_status()
+            responses[key]=response.json()
+        return responses[key]
+    env["saved_fetch"]=direct_fetch
+    print("MC_V2_HISTORY_SOURCE ESPN direct; process-local response cache; SQLite bypassed",flush=True)
     original_query=query
     def read_only(sql,args):
         assert sql.lstrip().upper().startswith('SELECT ')
