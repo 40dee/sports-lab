@@ -2871,6 +2871,23 @@ class Workflow:
                 counts["DNP" if outcome == "DNP" else "ties" if outcome == "TIE" else "graded"] += 1
             except Exception as error:
                 counts["errors"] += 1
+                # Log fixed categories only; never raw provider errors.
+                diagnostic = "unexpected"
+                if isinstance(error, ValueError):
+                    message = str(error)
+                    if message.startswith("Final game: exact player ID absent"):
+                        diagnostic = "final_player_absent"
+                    elif message == "ESPN event ID does not match frozen event":
+                        diagnostic = "event_id_mismatch"
+                    elif message == "Forecast has no valid MORE/LESS direction":
+                        diagnostic = "invalid_direction"
+                    else:
+                        diagnostic = "other_value_error"
+                elif isinstance(error, KeyError):
+                    diagnostic = "missing_field"
+                elif isinstance(error, TypeError):
+                    diagnostic = "invalid_type"
+                print(f"GRADING_ERROR forecast={key} type={type(error).__name__} category={diagnostic}", flush=True)
                 prior = self.store.get("audit_error", key, {}) or {}
                 attempts = int(prior.get("attempts", 0)) + 1
                 # No raw exception strings: they can contain API URLs or secrets.
