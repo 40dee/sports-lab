@@ -68,10 +68,9 @@ class ExactOutAndRetryTests(unittest.TestCase):
                 'boxscore': {'players': players},
                 'injuries': [{'injuries': [{'athlete': {'id': injury_id}, 'status': status}]}]}
 
-    def test_final_exact_out_absent_is_dnp(self):
+    def test_final_exact_out_absent_requires_identity_review(self):
         actual = grade_env['completed_actual'](self.final_summary(), '7', ['PTS'])
-        self.assertEqual(actual, {'status': 'DNP', 'actual': None,
-            'verification': 'Final game: player listed Out and absent from completed ESPN boxscore.'})
+        self.assertIsNone(actual)  # An injury listing alone is not game-specific DNP evidence.
 
     def test_other_player_out_does_not_count(self):
         self.assertIsNone(grade_env['completed_actual'](
