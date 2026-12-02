@@ -59,6 +59,11 @@ jobs:
         if: ${{ success() }}
         continue-on-error: true
         run: python scripts/game_monte_carlo.py
+      - name: Prospective MC V2 shadow (saved board only)
+        if: ${{ success() }}
+        continue-on-error: true
+        timeout-minutes: 10
+        run: python -m scripts.shadow_mc_v2
 
 
 
@@ -84,3 +89,8 @@ jobs:
       - name: Grade saved predictions without paid provider credentials
         if: ${{ github.event_name != 'workflow_dispatch' || !inputs.cleanup_only }}
         run: python app.py --maintenance
+      - name: Read-only MC V2 shadow settlement comparison
+        if: ${{ success() && !inputs.cleanup_only }}
+        continue-on-error: true
+        timeout-minutes: 5
+        run: python -m scripts.shadow_mc_v2 --settle
