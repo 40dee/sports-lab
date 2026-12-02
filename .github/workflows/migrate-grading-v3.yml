@@ -1,0 +1,44 @@
+name: Grading V3 historical migration
+on:
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: 'Apply after successful dry run (otherwise rollback)'
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: sports-lab-worker
+  cancel-in-progress: false
+jobs:
+  migration:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+      TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      APPLY: ${{ inputs.apply }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install requests
+      - name: Retrieve original reviewed audit artifact
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46820712662
+          name: grading-recovery-audit
+      - name: Validate manifest and transaction rollback
+        run: |
+          echo '9f48e6f0718e1cabd5f38684187079b0254fceb46ed0b6241714bbc93f29624b  grading_recovery_audit.csv' | sha256sum -c -
+          python scripts/migrate_grading_v3.py grading_recovery_audit.csv --production
+      - name: Apply authorized migration
+        if: inputs.apply
+        run: |
+          python scripts/migrate_grading_v3.py grading_recovery_audit.csv --production --apply --confirm APPLY_GRADING_V3:9f48e6f0718e1cabd5f38684187079b0254fceb46ed0b6241714bbc93f29624b
+          python scripts/migrate_grading_v3.py grading_recovery_audit.csv --production
