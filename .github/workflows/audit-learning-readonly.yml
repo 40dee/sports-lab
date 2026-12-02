@@ -22,6 +22,8 @@ jobs:
         run: python scripts/audit_export.py --output grading_recovery_audit.csv
       - name: Reconcile unmatched forecast keys (SELECT only)
         run: python scripts/diagnose_orphans.py
+      - name: Validate paper recovery candidates (SELECT only)
+        run: python scripts/validate_paper_recovery.py
       - name: Verify historical ESPN event (free endpoint)
         if: always()
         run: python scripts/verify_lavine.py
@@ -32,6 +34,7 @@ jobs:
           path: |
             grading_recovery_audit.csv
             orphan_diagnostic.json
+            paper_recovery_validation.json
             lavine_evidence.json
           if-no-files-found: error
           retention-days: 3
