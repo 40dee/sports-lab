@@ -5304,6 +5304,28 @@ def render_results_dashboard(wf, st):
     if date != 'All dates': visible = visible[visible['Game date'] == date]
     if platform != 'All platforms': visible = visible[visible['Platform'] == platform]
     if outcome != 'All results': visible = visible[visible['Outcome'] == outcome]
+    # Saved evidence only: browsing never calls a provider to classify pending rows.
+    raw_reader = getattr(wf.store, 'forecast_items', None)
+    raw_count = len(list(raw_reader(metadata_only=True))) if callable(raw_reader) else len(list(wf.store.items('forecast')))
+    pending_rows = visible[visible['Outcome'].eq('PENDING')].to_dict('records')
+    errors_for_counts = dict(wf.store.items('audit_error')) if pending_rows else {}
+    count_now = pd.Timestamp.now(tz='UTC')
+    upcoming = overdue = unverified = 0
+    for row in pending_rows:
+        start = pd.to_datetime(row.get('Start (UTC)'), utc=True, errors='coerce')
+        error = errors_for_counts.get(str(row['ID'])) or {}
+        if pd.notna(start) and start > count_now:
+            upcoming += 1
+        elif not error.get('resolved') and str(error.get('reason','')).startswith('Final game:'):
+            overdue += 1
+        else:
+            unverified += 1
+    diagnostic = (f"Total Raw DB Records: {raw_count} | Deduplicated research: {len(frame)} | "
+                  f"Filtered/Deduplicated UI Records: {len(visible)} | Pending: {len(pending_rows)} | "
+                  f"Pending (Upcoming): {upcoming} | Overdue Unsettled (saved final evidence): {overdue} | "
+                  f"Pending (unverified or not final): {unverified}")
+    print("RESULTS_PENDING_RECONCILIATION " + diagnostic, flush=True)
+    st.caption(diagnostic)
     wins, losses, pending = (int(visible['Outcome'].eq(value).sum()) for value in ('WIN', 'LOSS', 'PENDING'))
     metrics=[('Settled picks',wins+losses),('Wins',wins),('Losses',losses),
              ('Hit rate',f'{wins/(wins+losses):.1%}' if wins+losses else '—')]
