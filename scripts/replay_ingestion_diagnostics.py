@@ -17,7 +17,7 @@ def reason(m,o,t):
         observed=datetime.fromisoformat(str(m.get("last_update")).replace("Z","+00:00"))
         age=(t-observed).total_seconds()
     except (ValueError,TypeError):return "invalid timestamp"
-    if age<0:return "future timestamp"
+    if age< -5:return "future timestamp"
     if age>1800:return "stale timestamp"
     for k,label in (("point","invalid line"),("price","invalid price")):
         try:
@@ -36,12 +36,21 @@ class Regression(unittest.TestCase):
     def test_pass(self):
         self.assertEqual(dependency_status("PASS",None,"x",None,None),"ineligible_pass")
         self.assertEqual(dependency_status("MORE",None,"x",None,None),"missing_mc_v1")
+    def test_clock_skew(self):
+        t=stamp("2026-12-02T23:00:00Z")
+        o={"point":10.5,"price":-110,"name":"Over","description":"Test Player"}
+        e={"id":"test","home_team":"A","away_team":"B","commence_time":"2026-12-03T01:00:00Z","bookmakers":[{"key":"pinnacle","markets":[{"key":"player_points","last_update":"2026-12-02T23:00:02Z","outcomes":[o]}]}]}
+        self.assertEqual(len(capture_quotes(e,t.isoformat(),t,MARKETS)),1)
+        e["bookmakers"][0]["markets"][0]["last_update"]="2026-12-03T00:00:00Z"
+        self.assertEqual(capture_quotes(e,t.isoformat(),t,MARKETS),[])
+        e["bookmakers"][0]["markets"][0]["last_update"]="2026-12-02T22:29:59Z"
+        self.assertEqual(capture_quotes(e,t.isoformat(),t,MARKETS),[])
     def test_stale(self):
         t=stamp("2026-12-02T23:00:00Z")
         self.assertEqual(reason({"key":"player_points","last_update":"2026-12-02T22:00:00Z"},{},t),"stale timestamp")
 
 def main():
-    counts=Counter(); raw=0; events=Counter()
+    counts=Counter(); raw=0; events=Counter(); future_offsets=[]; recovered=0
     for (payload,) in query("SELECT payload FROM sports_records WHERE namespace=? AND key LIKE ?",("source","the_odds_api_game_v2:%")):
         record=json.loads(payload);t=stamp(record.get("fetched_at"));e=record.get("event") or {}
         if not t or str(t.astimezone(__import__("zoneinfo").ZoneInfo("America/Los_Angeles")).date())!=DAY:continue
@@ -53,6 +62,12 @@ def main():
                     raw+=1
                     try: label=reason(m,o,t)
                     except Exception:label="unknown parsing error"
+                    try:
+                        offset=(stamp(m.get("last_update"))-t).total_seconds()
+                        if offset>0:
+                            future_offsets.append(offset)
+                            if label=="normalized":recovered+=1
+                    except (TypeError,ValueError):pass
                     counts[label]+=1
                     events[(str(e.get("id")),label)]+=1
     quotes,_=saved_quotes(Store(),DAY)
@@ -77,7 +92,7 @@ def main():
             passed.append(x);results["anchors passed; history unverified"]+=1
         except ValueError as exc:results[str(exc)]+=1
     p=Path("research_outputs");p.mkdir(exist_ok=True)
-    report=dict(raw=raw,normalized=len(pin),ratio=len(pin)/raw,rejections=dict(counts),by_event=[dict(event=k[0],reason=k[1],count=v) for k,v in sorted(events.items())],replay=dict(results),anchor_pass_forecasts=passed,potential_anchor_coverage=(48+len(passed))/323,verified_prospective_coverage=48/323,limitations="Retained cache; no historical refetch or new shadow forecasts. Anchor coverage is not full eligibility.")
+    report=dict(recovered_with_five_seconds=recovered, future_offset_seconds=dict(min=min(future_offsets),max=max(future_offsets),mean=sum(future_offsets)/len(future_offsets),median=__import__("statistics").median(future_offsets)) if future_offsets else {},raw=raw,normalized=len(pin),ratio=len(pin)/raw,rejections=dict(counts),by_event=[dict(event=k[0],reason=k[1],count=v) for k,v in sorted(events.items())],replay=dict(results),anchor_pass_forecasts=passed,potential_anchor_coverage=(48+len(passed))/323,verified_prospective_coverage=48/323,limitations="Retained cache; no historical refetch or new shadow forecasts. Anchor coverage is not full eligibility.")
     (p/"rejection_reasons.json").write_text(json.dumps(report,indent=2))
     print(json.dumps(report))
 if __name__=="__main__":
