@@ -12,9 +12,10 @@ from odds_fallback import MARKETS
 from market_compare import compare_no_vig
 from line_edges import stamp
 import re
+import unicodedata
 
 def norm(s):
-    return re.sub(r"[^a-z0-9]","",str(s).lower())
+    return re.sub(r"[^a-z0-9]","",unicodedata.normalize("NFKD", str(s)).encode("ASCII", "ignore").decode("utf-8").lower())
 
 STAT_KEY_MAP={"points":"PTS","rebounds":"REB","assists":"AST","steals":"STL","blocks":"BLK","turnovers":"TOV","three_point_fg":"3PM","fg3m":"3PM","3pt":"3PM"}
 def cols(c):
