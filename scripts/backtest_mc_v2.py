@@ -45,7 +45,7 @@ def game_match(card,q):
 
 def fresh_quote(q,cutoff,start):
     captured=stamp(q["Provider fetched at"]); observed=stamp(q["Odds checked (UTC)"])
-    return bool(captured and observed and observed<=captured<=cutoff<start and 0<=(cutoff-captured).total_seconds()<=1800 and 0<=(captured-observed).total_seconds()<=1800 and "_alternate" not in q["Market ID"])
+    return bool(captured and observed and max(observed,captured)<=cutoff<start and 0<=(cutoff-captured).total_seconds()<=1800 and -5<=(captured-observed).total_seconds()<=1800 and "_alternate" not in q["Market ID"])
 
 def identity_rows(card,rows,forecast_names):
     base=base_name(card["Player"])
