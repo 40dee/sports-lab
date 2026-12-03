@@ -31,7 +31,7 @@ class OptionalMarketTests(unittest.TestCase):
 
     def capture(self,game,markets=None):
         store=Store();get=Mock(side_effect=[response([game]),response(game)])
-        rows,report=f.download(store,'key',NOW,get,markets=markets or f.BOARD_MARKETS)
+        rows,report=f.download(store,'key',NOW,get,markets=markets or f.BOARD_MARKETS,clock=lambda: NOW)
         return store,get,rows,report
 
     def test_absent_market_is_logged_and_does_not_hold_valid_response(self):
@@ -69,7 +69,7 @@ class OptionalMarketTests(unittest.TestCase):
     def test_failed_request_never_becomes_a_skip(self):
         store=Store();game=event()
         bad=response({});bad.status_code=503
-        _,report=f.download(store,'key',NOW,Mock(side_effect=[response([game]),bad]),markets=f.BOARD_MARKETS)
+        _,report=f.download(store,'key',NOW,Mock(side_effect=[response([game]),bad]),markets=f.BOARD_MARKETS,clock=lambda: NOW)
         self.assertFalse(report['complete'])
         self.assertEqual(report['game_coverage'],[])
         self.assertEqual(report['markets_skipped'],0)
@@ -77,7 +77,7 @@ class OptionalMarketTests(unittest.TestCase):
     def test_unrequested_game_stays_unresolved(self):
         first=event();second=event();second['id']='second'
         store=Store();bad=response({});bad.status_code=503
-        _,report=f.download(store,'key',NOW,Mock(side_effect=[response([first,second]),response(first),bad]),markets=f.BOARD_MARKETS)
+        _,report=f.download(store,'key',NOW,Mock(side_effect=[response([first,second]),response(first),bad]),markets=f.BOARD_MARKETS,clock=lambda: NOW)
         self.assertFalse(report['complete'])
         self.assertEqual(len(report['game_coverage']),1)
         self.assertEqual(report['games_available'],2)
@@ -91,7 +91,7 @@ class OptionalMarketTests(unittest.TestCase):
         for game in snapshot['report']['game_coverage']:game.pop('market_status',None)
         store.put('source',key,snapshot)
         never=Mock(side_effect=AssertionError('Paid retry forbidden'))
-        again,updated=f.download(store,'key',NOW,never,markets=f.BOARD_MARKETS)
+        again,updated=f.download(store,'key',NOW,never,markets=f.BOARD_MARKETS,clock=lambda: NOW)
         never.assert_not_called()
         self.assertEqual(rows,again)
         self.assertTrue(updated['complete'])
@@ -103,7 +103,7 @@ class OptionalMarketTests(unittest.TestCase):
         store,_,_,_=self.capture(event())
         store.query("DELETE FROM sports_records WHERE namespace='source' AND key LIKE 'the_odds_api_game_v2:%'")
         never=Mock(side_effect=AssertionError('Paid retry forbidden'))
-        _,report=f.download(store,'key',NOW,never,markets=f.BOARD_MARKETS)
+        _,report=f.download(store,'key',NOW,never,markets=f.BOARD_MARKETS,clock=lambda: NOW)
         never.assert_not_called()
         self.assertFalse(report['complete'])
 
