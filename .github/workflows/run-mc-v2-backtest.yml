@@ -5,7 +5,7 @@ on:
       mode:
         description: Research task
         type: choice
-        options: [backtest, history-probe, phase-b-mini, shadow-dry-run, shadow-write]
+        options: [backtest, history-probe, phase-b-mini, shadow-dry-run, shadow-write, coverage-audit]
         default: backtest
 permissions:
   contents: read
@@ -124,3 +124,26 @@ jobs:
           else
             python -m scripts.shadow_mc_v2 --dry-run --strict
           fi
+
+  coverage-audit:
+    if: github.ref == 'refs/heads/research/mc-v2' && inputs.mode == 'coverage-audit'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+      TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - run: python -m py_compile scripts/audit_shadow_coverage.py
+      - run: python -m scripts.audit_shadow_coverage
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shadow-coverage-audit
+          path: research_outputs/audit_shadow_*
+          if-no-files-found: error
