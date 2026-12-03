@@ -1,0 +1,47 @@
+name: Combo database audit (read only)
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/combo-readonly-audit.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+      TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+    steps:
+      - name: Reconcile saved combos and grades using SELECT only
+        run: |
+          python - <<'PY'
+          import os,json,urllib.request,collections
+          url=os.environ['TURSO_DATABASE_URL'].replace('libsql://','https://').rstrip('/')+'/v2/pipeline'
+          def read(ns):
+              out={}; cursor=''
+              while True:
+                  body={'requests':[{'type':'execute','stmt':{'sql':'SELECT key,payload FROM sports_records WHERE namespace=? AND key>? ORDER BY key LIMIT 50','args':[{'type':'text','value':ns},{'type':'text','value':cursor}]}},{'type':'close'}]}
+                  req=urllib.request.Request(url,data=json.dumps(body).encode(),headers={'Authorization':'Bearer '+os.environ['TURSO_AUTH_TOKEN'],'Content-Type':'application/json'})
+                  with urllib.request.urlopen(req,timeout=120) as response: result=json.load(response)['results'][0]
+                  if result['type']!='ok': raise RuntimeError('SELECT failed')
+                  rows=result['response']['result']['rows']
+                  for row in rows:
+                      cursor=row[0]['value'];out[cursor]=json.loads(row[1]['value'])
+                  if len(rows)<50:return out
+          combos=read('combo'); grades=read('grade'); saved=read('combo_grade'); runs=read('grade_run')
+          print('TOTALS',len(combos),len(saved),'missing',len(set(combos)-set(saved)))
+          counts=collections.Counter(); mismatch=collections.Counter(); groups=collections.Counter()
+          for k,c in combos.items():
+              outcomes=[grades.get(l['forecast_id'],{}).get('outcome','PENDING') for l in c['legs']]
+              expected='PENDING' if any(o not in ('WIN','LOSS','TIE','DNP') for o in outcomes) else 'VOID_REVIEW' if any(o in ('TIE','DNP') for o in outcomes) else 'MISSED' if 'LOSS' in outcomes else 'ALL_HIT'
+              actual=saved.get(k,{}).get('state','MISSING')
+              counts[actual]+=1
+              groups[(str(c.get('day')),str((c.get('ranking_model') or {}).get('version','original-gap-v1')),str(c.get('policy')),actual)]+=1
+              if expected!=actual:mismatch[(actual,expected)]+=1
+          print('STATES',dict(counts));print('MISMATCH',list(mismatch.items()))
+          print('LATEST_GRADE',max((g.get('graded_at','') for g in saved.values()),default=''))
+          for k,v in sorted(groups.items()):print('DAY_VERSION_POLICY_STATE',k,v)
+          for k in ('worker_latest','worker_last_success'):print(k,json.dumps(runs.get(k)))
+          PY
