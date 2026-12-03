@@ -4850,8 +4850,8 @@ def render_combo_hit_rates(store, st, date='All dates'):
     combos=dict(store.items('combo'))
     if source=='Model cohorts':
         policy=st.selectbox('Ranking policy',['balanced-v1','diverse-v1'],key='results_combo_policy')
-        ranking=st.selectbox('Ranking version',['Eligibility & diversity','Original gap ranking','Learned adjustment','Learned adjustment (neutral base)'],index=0 if any((c.get('ranking_model') or {}).get('version')=='eligibility-diversity-v1' for c in combos.values()) else 1,key='results_combo_ranking')
-        version={'Eligibility & diversity':'eligibility-diversity-v1','Original gap ranking':'original-gap-v1','Learned adjustment':'reliability-blend-v1','Learned adjustment (neutral base)':'reliability-blend-v2-neutral-base'}[ranking]
+        ranking=st.selectbox('Ranking version',['Proven Edges','Eligibility & diversity','Original gap ranking','Learned adjustment','Learned adjustment (neutral base)'],index=0 if any((c.get('ranking_model') or {}).get('version')=='proven-edges-v1' for c in combos.values()) else 1 if any((c.get('ranking_model') or {}).get('version')=='eligibility-diversity-v1' for c in combos.values()) else 2,key='results_combo_ranking_v2')
+        version={'Proven Edges':'proven-edges-v1','Eligibility & diversity':'eligibility-diversity-v1','Original gap ranking':'original-gap-v1','Learned adjustment':'reliability-blend-v1','Learned adjustment (neutral base)':'reliability-blend-v2-neutral-base'}[ranking]
         rows=combo_tier_result_rows(combos,dict(store.items('combo_grade')),tier,policy,version)
         st.caption('First available three saved options per day and player count for this line type, policy and ranking version. Later rebuilds excluded; older missing tiers are not reconstructed.')
     else:
