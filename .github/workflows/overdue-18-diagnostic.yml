@@ -1,0 +1,31 @@
+name: Overdue 18 read-only diagnostic
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/overdue-18-diagnostic.yml'
+      - 'scripts/diagnose_overdue_18.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  diagnostic:
+    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'hotfix/pipeline-stabilization' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m scripts.diagnose_overdue_18
+        env:
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: overdue-18-diagnostic
+          path: research_outputs/overdue_18.csv
+          if-no-files-found: error

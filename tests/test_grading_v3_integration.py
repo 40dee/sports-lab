@@ -35,7 +35,7 @@ def test_shared_incident():
     assert len(incidents)==1 and incidents[0][1]["affected_count"]==2
     fetch.reset_mock()
     e["grade"](w)
-    fetch.assert_not_called()
+    fetch.assert_called_once()  # Recheck historical evidence once per event per pass.
 
 def test_explicit_boxscore_dnp():
     e,_,_,summary,_,_=setup()
@@ -101,3 +101,22 @@ def test_event_specific_recap_dnp():
     injury(summary)
     summary["article"]={"gameId":"0","type":"Recap","story":"Player Zero did not play."}
     assert e["completed_actual"](summary,"0",["PTS"])["status"]=="DNP"
+
+def populated_final(summary):
+    summary["header"]["competitions"][0]["competitors"]=[{"team":{"id":i}} for i in ("1","2")]
+    summary["boxscore"]={"players":[{"team":{"id":i},"statistics":[{"labels":["MIN","PTS"],"athletes":[{"athlete":{"id":str(int(i)+10)},"stats":["30","10"]}]}]} for i in ("1","2")]}
+
+def test_missing_player_verified_dnp():
+    e,s,w,summary,_,key=setup()
+    populated_final(summary)
+    record=s.get("forecast",key)
+    record["snapshot"]={"verified_event_id":"0","verified_team_id":"1","verified_game_roster":[{"id":"0","name":"Player 0","team_id":"1"}]}
+    s.put("forecast",key,record)
+    e["grade"](w)
+    assert s.get("grade",key)["outcome"]=="DNP"
+
+def test_missing_player_insufficient_evidence():
+    e,s,w,summary,_,key=setup()
+    populated_final(summary)
+    e["grade"](w)
+    assert s.get("grade",key)["outcome"]=="EXCLUDED_INSUFFICIENT_EVIDENCE"
