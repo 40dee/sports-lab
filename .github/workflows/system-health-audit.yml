@@ -1,0 +1,32 @@
+name: System health audit (read-only)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: system-health-audit
+  cancel-in-progress: false
+jobs:
+  audit:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Compile isolated diagnostic
+        run: python -m py_compile scripts/system_health_audit.py
+      - name: Read database and verify free ESPN event status
+        env:
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+        run: python -m scripts.system_health_audit
+      - uses: actions/upload-artifact@v4
+        with:
+          name: system-health-audit
+          path: system_health_audit/
+          if-no-files-found: error
