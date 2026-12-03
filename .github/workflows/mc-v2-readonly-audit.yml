@@ -1,0 +1,36 @@
+name: MC V2 read-only audit
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/mc-v2-readonly-audit.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    env:
+      TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+      TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          python - <<'PY'
+          from scripts.monte_carlo import query
+          import json,collections,datetime
+          counts=collections.Counter(); pairs=collections.defaultdict(set); scores=collections.defaultdict(list); cursor=''
+          while True:
+              rows=query("SELECT s.key,s.payload,g.payload FROM sports_records s LEFT JOIN sports_records g ON g.namespace='grade' AND g.key=json_extract(s.payload,'$.forecast_id') WHERE s.namespace='shadow_mc_v2_forecasts' AND s.key>? ORDER BY s.key LIMIT 50",(cursor,))
+              for key,sp,gp in rows:
+                  cursor=key;s=json.loads(sp);g=json.loads(gp) if gp else {}
+                  engine=s['engine_id']; outcome=g.get('outcome','PENDING')
+                  counts[(s['day'],engine,outcome)]+=1
+                  if datetime.datetime.fromisoformat(s['calculated_at'])>=datetime.datetime.fromisoformat(s['start']): raise ValueError('late prediction')
+                  pairs[s['forecast_id']].add(engine)
+                  if outcome in ('WIN','LOSS'):
+                      scores[engine].append((float(s['probability'])-int(outcome=='WIN'))**2)
+              if len(rows)<50:break
+          print('PAIRS',sum(v=={'V2-A','V2-B'} for v in pairs.values()),'UNPAIRED',sum(v!={'V2-A','V2-B'} for v in pairs.values()))
+          for k,v in sorted(counts.items()):print(k,v)
+          for k,v in scores.items():print(k,'SETTLED',len(v),'BRIER',sum(v)/len(v))
+          PY
