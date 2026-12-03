@@ -22,7 +22,7 @@ class TargetedQuoteTests(unittest.TestCase):
   self.card={'Line Source':'The Odds API','Provider Event ID':'abc123','Game':'A vs B','Start (UTC)':(NOW+timedelta(minutes=30)).isoformat(),'Odds checked (UTC)':(NOW-timedelta(hours=4)).isoformat()}
   self.body={'id':'abc123','home_team':'A','away_team':'B','commence_time':self.card['Start (UTC)'],'bookmakers':[{'key':'prizepicks','markets':[{'key':'player_points','last_update':NOW.isoformat(),'outcomes':[{'name':'Over','description':'Player','point':20.5},{'name':'Under','description':'Player','point':20.5}]}]}]}
   self.get=Mock(return_value=SimpleNamespace(status_code=200,headers={'x-requests-remaining':'328'},json=lambda:self.body))
- def run_check(self,cards=None):return f.refresh_upcoming_quotes(self.store,self.key,cards or [self.card],NOW,self.get)
+ def run_check(self,cards=None):return f.refresh_upcoming_quotes(self.store,self.key,cards or [self.card],NOW,self.get,clock=lambda: NOW)
  def test_fantasy_only_refresh_fits_four_credit_balance_and_keeps_full_refresh_separate(self):
   self.store.put('source','the_odds_api_quota:'+self.fingerprint,{'credits_remaining':4})
   # A full-market attempt cannot afford the request.
@@ -32,14 +32,14 @@ class TargetedQuoteTests(unittest.TestCase):
   market=self.body['bookmakers'][0]['markets'][0]
   market['key']='player_fantasy_points'
   self.get.return_value.headers={'x-requests-remaining':'2'}
-  rows,report=f.refresh_upcoming_quotes(self.store,self.key,[self.card],NOW,self.get,markets=f.FANTASY_MARKETS)
+  rows,report=f.refresh_upcoming_quotes(self.store,self.key,[self.card],NOW,self.get,markets=f.FANTASY_MARKETS,clock=lambda: NOW)
   self.assertEqual(report['events_updated'],['abc123'])
   self.assertEqual(len(rows),1)
   self.assertEqual(self.get.call_args.kwargs['params']['markets'],','.join(f.FANTASY_MARKETS))
   month=NOW.strftime('%Y-%m')+':the_odds_api:'+self.fingerprint
   self.assertEqual(self.store.get('request_budget',month),498)
   self.assertEqual(self.store.get('request_budget',day),182)
-  f.refresh_upcoming_quotes(self.store,self.key,[self.card],NOW,self.get,markets=f.FANTASY_MARKETS)
+  f.refresh_upcoming_quotes(self.store,self.key,[self.card],NOW,self.get,markets=f.FANTASY_MARKETS,clock=lambda: NOW)
   self.assertEqual(self.get.call_count,1)
  def test_sportsbooks_are_evidence_only_in_the_same_request(self):
   self.run_check()
@@ -55,7 +55,7 @@ class TargetedQuoteTests(unittest.TestCase):
  def test_fresh_started_and_far_games_do_not_spend(self):
   self.run_check([dict(self.card,**{'Start (UTC)':(NOW-timedelta(minutes=5)).isoformat()})])
   morning=NOW.replace(hour=18,minute=0)
-  f.refresh_upcoming_quotes(self.store,self.key,[dict(self.card,**{'Start (UTC)':(morning+timedelta(hours=3)).isoformat()})],morning,self.get)
+  f.refresh_upcoming_quotes(self.store,self.key,[dict(self.card,**{'Start (UTC)':(morning+timedelta(hours=3)).isoformat()})],morning,self.get,clock=lambda: morning)
   self.run_check([dict(self.card,**{'Odds checked (UTC)':NOW.isoformat()})]);self.get.assert_not_called()
  def test_exhausted_balance_blocks_before_request(self):
   self.store.put('source','the_odds_api_quota:'+self.fingerprint,{'credits_remaining':0})
@@ -72,10 +72,10 @@ class TargetedQuoteTests(unittest.TestCase):
   for offset in (0,60,90):
    current=NOW+timedelta(minutes=offset)
    self.body['bookmakers'][0]['markets'][0]['last_update']=current.isoformat()
-   rows,report=f.refresh_upcoming_quotes(self.store,self.key,[self.card],current,self.get)
+   rows,report=f.refresh_upcoming_quotes(self.store,self.key,[self.card],current,self.get,clock=lambda: current)
    self.assertEqual(report['events_updated'],['abc123'])
    self.assertEqual(len(rows),1)
-   f.refresh_upcoming_quotes(self.store,self.key,[self.card],current,self.get)
+   f.refresh_upcoming_quotes(self.store,self.key,[self.card],current,self.get,clock=lambda: current)
   self.assertEqual(self.get.call_count,3)
   self.assertEqual(len(self.store.query("SELECT key FROM sports_records WHERE namespace='quote_refresh' AND key NOT LIKE '%:latest'",fetch=True)),3)
  def test_rechecks_before_thirty_minute_expiration(self):
@@ -84,7 +84,7 @@ class TargetedQuoteTests(unittest.TestCase):
   for offset in (0,10,20,30,40,50,60):
    current=NOW+timedelta(minutes=offset)
    self.body['bookmakers'][0]['markets'][0]['last_update']=current.isoformat()
-   f.refresh_upcoming_quotes(self.store,self.key,[self.card],current,self.get)
+   f.refresh_upcoming_quotes(self.store,self.key,[self.card],current,self.get,clock=lambda: current)
   self.assertEqual(self.get.call_count,4)
  def test_fresh_early_event_does_not_block_later_games(self):
   cards=[dict(self.card,**{'Odds checked (UTC)':NOW.isoformat()})]
@@ -111,21 +111,21 @@ class TargetedQuoteTests(unittest.TestCase):
    body=json.loads(json.dumps(self.body));body.update(id=event,commence_time=card['Start (UTC)'])
    body['bookmakers'][0]['markets'][0]['last_update']=current.isoformat();bodies[event]=body
   self.get.side_effect=lambda url,**kw:SimpleNamespace(status_code=200,headers={'x-requests-remaining':'260'},json=lambda:bodies[url.split('/')[-2]])
-  rows,report=f.refresh_upcoming_quotes(self.store,self.key,cards,current,self.get)
+  rows,report=f.refresh_upcoming_quotes(self.store,self.key,cards,current,self.get,clock=lambda: current)
   self.assertEqual(set(report['events_updated']),set(bodies))
   self.assertEqual(self.get.call_count,6)
-  f.refresh_upcoming_quotes(self.store,self.key,cards,current+timedelta(minutes=10),self.get)
+  f.refresh_upcoming_quotes(self.store,self.key,cards,current+timedelta(minutes=10),self.get,clock=lambda: current+timedelta(minutes=10))
   self.assertEqual(self.get.call_count,6)
  def test_fresh_quote_satisfies_afternoon_sweep_without_new_request(self):
   current=datetime(2026,11,12,22,30,tzinfo=timezone.utc)
   card=dict(self.card,**{'Start (UTC)':(current+timedelta(hours=5)).isoformat(),'Odds checked (UTC)':(current-timedelta(minutes=10)).isoformat()})
-  f.refresh_upcoming_quotes(self.store,self.key,[card],current,self.get)
-  f.refresh_upcoming_quotes(self.store,self.key,[card],current+timedelta(minutes=30),self.get)
+  f.refresh_upcoming_quotes(self.store,self.key,[card],current,self.get,clock=lambda: current)
+  f.refresh_upcoming_quotes(self.store,self.key,[card],current+timedelta(minutes=30),self.get,clock=lambda: current+timedelta(minutes=30))
   self.get.assert_not_called()
  def test_does_not_start_partial_afternoon_sweep_at_1415(self):
   current=datetime(2026,11,12,22,15,tzinfo=timezone.utc)
   card=dict(self.card,**{'Start (UTC)':(current+timedelta(minutes=115)).isoformat()})
-  f.refresh_upcoming_quotes(self.store,self.key,[card],current,self.get)
+  f.refresh_upcoming_quotes(self.store,self.key,[card],current,self.get,clock=lambda: current)
   self.get.assert_not_called()
 if __name__=='__main__':unittest.main()
 
