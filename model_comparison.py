@@ -3,7 +3,7 @@ import math
 from html import escape
 import pandas as pd
 
-MODELS=("Analytical","Monte Carlo V1","Ghost V2")
+MODELS=("Analytical","Monte Carlo V1","Ghost V2","Monte Carlo V2-A","Monte Carlo V2-B")
 START=pd.Timestamp("2026-12-01T08:00:00Z")
 def stamp(value):
     return pd.to_datetime(value,utc=True,errors="coerce")
@@ -42,7 +42,8 @@ def entry(row, model, side, p, raw, frozen_at, grade):
             outcome="Excluded"
     return dict(ID=row["ID"],Model=model,Stat=row["Stat"],Date=start.tz_convert("America/Los_Angeles").date().isoformat(),Direction=side,Probability=p,Raw=raw,Outcome=outcome)
 
-def collect(rows, grades, mc, ghost):
+def collect(rows, grades, mc, ghost, v2=None):
+    v2=v2 or {}
     from result_scopes import standard_playable_rows
     records=[]; invalid=0; historical=0
     for row in standard_playable_rows(rows):
@@ -80,6 +81,21 @@ def collect(rows, grades, mc, ghost):
                     records.append(entry(row,model,v["hybrid_direction"],v["hybrid_probability"],v["hybrid_raw_probability"],v["frozen_at"],grade))
             except (KeyError,ValueError,TypeError,OverflowError):
                 invalid+=1
+        for model,engine in zip(MODELS[3:],("V2-A","V2-B")):
+            v=v2.get(engine+":"+fid)
+            if not v:continue
+            try:
+                if (v["engine_id"]!=engine or v["model_version"]!="mc-v2-shadow-v1" or v["forecast_id"]!=fid
+                    or stamp(v["start"])!=start or float(v["line"])!=float(row["Line"])
+                    or v["direction"]!=row["Pick"] or v["stat_type"]!=row["Stat"]
+                    or "fantasy" not in str(row["Stat"]).lower()
+                    or stamp(v["forecast_created"])!=stamp(row["Created (UTC)"])
+                    or not stamp(v["forecast_created"])<=stamp(v["calculated_at"])<start):
+                    raise ValueError("Invalid V2 shadow identity")
+                p=probability(v["probability"])
+                records.append(entry(row,model,v["direction"],p,p,v["calculated_at"],grade))
+            except (KeyError,ValueError,TypeError,OverflowError):
+                invalid+=1
     return pd.DataFrame(records,columns=["ID","Model","Stat","Date","Direction","Probability","Raw","Outcome"]),invalid,historical
 
 def summarize(frame):
@@ -106,16 +122,16 @@ def matched(frame, models):
 
 def load_comparison(wf,state,refresh=False):
     import time
-    key="_compare_saved_results_v1"
+    key="_compare_saved_results_v2"
     saved=state.get(key)
     if not refresh and saved is not None and time.monotonic()-saved[0]<60:
         return saved[1]
     cache=getattr(wf.store,"_read_cache",None)
     if isinstance(cache,dict):
         for k in list(cache):
-            if k[1] in ("forecast","grade","monte_carlo_results","shadow_hybrid"):
+            if k[1] in ("forecast","grade","monte_carlo_results","shadow_hybrid","shadow_mc_v2_forecasts"):
                 cache.pop(k,None)
-    result=collect(wf.research_rows(),dict(wf.store.items("grade")),dict(wf.store.items("monte_carlo_results")),dict(wf.store.items("shadow_hybrid")))
+    result=collect(wf.research_rows(),dict(wf.store.items("grade")),dict(wf.store.items("monte_carlo_results")),dict(wf.store.items("shadow_hybrid")),dict(wf.store.items("shadow_mc_v2_forecasts")))
     state[key]=(time.monotonic(),result)
     return result
 
@@ -136,10 +152,10 @@ def render(wf,st):
     stat=b.selectbox("Stat",["All stats"]+sorted(frame.Stat.unique()),key="compare_stat")
     if date!="All dates":frame=frame[frame.Date.eq(date)]
     if stat!="All stats":frame=frame[frame.Stat.eq(stat)]
-    scope=st.radio("Comparison cohort",["All eligible predictions","All three matched","Analytical vs V1 matched","Analytical vs Ghost matched"],horizontal=True,key="compare_scope")
+    scope=st.radio("Comparison cohort",["All eligible predictions","All three matched","Analytical vs V1 matched","Analytical vs Ghost matched","V2 A/B matched with Analytical and V1"],horizontal=True,key="compare_scope")
     models=MODELS
     if scope!="All eligible predictions":
-        models=MODELS if scope=="All three matched" else (MODELS[0],MODELS[1] if scope=="Analytical vs V1 matched" else MODELS[2])
+        models=MODELS[:3] if scope=="All three matched" else (MODELS[0],MODELS[1],MODELS[3],MODELS[4]) if scope=="V2 A/B matched with Analytical and V1" else (MODELS[0],MODELS[1] if scope=="Analytical vs V1 matched" else MODELS[2])
         frame=matched(frame,models)
     else:
         st.caption("Different sample sizes and stat coverage; use matched cohorts for head-to-head conclusions.")
@@ -162,7 +178,7 @@ def render(wf,st):
         ])
         cards([(side,fmt(metrics[side+" hit rate"],"pct"),
             f'{metrics[side+" wins"]}W–{metrics[side+" losses"]}L · {fmt(metrics[side+" share"],"pct")} of settled picks') for side in ("MORE","LESS")])
-    st.caption("Lower Brier is better. Analytical and Ghost use calibrated probabilities; V1 uses raw simulated probabilities.")
+    st.caption("Lower Brier is better. Analytical and Ghost use calibrated probabilities; V1 uses raw simulated probabilities. V2-A/B are Fantasy Score only and evaluate the frozen Analytical direction; their accuracy is not an independent direction test. Their saved probabilities are shown without additional calibration.")
     st.markdown("#### Performance by stat")
     if frame.empty:st.info("Waiting for eligible saved predictions in this cohort.")
     for stat,group in frame.groupby("Stat"):
