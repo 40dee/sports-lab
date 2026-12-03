@@ -17,6 +17,12 @@ NS="shadow_mc_v2_forecasts"
 def now(): return pd.Timestamp.now(tz="UTC")
 def emit(kind, **data): print(kind,json.dumps(data,allow_nan=False),flush=True)
 
+def dependency_status(side,m,key,cutoff,start):
+    if side == "PASS": return "ineligible_pass"
+    if not m or side not in ("MORE","LESS") or m.get("direction")!=side or m.get("forecast_id")!=key or not cutoff<=stamp(m.get("generated_at"))<start:
+        return "missing_mc_v1"
+    return None
+
 def inference(dry_run=False):
     print('Shadow inference started.',flush=True)
     players=set(); written=0
@@ -66,8 +72,8 @@ def inference(dry_run=False):
                 counts["already_saved"]+=1;continue
             m=get("monte_carlo_results","player-game-mc-v1:"+key)
             side=r["direction"]
-            if not m or side not in ("MORE","LESS") or m.get("direction")!=side or m.get("forecast_id")!=key or not cutoff<=stamp(m.get("generated_at"))<start:
-                raise ValueError("missing matched MC V1")
+            status=dependency_status(side,m,key,cutoff,start)
+            if status: raise ValueError(status)
             a=anchors(c,quotes,cutoff,forecast_names=identities.get((teams(c["Game"]),c["Start (UTC)"]),{}))
             history=r["games"]
             if isinstance(history,dict):history=get("source",history["source_ref"])["data"]
