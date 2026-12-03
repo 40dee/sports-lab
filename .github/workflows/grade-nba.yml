@@ -1,37 +1,10 @@
-name: Prepare today's NBA board and grade results
+name: Offline scheduler tests (legacy worker retired)
 on:
-  # Code deployments must not initiate provider capture; use scheduled or explicit manual runs.
-  repository_dispatch:
-    types: [nba-board-wake]
   workflow_dispatch:
-    inputs:
-      scheduler_dry_run:
-        description: 'Offline scheduler and duplicate-capture tests only; no database or provider credentials'
-        type: boolean
-        default: false
-      cleanup_only:
-        description: 'Database-only cleanup of invalid directions and aged audit errors'
-        type: boolean
-        default: false
-      grading_only:
-        description: 'Grade saved predictions only (no paid provider credentials)'
-        type: boolean
-        default: true
-      refresh:
-        description: 'Run guarded line update (saved cache + targeted checks)'
-        type: boolean
-        default: false
-  schedule:
-    # Every 10 minutes; the app decides whether a game-window run is due.
-    - cron: '3,13,23,33,43,53 * * * *'
 permissions:
   contents: read
-concurrency:
-  group: sports-lab-worker
-  cancel-in-progress: false
 jobs:
   scheduler-test:
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.scheduler_dry_run }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -42,63 +15,3 @@ jobs:
           cache: pip
       - run: python -m pip install -r requirements.txt pytest
       - run: python -m pytest tests/test_daily_capture.py tests/test_scheduler_recovery.py -q
-  board:
-    if: ${{ github.event_name != 'workflow_dispatch' || (!inputs.scheduler_dry_run && !inputs.grading_only && !inputs.cleanup_only) }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 180
-    env:
-      TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
-      TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
-      DATABASE_URL: ${{ secrets.DATABASE_URL }}
-      ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
-      THE_ODDS_API_KEY: ${{ secrets.THE_ODDS_API_KEY }}
-      PRIZEPICKS_API_KEY: ${{ secrets.PRIZEPICKS_API_KEY }}
-      ODDSPAPI_DAILY_REQUEST_CAP: ${{ vars.ODDSPAPI_DAILY_REQUEST_CAP || '34' }}
-      ODDSPAPI_MONTHLY_REQUEST_CAP: ${{ vars.ODDSPAPI_MONTHLY_REQUEST_CAP || '' }}
-      PRIZEPICKS_DAILY_REQUEST_CAP: ${{ vars.PRIZEPICKS_DAILY_REQUEST_CAP || '10' }}
-      REFRESH: ${{ github.event_name == 'workflow_dispatch' && inputs.refresh }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-          cache: pip
-      - run: python -m pip install -r requirements.txt
-      - name: Check fallback configuration without provider requests
-        run: python -c "import os; print('THE_ODDS_API_KEY configured for background worker:', bool(os.getenv('THE_ODDS_API_KEY')))"
-      - name: Import or resume today's board
-        run: |
-          if [ "$REFRESH" = "true" ]; then
-            python app.py --auto-board --refresh
-          else
-            python app.py --auto-board --scheduled
-          fi
-      - name: Original Monte Carlo V1 research (saved board only)
-        if: ${{ success() }}
-        continue-on-error: true
-        run: python scripts/game_monte_carlo.py
-
-
-
-  grade:
-    needs: board
-    if: ${{ always() && !cancelled() && !(github.event_name == 'workflow_dispatch' && inputs.scheduler_dry_run) }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    env:
-      TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
-      TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
-      DATABASE_URL: ${{ secrets.DATABASE_URL }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-          cache: pip
-      - run: python -m pip install -r requirements.txt
-      - name: Database-only cleanup
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.cleanup_only }}
-        run: python scripts/cleanup_grading_errors.py
-      - name: Grade saved predictions without paid provider credentials
-        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.cleanup_only }}
-        run: python app.py --maintenance
