@@ -12356,7 +12356,7 @@ def render_app_pages():
         st.session_state['sports_lab_page_buttons']='Plays'
         st.session_state['sports_lab_page']='Plays'
     app_page = (st.segmented_control("Navigation", ["Plays", "Combos", "Results", "Compare", "Settings"], default=st.session_state.get("sports_lab_page", "Plays"), key="sports_lab_page_buttons", label_visibility="collapsed", width="stretch") or "Plays")
-    if app_page!="Settings":render_live_board_status(workflow.store,st,detailed=False)
+    if app_page not in ("Settings","Compare"):render_live_board_status(workflow.store,st,detailed=False)
     st.session_state["sports_lab_page"] = app_page
     if st.session_state.get("last_ui_page") != app_page:
         st.session_state.pop("selected_prop_card", None)
@@ -12375,7 +12375,8 @@ def render_app_pages():
     with page_body.container():
         loading = st.empty()
         loading.caption("Opening " + app_page + "…")
-        render_saved_workspace(controls=False)
+        if app_page!="Compare":
+            render_saved_workspace(controls=False)
         if app_page=="Settings":
             board_settings=st.expander("Board & Quotas",expanded=False)
             diagnostic_settings=st.expander("Backups & Diagnostics",expanded=False)
@@ -12397,6 +12398,7 @@ def render_app_pages():
             render_workflow(workflow,st,[],mode="results")
         elif app_page=="Compare":
             from model_comparison import render as render_model_comparison
+            loading.empty()
             render_model_comparison(workflow,st)
 
         if app_page == 'Plays':
