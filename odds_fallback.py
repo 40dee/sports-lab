@@ -219,7 +219,7 @@ def reuse_saved_sportsbooks(store, rows, profile, fingerprint):
     return cards
 
 
-def download(store, api_key, current=None, get=None, markets=None):
+def download(store, api_key, current=None, get=None, markets=None, *, clock=None):
     markets = tuple(markets or FANTASY_MARKETS)
     if not markets or any(m.removesuffix('_alternate') not in MARKETS for m in markets) or len(set(markets)) != len(markets):
         raise ValueError('Unsupported or duplicate fallback markets.')
@@ -284,7 +284,7 @@ def download(store, api_key, current=None, get=None, markets=None):
         report['http_requests']+=1
         try:
             response=get(BASE+path,params=dict(params,apiKey=api_key),timeout=20)
-            received_at=datetime.now(timezone.utc)
+            received_at=(clock or (lambda: datetime.now(timezone.utc)))()
         except requests.RequestException:raise ValueError('Fallback connection unavailable; no automatic retry.') from None
         info=quota(response);report.update(info)
         if 'credits_remaining' in info:
@@ -347,7 +347,7 @@ def download(store, api_key, current=None, get=None, markets=None):
 
 
 
-def refresh_upcoming_quotes(store, api_key, cards, current=None, get=None, markets=None):
+def refresh_upcoming_quotes(store, api_key, cards, current=None, get=None, markets=None, *, clock=None):
     """Refresh the whole saved slate from 14:30 Pacific, then verify near tipoff."""
     markets=tuple(markets or BOARD_MARKETS)
     if not markets or any(m not in BOARD_MARKETS for m in markets) or len(set(markets))!=len(markets):
@@ -416,7 +416,7 @@ def refresh_upcoming_quotes(store, api_key, cards, current=None, get=None, marke
             response=get(BASE+'/events/'+event+'/odds',params={'apiKey':api_key,
                 'bookmakers':REQUEST_BOOKS,'regions':'us_dfs','markets':','.join(markets),
                 'oddsFormat':'american','dateFormat':'iso'},timeout=20)
-            received_at=datetime.now(timezone.utc)
+            received_at=(clock or (lambda: datetime.now(timezone.utc)))()
             info=quota(response)
             if 'credits_remaining' in info:
                 store.put('source','the_odds_api_quota:'+fingerprint,dict(info,checked_at=current.isoformat()))
