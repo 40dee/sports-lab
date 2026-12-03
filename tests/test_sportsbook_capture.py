@@ -22,7 +22,7 @@ class CaptureTests(unittest.TestCase):
     def test_same_requests_same_reservations_and_cached_reuse(self):
         game=self.game();get=Mock(side_effect=[response([game]),response(game)])
         store=Store()
-        cards,report=f.download(store,'key',NOW,get,markets=f.BOARD_MARKETS)
+        cards,report=f.download(store,'key',NOW,get,markets=f.BOARD_MARKETS,clock=lambda: NOW)
         self.assertEqual(get.call_count,2) # existing free event list + existing event odds request
         self.assertEqual(get.call_args.kwargs['params']['bookmakers'],REQUEST_BOOKS)
         self.assertLessEqual(len(REQUEST_BOOKS.split(',')),10)
@@ -32,7 +32,7 @@ class CaptureTests(unittest.TestCase):
         self.assertEqual(result['book_count'],2)
         self.assertAlmostEqual(result['more']+result['less'],1)
         self.assertAlmostEqual(result['more'],sum(b['more'] for b in result['books'])/2)
-        f.download(store,'key',NOW,get,markets=f.BOARD_MARKETS)
+        f.download(store,'key',NOW,get,markets=f.BOARD_MARKETS,clock=lambda: NOW)
         self.assertEqual(get.call_count,2)
     def test_pinnacle_has_three_times_bovada_consensus_weight(self):
         game=self.game()
@@ -66,14 +66,14 @@ class CaptureTests(unittest.TestCase):
     def test_legacy_snapshot_recovers_exact_saved_evidence_without_refetch(self):
         game=self.game();get=Mock(side_effect=[response([game]),response(game)])
         store=Store()
-        cards,_=f.download(store,'key',NOW,get,markets=f.BOARD_MARKETS)
+        cards,_=f.download(store,'key',NOW,get,markets=f.BOARD_MARKETS,clock=lambda: NOW)
         saved=store.query('SELECT key,payload FROM sports_records WHERE namespace=? AND key LIKE ?',
                           ('source','the_odds_api_daily_v2:%'),True)
         import json
         key,payload=saved[0];snapshot=json.loads(payload)
         for card in snapshot['rows']:card.pop('Sportsbook Quotes',None)
         store.put('source',key,snapshot)
-        restored,_=f.download(store,'key',NOW,get,markets=f.BOARD_MARKETS)
+        restored,_=f.download(store,'key',NOW,get,markets=f.BOARD_MARKETS,clock=lambda: NOW)
         self.assertEqual(get.call_count,2)
         self.assertEqual(len(restored[0]['Sportsbook Quotes']),4)
         self.assertEqual(restored[0]['Provider fetched at'],cards[0]['Provider fetched at'])
@@ -83,7 +83,7 @@ class CaptureTests(unittest.TestCase):
         body=json.loads(source[1]);body['fetched_at']='2026-11-10T00:31:00Z';store.put('source',source[0],body)
         for card in snapshot['rows']:card.pop('Sportsbook Quotes',None)
         store.put('source',key,snapshot)
-        restored,_=f.download(store,'key',NOW,get,markets=f.BOARD_MARKETS)
+        restored,_=f.download(store,'key',NOW,get,markets=f.BOARD_MARKETS,clock=lambda: NOW)
         self.assertNotIn('Sportsbook Quotes',restored[0])
     def test_teammate_absence_does_not_invent_minutes_or_return(self):
         report=from_availability({'available':True,'teammates':[
