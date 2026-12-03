@@ -5086,6 +5086,24 @@ def shadow_require_pregame(start, current=None):
     if pd.isna(start) or pd.isna(current) or current>=start:
         raise ValueError("game_started_or_invalid_time")
 
+def shadow_history_rows(store, history):
+    """Resolve frozen source data without changing eligibility or probabilities."""
+    if isinstance(history, dict) and history.get("source_ref"):
+        history = (store.get("source", history["source_ref"]) or {}).get("data")
+    if isinstance(history, str):
+        try:
+            history = json.loads(history)
+        except (ValueError, TypeError):
+            return None
+    if isinstance(history, dict):
+        history = history.get("games", history.get("data"))
+        if isinstance(history, str):
+            try:
+                history = json.loads(history)
+            except (ValueError, TypeError):
+                return None
+    return history if isinstance(history, list) and history else None
+
 def shadow_capture(wf):
     """CLI-only AST experiment; preserve prior version records and audit exclusions."""
     from scripts.backtest_3years import bayesian_probability
@@ -5171,9 +5189,7 @@ def shadow_capture(wf):
             if not math.isfinite(ap) or not 0<=ap<=1:
                 raise ValueError(reason)
             reason = "missing_history"
-            history = result.get("games")
-            if isinstance(history,dict) and history.get("source_ref"):
-                history = (store.get("source",history["source_ref"]) or {}).get("data")
+            history = shadow_history_rows(store, result.get("games"))
             if not isinstance(history,list) or not history:
                 raise ValueError(reason)
             frame = pd.DataFrame(history)
