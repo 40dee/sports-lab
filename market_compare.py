@@ -56,7 +56,7 @@ def compare_no_vig(card, rows, normalize_player, team_key, columns, fantasy_weig
         observed=stamp(row.get("Odds checked (UTC)"))
         captured=stamp(row.get("Provider fetched at"))
         if observed and observed>=start:continue
-        if captured and (captured>=start or (observed and not 0<=(captured-observed).total_seconds()<=1800)):continue
+        if captured and (captured>=start or (observed and not -5<=(captured-observed).total_seconds()<=1800)):continue
         if teams(row.get("Game"))!=game or player(row.get("Player"))!=player(card.get("Player")):continue
         if tuple(sorted(columns(row) or []))!=own_columns:continue
         if tuple(sorted((fantasy_weights(row) or {}).items()))!=scoring:continue
