@@ -1,4 +1,4 @@
-"""Read-only reconciliation using a single SQL snapshot and production deduplication."""
+"""Read-only reconciliation using paginated SELECT queries and production deduplication."""
 import json, os, urllib.request, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -10,15 +10,23 @@ SQL = """SELECT namespace, key, payload FROM sports_records
 WHERE namespace IN ('forecast','grade','audit_error','player_grade_error')"""
 def main():
     url = os.environ["TURSO_DATABASE_URL"].replace("libsql://","https://").rstrip("/")+"/v2/pipeline"
-    body = {"requests":[{"type":"execute","stmt":{"sql":SQL}},{"type":"close"}]}
-    req = urllib.request.Request(url,data=json.dumps(body).encode(),headers={"Authorization":"Bearer "+os.environ["TURSO_AUTH_TOKEN"],"Content-Type":"application/json"})
-    with urllib.request.urlopen(req,timeout=120) as response:
-        result=json.load(response)["results"][0]
-    if result["type"]!="ok": raise RuntimeError("SELECT failed")
     data={}
-    for row in result["response"]["result"]["rows"]:
-        ns,key,payload=[cell["value"] for cell in row]
-        data.setdefault(ns,{})[key]=json.loads(payload)
+    for namespace in ("forecast","grade","audit_error","player_grade_error"):
+        cursor=""
+        while True:
+            sql="SELECT namespace, key, payload FROM sports_records WHERE namespace=? AND key>? ORDER BY key LIMIT 50"
+            body={"requests":[{"type":"execute","stmt":{"sql":sql,"args":[{"type":"text","value":namespace},{"type":"text","value":cursor}]}},{"type":"close"}]}
+            req=urllib.request.Request(url,data=json.dumps(body).encode(),headers={"Authorization":"Bearer "+os.environ["TURSO_AUTH_TOKEN"],"Content-Type":"application/json"})
+            with urllib.request.urlopen(req,timeout=120) as response:
+                result=json.load(response)["results"][0]
+            if result["type"]!="ok":
+                raise RuntimeError("SELECT failed: "+str(result.get("error",{})))
+            rows=result["response"]["result"]["rows"]
+            for row in rows:
+                ns,key,payload=[cell["value"] for cell in row]
+                data.setdefault(ns,{})[key]=json.loads(payload)
+                cursor=key
+            if len(rows)<50: break
     forecasts=data.get("forecast",{})
     grades=data.get("grade",{})
     errors=data.get("audit_error",{})
@@ -29,7 +37,7 @@ def main():
         store=ReadOnlyStore()
         e={"market_columns":app.market_columns}
     research=app.Workflow.research_rows(Context())
-    print("SQL:",SQL)
+    print("SQL:",sql)
     print("Snapshot:",pd.Timestamp.now(tz="UTC").isoformat())
     print("Total Raw DB Records:",len(forecasts))
     print("Deduplicated research:",len(research))
