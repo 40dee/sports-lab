@@ -5214,18 +5214,17 @@ def shadow_capture(wf):
                 raise ValueError(reason)
             frame = pd.DataFrame(history)
             reason = "invalid_history_dates"
-            dates = pd.to_datetime(frame["GAME_DATE"],utc=True,errors="coerce")
-            if dates.isna().any() or (dates>=created).any():
-                raise ValueError(reason)
-            frame = frame.assign(_date=dates).sort_values("_date",ascending=False)
+            dates = pd.to_datetime(frame["GAME_DATE"], utc=True, errors="coerce", format="mixed")
+            reason = "invalid_history_values"
+            assists = pd.to_numeric(frame["AST"], errors="coerce")
+            valid = dates.notna() & (dates < created) & np.isfinite(assists) & (assists >= 0)
+            frame = frame.assign(_date=dates, _ast=assists).loc[valid].sort_values("_date", ascending=False, kind="stable")
             if "GAME_ID" in frame:
+                frame = frame[frame["GAME_ID"].notna() & frame["GAME_ID"].astype(str).str.strip().ne("")]
                 frame = frame.drop_duplicates("GAME_ID")
             reason = "insufficient_history"
-            values = pd.to_numeric(frame["AST"],errors="coerce").head(15)
-            if len(values)!=15:
-                raise ValueError(reason)
-            reason = "invalid_history_values"
-            if not np.isfinite(values).all() or (values<0).any():
+            values = frame["_ast"].head(15)
+            if len(values) != 15:
                 raise ValueError(reason)
             reason = "simulation_failed"
             seed = int(hashlib.sha256((SHADOW_VERSION+key).encode()).hexdigest()[:16],16)
@@ -8420,6 +8419,16 @@ def calculate_player_projection(
 
     projection = sum(estimates.values())
 
+    # Evidence only: retain prior-season appearances already fetched by ESPN.
+    # The current-season analytical sample and all calculations stay unchanged.
+    frozen_history = history.copy()
+    frozen_history["GAME_DATE"] = pd.to_datetime(frozen_history["GAME_DATE"], utc=True, errors="coerce")
+    frozen_history["MIN"] = pd.to_numeric(frozen_history["MIN"], errors="coerce")
+    frozen_history = frozen_history[
+        (frozen_history["GAME_DATE"] < current_time)
+        & frozen_history["MIN"].between(0.01, 70)
+    ].sort_values("GAME_DATE", ascending=False).drop_duplicates("GAME_ID")
+
     return {
         "version": ENGINE_VERSION,
         "projection": projection,
@@ -8432,7 +8441,7 @@ def calculate_player_projection(
         "position": position,
         "components": components,
         "warnings": warnings,
-        "games": sample.head(15).to_json(
+        "games": frozen_history.head(30).to_json(
             orient="records", date_format="iso"
         ),
         "advanced": (
