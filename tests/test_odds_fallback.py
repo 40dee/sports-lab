@@ -49,14 +49,14 @@ class FallbackTests(TestCase):
         self.assertEqual(f.decode(game,NOW.isoformat(),NOW),[])
     def test_cache_hits_make_zero_additional_requests(self):
         store=Store();game=event();get=Mock(side_effect=[response([game]),response(game,492)])
-        rows,report=f.download(store,'key',NOW,get)
+        rows,report=f.download(store,'key',NOW,get,clock=lambda: NOW)
         self.assertEqual(len(rows),1);self.assertEqual(report['games_requested'],1)
         self.assertEqual(set(get.call_args.kwargs['params']['markets'].split(',')),set(f.FANTASY_MARKETS))
-        rows,report=f.download(store,'key',NOW,get)
+        rows,report=f.download(store,'key',NOW,get,clock=lambda: NOW)
         self.assertEqual(report['http_requests'],0);self.assertEqual(get.call_count,2)
         self.assertNotIn('apiKey',str(store.query('SELECT payload FROM sports_records',fetch=True)))
     def test_no_background_key_is_visible_without_calls(self):
-        get=Mock();rows,report=f.download(Store(),'',NOW,get)
+        get=Mock();rows,report=f.download(Store(),'',NOW,get,clock=lambda: NOW)
         get.assert_not_called();self.assertFalse(report['configured']);self.assertEqual(rows,[])
     def test_explicit_split_route_never_spends_oddspapi(self):
         source=Path(__file__).resolve().parents[1].joinpath('app.py').read_text()
@@ -77,7 +77,7 @@ class FallbackTests(TestCase):
             game['bookmakers'][0]['markets'][0]['key']='player_fantasy_points'
             games.append(game)
         get=Mock(side_effect=[response(games)]+[response(game,498-i) for i,game in enumerate(games)])
-        rows,report=f.download(Store(),'key',NOW,get)
+        rows,report=f.download(Store(),'key',NOW,get,clock=lambda: NOW)
         self.assertTrue(report['complete'])
         self.assertEqual(report['games_requested'],6)
         self.assertEqual(report['fantasy_lines'],6)
@@ -115,13 +115,13 @@ class FallbackTests(TestCase):
                 {'description':'Player','point':25,'name':'Over','price':100},
                 {'description':'Player','point':15,'name':'Over','price':-137}]})
         store=Store();get=Mock(side_effect=[response([game]),response(game,488)])
-        rows,report=f.download(store,'key',NOW,get,markets=f.BOARD_MARKETS)
+        rows,report=f.download(store,'key',NOW,get,markets=f.BOARD_MARKETS,clock=lambda: NOW)
         self.assertEqual(set(get.call_args.kwargs['params']['markets'].split(',')),set(f.BOARD_MARKETS))
         self.assertEqual(report['budget']['reserved_today'],len(f.BOARD_MARKETS))
         self.assertTrue(report['complete'])
         for name,key in f.MARKETS.values():
             self.assertEqual({r['Line Type'] for r in rows if r['Stat Key']==key},{'Standard','Goblin','Demon'})
-        again,report=f.download(store,'key',NOW,get,markets=f.BOARD_MARKETS)
+        again,report=f.download(store,'key',NOW,get,markets=f.BOARD_MARKETS,clock=lambda: NOW)
         self.assertEqual(get.call_count,2)
         self.assertEqual(again,rows)
         self.assertEqual(report['http_requests'],0)
@@ -129,11 +129,11 @@ class FallbackTests(TestCase):
     def test_partial_capture_is_reused_after_hours_without_paid_retry(self):
         game=event();game['bookmakers']=[]
         store=Store();get=Mock(side_effect=[response([game]),response(game)])
-        rows,report=f.download(store,'key',NOW,get)
+        rows,report=f.download(store,'key',NOW,get,clock=lambda: NOW)
         self.assertFalse(report['complete'])
         self.assertEqual(get.call_count,2)
         later=NOW.replace(hour=1,minute=30)
-        rows,report=f.download(store,'key',later,get)
+        rows,report=f.download(store,'key',later,get,clock=lambda: later)
         self.assertTrue(report['reused_snapshot'])
         self.assertEqual(report['http_requests'],0)
         self.assertEqual(get.call_count,2)
@@ -146,16 +146,16 @@ class FallbackTests(TestCase):
         snapshot='the_odds_api_daily_v2:'+fingerprint+':2026-11-09'
         store.put('daily_board_capture',snapshot,{})
         get=Mock(side_effect=AssertionError('No network'))
-        rows,report=f.download(store,key,NOW,get)
+        rows,report=f.download(store,key,NOW,get,clock=lambda: NOW)
         self.assertEqual(report['state'],'capture_already_started')
         get.assert_not_called()
 
     def test_next_pacific_date_gets_its_own_capture_and_preserves_previous(self):
         store=Store();game=event()
         get=Mock(side_effect=[response([game]),response(game),response([])])
-        f.download(store,'key',NOW,get)
+        f.download(store,'key',NOW,get,clock=lambda: NOW)
         next_day=NOW.replace(day=11)
-        f.download(store,'key',next_day,get)
+        f.download(store,'key',next_day,get,clock=lambda: next_day)
         self.assertEqual(get.call_count,3)
         captures=store.query("SELECT key FROM sports_records WHERE namespace='source' AND key LIKE 'the_odds_api_daily_v2:%'",fetch=True)
         self.assertEqual(len(captures),2)
