@@ -1,0 +1,42 @@
+name: Isolated MC V2 shadow launcher
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        type: boolean
+        default: true
+  schedule:
+    # Pacific afternoon/evening and early slates; inactive until registered on default branch.
+    - cron: '7,22,37,52 0-7,15-23 * * *'
+permissions:
+  contents: read
+concurrency:
+  group: mc-v2-shadow-manual
+  cancel-in-progress: false
+jobs:
+  shadow:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+      TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: research/mc-v2
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Saved-board shadow only
+        run: |
+          if [ "$DRY_RUN" = "true" ]; then
+            python -m scripts.shadow_mc_v2 --dry-run --strict
+          else
+            python -m scripts.shadow_mc_v2 --strict
+          fi
+      - name: Read-only settlement comparison
+        run: python -m scripts.shadow_mc_v2 --settle --strict
