@@ -2912,7 +2912,14 @@ class Workflow:
                                 counts["identity_review"] += 1
                                 continue
                         else:
-                            counts["identity_review"] += 1
+                            affected = set(incident.get("forecast_ids", []))
+                            affected.add(key)
+                            self.store.put("player_grade_error", incident_key, dict(incident,
+                                event_id=event_id, player_id=player_id, state="identity_review",
+                                reason="missing_or_unverified_game_roster_identity",
+                                forecast_ids=sorted(affected), affected_count=len(affected),
+                                first_seen=incident.get("first_seen", now()), last_seen=now()))
+                            counts["identity_review"] += int(not incident)
                             continue
                     else:
                         actual = completed_actual(summary, recovered, columns)
