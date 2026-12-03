@@ -5,7 +5,7 @@ on:
       mode:
         description: Research task
         type: choice
-        options: [backtest, history-probe, phase-b-mini, shadow-dry-run, shadow-write, coverage-audit]
+        options: [backtest, history-probe, phase-b-mini, shadow-dry-run, shadow-write, coverage-audit, ingestion-replay]
         default: backtest
 permissions:
   contents: read
@@ -146,4 +146,26 @@ jobs:
         with:
           name: shadow-coverage-audit
           path: research_outputs/audit_shadow_*
+          if-no-files-found: error
+
+  ingestion-replay:
+    if: github.ref == 'refs/heads/research/mc-v2' && inputs.mode == 'ingestion-replay'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+      TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - run: python -m scripts.replay_ingestion_diagnostics
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ingestion-replay
+          path: research_outputs/rejection_reasons.json
           if-no-files-found: error
