@@ -5264,6 +5264,7 @@ def render_shadow_comparison(store, st):
 
 def render_results_dashboard(wf, st):
     st.markdown('### Results')
+    st.caption('Pending means no final grade in this view, not necessarily an overdue completed game. Counts depend on scope, date and platform; see Audits for verification status.')
     render_shadow_comparison(wf.store, st)
     if st.session_state.get('results_view_tabs') == 'Fantasy':
         st.session_state['results_view_tabs'] = 'Overview'
