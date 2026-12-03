@@ -55,7 +55,7 @@ def candidate_pairs(card, rows, compare):
             observed,captured=stamp(book.get('observed_at')),stamp(book.get('captured_at'))
             start=stamp(card.get('Start (UTC)'))
             if not captured or abs((captured-pp_time).total_seconds())>1800:continue
-            if observed and captured and start and 0<=(captured-observed).total_seconds()<=1800 and captured<start:
+            if observed and captured and start and -5<=(captured-observed).total_seconds()<=1800 and max(captured,observed)<start:
                 books.append(book)
         if books:
             # Do not combine materially separated snapshots into one consensus.
