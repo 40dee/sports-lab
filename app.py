@@ -739,7 +739,7 @@ def completed_actual(summary, player_id, columns):
                 if str(returned_id) != str(player_id):
                     continue
 
-                if athlete.get("didNotPlay"):
+                if athlete.get("didNotPlay") is True:
                     appearances.append({
                         "status": "DNP",
                         "actual": None,
@@ -2843,14 +2843,6 @@ class Workflow:
                 player_id = str(result["player_id"])
                 incident_key = event_id + ":" + player_id
                 existing_incident = self.store.get("player_grade_error", incident_key) or {}
-                if existing_incident.get("state") == "identity_review":
-                    affected = set(existing_incident.get("forecast_ids", []))
-                    if key not in affected:
-                        affected.add(key)
-                        self.store.put("player_grade_error", incident_key, dict(existing_incident,
-                            forecast_ids=sorted(affected), affected_count=len(affected), last_seen=now()))
-                    counts["deferred"] += 1
-                    continue
                 if event_id not in summaries:
                     summaries[event_id] = self.e["saved_fetch"](
                         self.e["ESPN_BASE"] + "summary", {"event": event_id}, ttl_seconds=300)
@@ -2893,18 +2885,39 @@ class Workflow:
                             identities[incident_key] = None
                     recovered = identities[incident_key]
                     if recovered is None:
-                        affected = set(incident.get("forecast_ids", []))
-                        affected.add(key)
-                        self.store.put("player_grade_error", incident_key, dict(incident,
-                            event_id=event_id, player_id=player_id, state="identity_review",
-                            reason="missing_or_unverified_game_roster_identity",
-                            forecast_ids=sorted(affected), affected_count=len(affected),
-                            first_seen=incident.get("first_seen", now()), last_seen=now()))
-                        counts["identity_review"] += int(not incident)
-                        continue
-                    actual = completed_actual(summary, recovered, columns)
-                    verification = "verified_roster_name"
-                    player_id = recovered
+                        snapshot = frozen.get("snapshot") or {}
+                        team_id = str(snapshot.get("verified_team_id") or "")
+                        roster = snapshot.get("verified_game_roster") or []
+                        competition = (summary.get("header", {}).get("competitions") or [{}])[0]
+                        groups = summary.get("boxscore", {}).get("players", [])
+                        competitors = {str(c.get("team", {}).get("id")) for c in competition.get("competitors", [])}
+                        populated = {str(g.get("team", {}).get("id")) for g in groups
+                            if any(sec.get("labels") and any(row.get("stats") and len(row["stats"]) == len(sec["labels"])
+                                for row in sec.get("athletes", [])) for sec in g.get("statistics", []))}
+                        absent = not any(str(row.get("athlete", {}).get("id")) == player_id
+                            for g in groups for sec in g.get("statistics", []) for row in sec.get("athletes", []))
+                        verified = bool(team_id and team_id in competitors and
+                            str(snapshot.get("verified_event_id") or "") == event_id and
+                            any(str(r.get("id")) == player_id and str(r.get("team_id")) == team_id for r in roster))
+                        complete = len(competitors) == 2 and competitors <= populated and len(summary.get("header", {}).get("competitions", [])) == 1
+                        if absent and complete:
+                            if verified:
+                                actual = {"status": "DNP", "actual": None}
+                                verification = "verified_missing_player_fallback"
+                            else:
+                                self.store.put("grade", key, {"status": "EXCLUDED",
+                                    "outcome": "EXCLUDED_INSUFFICIENT_EVIDENCE", "actual": None,
+                                    "event_id": event_id, "graded_at": now(),
+                                    "note": "Final populated boxscore; player absent; frozen identity not verified."}, immutable=True)
+                                counts["identity_review"] += 1
+                                continue
+                        else:
+                            counts["identity_review"] += 1
+                            continue
+                    else:
+                        actual = completed_actual(summary, recovered, columns)
+                        verification = "verified_roster_name"
+                        player_id = recovered
                 if actual is None:
                     # A final boxscore may still omit a player or unsupported market.
                     # Do not silently mark missing data as DNP or a loss.
@@ -5293,7 +5306,7 @@ def render_results_dashboard(wf, st):
         left, center, right = st.columns(3)
         date = left.selectbox('Game date (Pacific)', dates, key='results_date')
         platform = center.selectbox('Platform', ['All platforms'] + sorted(frame['Platform'].unique().tolist()), key='results_platform')
-        outcome = right.selectbox('Result', ['All results', 'WIN', 'LOSS', 'PENDING', 'TIE', 'DNP', 'LATE_EXCLUDED'], key='results_outcome')
+        outcome = right.selectbox('Result', ['All results', 'WIN', 'LOSS', 'PENDING', 'TIE', 'DNP', 'LATE_EXCLUDED', 'EXCLUDED_INSUFFICIENT_EVIDENCE'], key='results_outcome')
     from result_scopes import standard_playable_rows
     if scope=='Standard playable (1 per stat)':
         ids={row['ID'] for row in standard_playable_rows(research)}
