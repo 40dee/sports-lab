@@ -92,7 +92,7 @@ def decode(event, fetched, current):
             market_key=market.get('key') or ''
             stat=MARKETS.get(market_key.removesuffix('_alternate'))
             observed=stamp(market.get('last_update'))
-            if not stat or not observed or not -1<=(current-observed).total_seconds()<=1800:continue
+            if not stat or not observed or not -5<=(current-observed).total_seconds()<=1800:continue
             for outcome in market.get('outcomes') or []:
                 if not isinstance(outcome,dict):continue
                 side={'Over':'MORE','Under':'LESS'}.get(outcome.get('name'))
@@ -219,7 +219,7 @@ def reuse_saved_sportsbooks(store, rows, profile, fingerprint):
     return cards
 
 
-def download(store, api_key, current=None, get=None, markets=None):
+def download(store, api_key, current=None, get=None, markets=None, *, clock=None):
     markets = tuple(markets or FANTASY_MARKETS)
     if not markets or any(m.removesuffix('_alternate') not in MARKETS for m in markets) or len(set(markets)) != len(markets):
         raise ValueError('Unsupported or duplicate fallback markets.')
@@ -278,10 +278,13 @@ def download(store, api_key, current=None, get=None, markets=None):
     probe=store.get('source','the_odds_api_probe_latest') or {}
     remaining=status.get('credits_remaining',probe.get('credits_remaining',500))
     if stamp(status.get('checked_at')) and stamp(status['checked_at']).strftime('%Y-%m')!=current.strftime('%Y-%m'):remaining=500
+    received_at = None
     def request(path,params):
-        nonlocal remaining
+        nonlocal remaining, received_at
         report['http_requests']+=1
-        try:response=get(BASE+path,params=dict(params,apiKey=api_key),timeout=20)
+        try:
+            response=get(BASE+path,params=dict(params,apiKey=api_key),timeout=20)
+            received_at=(clock or (lambda: datetime.now(timezone.utc)))()
         except requests.RequestException:raise ValueError('Fallback connection unavailable; no automatic retry.') from None
         info=quota(response);report.update(info)
         if 'credits_remaining' in info:
@@ -321,7 +324,7 @@ def download(store, api_key, current=None, get=None, markets=None):
                 report['games_requested']+=1
                 if not isinstance(body,dict) or body.get('id')!=event['id'] or {body.get('home_team'),body.get('away_team')}!={event['home_team'],event['away_team']}:
                     raise ValueError('Fallback game identity mismatch; response rejected.')
-                captured=current.isoformat();store.put('source',cache_key,{'fetched_at':captured,'event':body})
+                captured=received_at.isoformat();store.put('source',cache_key,{'fetched_at':captured,'timestamp_provenance':'http_response_received','event':body})
             decoded=decode(body,captured,stamp(captured) or current);rows.extend(decoded)
             fantasy_count=sum(c['Stat Key']=='fantasy_score' for c in decoded)
             counts,states=market_coverage(body,decoded,markets)
@@ -344,7 +347,7 @@ def download(store, api_key, current=None, get=None, markets=None):
 
 
 
-def refresh_upcoming_quotes(store, api_key, cards, current=None, get=None, markets=None):
+def refresh_upcoming_quotes(store, api_key, cards, current=None, get=None, markets=None, *, clock=None):
     """Refresh the whole saved slate from 14:30 Pacific, then verify near tipoff."""
     markets=tuple(markets or BOARD_MARKETS)
     if not markets or any(m not in BOARD_MARKETS for m in markets) or len(set(markets))!=len(markets):
@@ -413,6 +416,7 @@ def refresh_upcoming_quotes(store, api_key, cards, current=None, get=None, marke
             response=get(BASE+'/events/'+event+'/odds',params={'apiKey':api_key,
                 'bookmakers':REQUEST_BOOKS,'regions':'us_dfs','markets':','.join(markets),
                 'oddsFormat':'american','dateFormat':'iso'},timeout=20)
+            received_at=(clock or (lambda: datetime.now(timezone.utc)))()
             info=quota(response)
             if 'credits_remaining' in info:
                 store.put('source','the_odds_api_quota:'+fingerprint,dict(info,checked_at=current.isoformat()))
@@ -422,7 +426,7 @@ def refresh_upcoming_quotes(store, api_key, cards, current=None, get=None, marke
             if (not isinstance(body,dict) or body.get('id')!=event or
                 {body.get('home_team'),body.get('away_team')}!=expected or stamp(body.get('commence_time'))!=start):
                 raise ValueError('Quote event identity mismatch; response rejected.')
-            decoded=decode(body,current.isoformat(),current)
+            decoded=decode(body,received_at.isoformat(),received_at)
             counts,states=market_coverage(body,decoded,markets)
             if any(v not in ('available','not_supplied_at_capture','no_outcomes_at_capture') for v in states.values()):
                 raise ValueError('Quote response incomplete or stale; existing lines retained.')
