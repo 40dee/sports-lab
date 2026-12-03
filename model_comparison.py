@@ -104,15 +104,31 @@ def matched(frame, models):
     ids=set.intersection(*(set(settled.loc[settled.Model.eq(m),"ID"]) for m in models))
     return settled[settled.ID.isin(ids)&settled.Model.isin(models)]
 
+def load_comparison(wf,state,refresh=False):
+    import time
+    key="_compare_saved_results_v1"
+    saved=state.get(key)
+    if not refresh and saved is not None and time.monotonic()-saved[0]<60:
+        return saved[1]
+    cache=getattr(wf.store,"_read_cache",None)
+    if isinstance(cache,dict):
+        for k in list(cache):
+            if k[1] in ("forecast","grade","monte_carlo_results","shadow_hybrid"):
+                cache.pop(k,None)
+    result=collect(wf.research_rows(),dict(wf.store.items("grade")),dict(wf.store.items("monte_carlo_results")),dict(wf.store.items("shadow_hybrid")))
+    state[key]=(time.monotonic(),result)
+    return result
+
 def render(wf,st):
     st.markdown("### Model Comparison")
     st.caption("Prospective results from December 1, 2026 · Standard playable PrizePicks lines · no historical proxy backtest mixed in.")
-    if st.button("Refresh comparison",key="compare_refresh"):
-        cache=getattr(wf.store,"_read_cache",None)
-        if isinstance(cache,dict):cache.clear()
+    refresh=st.button("Refresh comparison",key="compare_refresh")
     try:
-        frame,invalid,historical=collect(wf.research_rows(),dict(wf.store.items("grade")),dict(wf.store.items("monte_carlo_results")),dict(wf.store.items("shadow_hybrid")))
-    except Exception:
+        with st.spinner("Loading saved model comparisons…"):
+            frame,invalid,historical=load_comparison(wf,st.session_state,refresh)
+    except Exception as error:
+        import logging
+        logging.getLogger(__name__).exception("Saved comparison load failed")
         st.warning("Comparison unavailable. Existing predictions and grades are unchanged.")
         return
     a,b=st.columns(2)
