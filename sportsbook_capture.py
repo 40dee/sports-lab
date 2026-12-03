@@ -26,7 +26,7 @@ def capture_quotes(event, fetched_at, current, markets):
             stat = markets.get(key.removesuffix('_alternate'))
             try:
                 observed = datetime.fromisoformat(str(market.get('last_update')).replace('Z', '+00:00'))
-                if observed.tzinfo is None or not 0 <= (current-observed).total_seconds() <= 1800:
+                if observed.tzinfo is None or not -5 <= (current-observed).total_seconds() <= 1800:
                     continue
             except (ValueError, TypeError):
                 continue
