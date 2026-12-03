@@ -194,7 +194,11 @@ class FreshnessTests(unittest.TestCase):
   root=SOURCE.parent/'.github/workflows'
   audit=(root/'sports_lab_audit_schedule.yml').read_text()
   self.assertIn('TURSO_AUTH_TOKEN',audit);self.assertNotIn('Missing DATABASE_URL repository secret',audit)
-  board=(root/'grade-nba.yml').read_text();self.assertIn('ODDSPAPI_DAILY_REQUEST_CAP',board)
+  board=(root/'board-capture.yml').read_text();self.assertIn('ODDSPAPI_DAILY_REQUEST_CAP',board)
+  grade=(root/'grading-worker.yml').read_text()
+  for credential in ('ODDS_API_KEY','THE_ODDS_API_KEY','PRIZEPICKS_API_KEY'):
+   self.assertNotIn(credential,grade)
+  self.assertIn('TURSO_AUTH_TOKEN',grade)
 
 if __name__=='__main__':unittest.main()
 
