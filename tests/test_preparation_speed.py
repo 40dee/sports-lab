@@ -37,12 +37,28 @@ class PreparationSpeedTests(unittest.TestCase):
         card['Start (UTC)']='2030-11-10T02:00:00Z'
         for line in range(1,41):
             c=dict(card,Line=float(line))
-            first=env['freeze'](wf,c,{'projection':22,'direction':'MORE'},'2026-27')
-            second=env['freeze'](wf,c,{'projection':999,'direction':'MORE'},'2026-27')
+            first=env['freeze'](wf,c,{'projection':22,'direction':'MORE','player_id':'123'},'2026-27')
+            second=env['freeze'](wf,c,{'projection':999,'direction':'MORE','player_id':'123'},'2026-27')
             self.assertEqual(first,second)
             self.assertEqual(second['result']['projection'],22)
         env['unique_forecasts'].assert_not_called()
         self.assertEqual(len(store.items('forecast')),40)
+
+    def test_freeze_rejects_missing_player_identity_before_save(self):
+        env=dict(f.env,validate_forecast_numbers=Mock())
+        klass=next(n for n in f.tree.body if isinstance(n,ast.ClassDef) and n.name=='Workflow')
+        node=next(n for n in klass.body if isinstance(n,ast.FunctionDef) and n.name=='freeze')
+        exec(compile(ast.Module(body=[node],type_ignores=[]),'app.py','exec'),env)
+        store=f.Memory()
+        wf=SimpleNamespace(store=store,event_for=Mock(),record_paper_forecast=Mock())
+        card=f.populated(1).get('board','board')['v4_rows'][0]
+        for identity in ({},{'player_id':None},{'player_id':''},{'player_id':'   '}):
+            with self.subTest(identity=identity):
+                with self.assertRaisesRegex(ValueError,'Missing frozen player_id'):
+                    env['freeze'](wf,card,dict(identity,projection=22,direction='MORE'),'2026-27')
+        self.assertEqual(store.items('forecast'),[])
+        wf.event_for.assert_not_called()
+        wf.record_paper_forecast.assert_not_called()
 
     def test_player_wide_failure_checked_once_per_pass_but_unrelated_player_runs(self):
         env=preparation_env();store=f.Memory()
