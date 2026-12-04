@@ -120,3 +120,19 @@ def test_missing_player_insufficient_evidence():
     populated_final(summary)
     e["grade"](w)
     assert s.get("grade",key)["outcome"]=="EXCLUDED_INSUFFICIENT_EVIDENCE"
+
+
+def test_phantom_exclusion_cannot_reactivate():
+    for status in ("EXCLUDED_DEMON", "EXCLUDED_PHANTOM_BET"):
+        for existing_grade in (False, True):
+            e,s,w,_,fetch,key=setup()
+            record=s.get("forecast",key)
+            record["exclusion_status"]=status
+            s.put("forecast",key,record)
+            grade={"status":status,"outcome":"WIN","actual":25} if existing_grade else None
+            if grade:
+                s.put("grade",key,grade)
+            assert e["grade"](w,force_retry=True)["attempted"]==0
+            fetch.assert_not_called()
+            assert s.get("grade",key)==grade
+            assert not s.items("audit_error")
