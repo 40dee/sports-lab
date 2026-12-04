@@ -80,6 +80,8 @@ class LineEdgeTests(unittest.TestCase):
    exec(compile(ast.Module(body=[node],type_ignores=[]),'app.py','exec'),env)
   card=dict(self.card,**{'Line Type':'Demon','Available Sides':['MORE']})
   self.assertIsNone(env['line_edge_info'](card,{},self.rows(21.5)))
+  self.assertIsNone(env['line_edge_info'](card,{},self.rows()))
+  card['Line Type']='Goblin'
   edge=env['line_edge_info'](card,{},self.rows())
   self.assertEqual(edge['side'],'MORE')
   self.assertTrue(env['consensus_matches_filter']({'line_edge':edge},'🔥 Sharp +EV (54%+)'))
