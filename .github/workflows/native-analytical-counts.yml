@@ -1,0 +1,41 @@
+name: Native Analytical counts read-only
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/native-analytical-counts.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  counts:
+    runs-on: ubuntu-latest
+    env:
+      TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+      TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Native SQL counts only
+        run: |
+          python - <<'PY'
+          import os,json,urllib.request
+          sql = """SELECT
+            json_extract(f.payload, '$.result.direction') AS direction,
+            SUM(CASE WHEN json_extract(g.payload, '$.outcome') = 'WIN' THEN 1 ELSE 0 END) AS wins,
+            SUM(CASE WHEN json_extract(g.payload, '$.outcome') = 'LOSS' THEN 1 ELSE 0 END) AS losses,
+            COUNT(*) AS settled
+          FROM sports_records AS f
+          JOIN sports_records AS g ON g.key = f.key AND g.namespace = 'grade'
+          WHERE f.namespace = 'forecast'
+            AND json_extract(g.payload, '$.status') = 'FINAL'
+            AND json_extract(g.payload, '$.outcome') IN ('WIN', 'LOSS')
+          GROUP BY 1
+          ORDER BY 1;"""
+          print('EXACT_SQL',sql,flush=True)
+          url=os.environ['TURSO_DATABASE_URL'].replace('libsql://','https://').rstrip('/')+'/v2/pipeline'
+          body={'requests':[{'type':'execute','stmt':{'sql':sql}},{'type':'close'}]}
+          req=urllib.request.Request(url,data=json.dumps(body).encode(),headers={'Authorization':'Bearer '+os.environ['TURSO_AUTH_TOKEN'],'Content-Type':'application/json'})
+          with urllib.request.urlopen(req,timeout=60) as response:
+              result=json.load(response)['results'][0]
+          print('NATIVE_RAW',json.dumps(result),flush=True)
+          assert result['type']=='ok'
+          PY
