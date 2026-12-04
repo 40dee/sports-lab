@@ -28,5 +28,5 @@ jobs:
           run-id: 47440836958
           github-token: ${{ github.token }}
           path: approved
-      - name: Apply approved manifest in verified batches of 50
+      - name: Resume approved manifest with independent postcommit readback
         run: python -m scripts.apply_phantom_bets approved/phantom_bets_preview.csv APPLY_APPROVED_710
