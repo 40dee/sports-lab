@@ -14,8 +14,11 @@ jobs:
       TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
     steps:
       - uses: actions/checkout@v4
-      - run: pip install -r requirements.txt
+      - run: pip install -r requirements.txt pytest
       - name: Full regression suite
+        env:
+          TURSO_DATABASE_URL: ''
+          TURSO_AUTH_TOKEN: ''
         run: python -m pytest -q
       - name: Read saved records and replay exact dashboard filters
         run: |
