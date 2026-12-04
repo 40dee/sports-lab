@@ -1,0 +1,64 @@
+"""Apply only the approved preview IDs; preserve original payload fields and timestamps."""
+import csv
+import json
+import sys
+from collections import Counter
+from scripts.migrate_grading_v3 import TursoTransaction
+from scripts.preview_phantom_bets import classify
+
+def migrate(db, rows):
+    expected = {"EXCLUDED_DEMON": 667, "EXCLUDED_PHANTOM_BET": 43}
+    manifest = {r["forecast_id"]: r["proposed_status"] for r in rows}
+    if len(rows) != 710 or len(manifest) != 710 or Counter(manifest.values()) != expected:
+        raise ValueError("Approved manifest mismatch")
+    data = json.dumps(manifest)
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        # Validate every ID and current eligibility against the approved snapshot.
+        for r in rows:
+            k = r["forecast_id"]
+            row = db.execute("""SELECT json_extract(payload,'$.card."Line Type"'),
+                json_extract(payload,'$.result.direction'),json_extract(payload,'$.card."Available Sides"'),
+                json_extract(payload,'$.exclusion_status'),json_extract(payload,'$.card.Platform')
+                FROM sports_records WHERE namespace='forecast' AND key=?""",(k,)).fetchone()
+            if not row or str(row[4]).lower() != 'prizepicks' or row[0].strip().lower() != r['line_type'].strip().lower() or row[1] != r['direction'] or classify(*row[:3])[1] != manifest[k] or row[3] not in (None,manifest[k]):
+                raise ValueError("Candidate changed: "+k)
+        # Existing grade rows retain outcome, actual, timestamps and all metadata.
+        db.execute("""UPDATE sports_records SET payload=json_set(payload,
+            '$.original_grade_status',json_extract(payload,'$.status'),
+            '$.status',(SELECT value FROM json_each(?) WHERE key=sports_records.key))
+            WHERE namespace='grade' AND key IN (SELECT key FROM json_each(?))
+            AND coalesce(json_extract(payload,'$.status'),'') NOT IN ('EXCLUDED_DEMON','EXCLUDED_PHANTOM_BET')""",(data,data))
+        # A grade sentinel also protects against the currently deployed worker,
+        # which skips every ID with an existing grade, even before hotfix deployment.
+        db.execute("""INSERT INTO sports_records(namespace,key,payload,updated)
+            SELECT 'grade',j.key,json_object('status',j.value,'exclusion_migration','phantom-bets-v1'),datetime('now')
+            FROM json_each(?) j WHERE NOT EXISTS
+            (SELECT 1 FROM sports_records g WHERE g.namespace='grade' AND g.key=j.key)""",(data,))
+        db.execute("""UPDATE sports_records SET payload=json_set(payload,'$.exclusion_status',
+            (SELECT value FROM json_each(?) WHERE key=sports_records.key))
+            WHERE namespace='forecast' AND key IN (SELECT key FROM json_each(?))
+            AND json_extract(payload,'$.exclusion_status') IS NULL""",(data,data))
+        verify(db,data)
+        db.commit()
+    except BaseException:
+        try: db.rollback()
+        except Exception: pass
+        raise
+    verify(db,data)
+
+def verify(db,data):
+    for status,count in (("EXCLUDED_DEMON",667),("EXCLUDED_PHANTOM_BET",43)):
+        row=db.execute("""SELECT count(*) FROM json_each(?) j
+            JOIN sports_records f ON f.namespace='forecast' AND f.key=j.key
+            JOIN sports_records g ON g.namespace='grade' AND g.key=j.key
+            WHERE j.value=? AND json_extract(f.payload,'$.exclusion_status')=j.value
+            AND json_extract(g.payload,'$.status')=j.value""",(data,status)).fetchone()
+        if int(row[0])!=count: raise RuntimeError("Exclusion verification failed")
+        print("VERIFIED",status,count,flush=True)
+
+if __name__ == '__main__':
+    if len(sys.argv)!=3 or sys.argv[2]!='APPLY_APPROVED_710':
+        raise SystemExit("Explicit approval required")
+    with open(sys.argv[1],newline='',encoding='utf-8') as f:
+        migrate(TursoTransaction(),list(csv.DictReader(f)))
