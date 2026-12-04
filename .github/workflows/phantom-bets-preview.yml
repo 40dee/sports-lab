@@ -1,0 +1,22 @@
+name: Phantom bets read-only preview
+on:
+  push:
+    branches: [hotfix/phantom-bets]
+    paths: ['scripts/preview_phantom_bets.py', '.github/workflows/phantom-bets-preview.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    env:
+      TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+      TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: python scripts/preview_phantom_bets.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: phantom-bets-preview
+          path: research_outputs/phantom_bets_preview.csv
+          if-no-files-found: error
