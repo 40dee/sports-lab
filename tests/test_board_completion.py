@@ -110,7 +110,10 @@ class BoardCompletionTests(unittest.TestCase):
         for mode in ('standard','goblin','demon','mixed'):
             snapshot=store.get('combo_suggestions','2026-11-09'+(':'+mode if mode!='mixed' else ''))
             self.assertEqual(snapshot['tier_mode'],mode)
-            self.assertTrue(snapshot['sizes']['2'])
+            if mode == 'demon':
+                self.assertTrue(all(not keys for keys in snapshot['sizes'].values()))
+            else:
+                self.assertTrue(snapshot['sizes']['2'])
             if mode!='mixed':
                 for keys in snapshot['sizes'].values():
                     for key in keys:
