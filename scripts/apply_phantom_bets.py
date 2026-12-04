@@ -15,12 +15,18 @@ def migrate(db, rows):
     db.execute("BEGIN IMMEDIATE")
     try:
         # Validate every ID and current eligibility against the approved snapshot.
+        snapshot = db.execute("""SELECT json_group_array(json_array(f.key,
+            json_extract(f.payload,'$.card."Line Type"'),
+            json_extract(f.payload,'$.result.direction'),
+            json_extract(f.payload,'$.card."Available Sides"'),
+            json_extract(f.payload,'$.exclusion_status'),
+            json_extract(f.payload,'$.card.Platform')))
+            FROM sports_records f JOIN json_each(?) j ON j.key=f.key
+            WHERE f.namespace='forecast'""",(data,)).fetchone()
+        current = {r[0]:r[1:] for r in json.loads(snapshot[0])}
         for r in rows:
             k = r["forecast_id"]
-            row = db.execute("""SELECT json_extract(payload,'$.card."Line Type"'),
-                json_extract(payload,'$.result.direction'),json_extract(payload,'$.card."Available Sides"'),
-                json_extract(payload,'$.exclusion_status'),json_extract(payload,'$.card.Platform')
-                FROM sports_records WHERE namespace='forecast' AND key=?""",(k,)).fetchone()
+            row = current.get(k)
             if not row or str(row[4]).lower() != 'prizepicks' or row[0].strip().lower() != r['line_type'].strip().lower() or row[1] != r['direction'] or classify(*row[:3])[1] != manifest[k] or row[3] not in (None,manifest[k]):
                 raise ValueError("Candidate changed: "+k)
         # Existing grade rows retain outcome, actual, timestamps and all metadata.
