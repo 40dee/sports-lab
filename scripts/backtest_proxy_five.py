@@ -27,12 +27,12 @@ def main():
     histories=[]
     for player,g in games.groupby('PLAYER_ID',sort=False):
         g=g.sort_values(['GAME_DATE','GAME_ID']).reset_index(drop=True)
-        dates=g.GAME_DATE.astype('int64').to_numpy()
+        dates=pd.DatetimeIndex(g.GAME_DATE)
         vals=g[list(original.STATS)].to_numpy(float)
         for i in range(30,len(g)):
             t=g.iloc[i]
             cutoff=t.GAME_DATE if t.SYNTHETIC_DATE else t.GAME_DATE.normalize()
-            j=int(np.searchsorted(dates,cutoff.value if g.GAME_DATE.dtype.unit=='ns' else cutoff.as_unit(g.GAME_DATE.dtype.unit).asm8.astype('int64'),side='left'))
+            j=int(dates.searchsorted(cutoff,side='left'))
             if j<30:continue
             h=vals[j-30:j]
             for k,stat in enumerate(original.STATS):
