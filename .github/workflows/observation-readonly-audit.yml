@@ -79,6 +79,16 @@ jobs:
           ad=pd.DataFrame(audit);ad.to_csv('v2_reconciliation.csv',index=False)
           print('V2_RECONCILIATION',ad.groupby(['engine','raw_outcome','reason']).size().to_json(),flush=True)
           print('DASHBOARD_COUNTS',json.dumps({m:c.summarize(frame[frame.Model==m]) for m in c.MODELS}),flush=True)
+          incidents=read('audit_error')
+          pending=[]
+          for _,z in frame[(frame.Model==c.MODELS[0]) & (~frame.Outcome.isin(['Win','Loss']))].iterrows():
+              fid=z.ID
+              grade=g.get(fid,{})
+              row=byid.get(fid,{})
+              errors=[dict(key=k,reason=x.get('reason'),attempts=x.get('attempts'),deferred_permanently=x.get('deferred_permanently'),resolved=x.get('resolved')) for k,x in incidents.items() if k==fid or x.get('forecast_id')==fid]
+              pending.append(dict(forecast_id=fid,player=row.get('Player'),event=row.get('Event'),stat=row.get('Stat'),line=row.get('Line'),start=row.get('Start (UTC)'),display_outcome=z.Outcome,grade_status=grade.get('status'),grade_outcome=grade.get('outcome'),grade_reason=grade.get('reason'),incidents=errors))
+          print('GRADING_RECONCILIATION',json.dumps(pending,default=str),flush=True)
+          pd.DataFrame(pending).to_csv('grading_reconciliation.csv',index=False)
           paired=c.matched(frame,c.MODELS[:2]);assert not paired.duplicated(['ID','Model']).any()
           paired.to_csv('v1_matched.csv',index=False)
           output={}
@@ -98,6 +108,7 @@ jobs:
         with:
           name: observation-audit
           path: |
+            grading_reconciliation.csv
             v2_reconciliation.csv
             v1_matched.csv
             v1_matched_metrics.json
