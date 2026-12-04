@@ -182,6 +182,10 @@ def render(wf,st):
             ("Wins",metrics["Wins"],"Correct predictions"),
             ("Losses",metrics["Losses"],"Incorrect predictions"),
             ("Pending",metrics["Pending"],f'{metrics["Excluded"]} excluded'),
+            ("Ties",metrics["Tie"],"Pushes"),
+            ("DNP",metrics["DNP"],"Did not play"),
+            ("Insufficient evidence",metrics["Insufficient evidence"],"Excluded"),
+            ("Other exclusions",metrics["Other"],"Excluded"),
         ])
         cards([(side,fmt(metrics[side+" hit rate"],"pct"),
             f'{metrics[side+" wins"]}W–{metrics[side+" losses"]}L · {fmt(metrics[side+" share"],"pct")} of settled picks') for side in ("MORE","LESS")])
