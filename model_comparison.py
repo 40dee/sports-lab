@@ -27,9 +27,14 @@ def entry(row, model, side, p, raw, frozen_at, grade):
     if not math.isfinite(line):
         raise ValueError("Invalid line")
     outcome="Pending"
-    if grade and grade.get("status")=="FINAL":
+    reason=""
+    if grade and grade.get("status")=="DNP" and grade.get("outcome")=="DNP":
+        outcome="Excluded"; reason="DNP"
+    elif grade and grade.get("status")=="EXCLUDED":
+        outcome="Excluded"; reason="Insufficient evidence" if grade.get("outcome")=="EXCLUDED_INSUFFICIENT_EVIDENCE" else "Other"
+    elif grade and grade.get("status")=="FINAL":
         if grade.get("outcome") in ("TIE","DNP"):
-            outcome="Excluded"
+            outcome="Excluded"; reason="Tie" if grade.get("outcome")=="TIE" else "DNP"
         elif grade.get("outcome") in ("WIN","LOSS"):
             actual=float(grade["actual"])
             graded=stamp(grade.get("graded_at"))
@@ -39,8 +44,8 @@ def entry(row, model, side, p, raw, frozen_at, grade):
                 raise ValueError("Grade mismatch")
             outcome="Win" if (actual>line)==(side=="MORE") else "Loss"
         else:
-            outcome="Excluded"
-    return dict(ID=row["ID"],Model=model,Stat=row["Stat"],Date=start.tz_convert("America/Los_Angeles").date().isoformat(),Direction=side,Probability=p,Raw=raw,Outcome=outcome)
+            outcome="Excluded"; reason="Other"
+    return dict(ID=row["ID"],Model=model,Stat=row["Stat"],Date=start.tz_convert("America/Los_Angeles").date().isoformat(),Direction=side,Probability=p,Raw=raw,Outcome=outcome,Exclusion=reason)
 
 def collect(rows, grades, mc, ghost, v2=None):
     v2=v2 or {}
@@ -102,6 +107,8 @@ def summarize(frame):
     settled=frame[frame.Outcome.isin(["Win","Loss"])]
     n=len(settled); wins=int(settled.Outcome.eq("Win").sum())
     result={"Settled":n,"Wins":wins,"Losses":n-wins,"Pending":int(frame.Outcome.eq("Pending").sum()),"Excluded":int(frame.Outcome.eq("Excluded").sum()),"Accuracy":wins/n if n else None,"Brier":None,"Raw Brier":None}
+    for reason in ("Tie","DNP","Insufficient evidence","Other"):
+        result[reason]=int((frame.Outcome.eq("Excluded") & frame.get("Exclusion",pd.Series("",index=frame.index)).eq(reason)).sum())
     if n:
         y=settled.Outcome.eq("Win").astype(float)
         result["Brier"]=float(((settled.Probability-y)**2).mean())
@@ -122,7 +129,7 @@ def matched(frame, models):
 
 def load_comparison(wf,state,refresh=False):
     import time
-    key="_compare_saved_results_v2"
+    key="_compare_saved_results_v3"
     saved=state.get(key)
     if not refresh and saved is not None and time.monotonic()-saved[0]<60:
         return saved[1]
