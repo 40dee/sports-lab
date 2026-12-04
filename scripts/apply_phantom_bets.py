@@ -6,6 +6,7 @@ from collections import Counter
 from scripts.migrate_grading_v3 import TursoTransaction
 from scripts.preview_phantom_bets import classify
 
+
 def migrate(db, rows):
     expected = {"EXCLUDED_DEMON": 667, "EXCLUDED_PHANTOM_BET": 43}
     manifest = {r["forecast_id"]: r["proposed_status"] for r in rows}
@@ -15,7 +16,7 @@ def migrate(db, rows):
         batch = rows[offset:offset+50]
         apply_batch(db,batch)
         print("BATCH_VERIFIED",offset+len(batch),flush=True)
-    row = db.execute("""SELECT count(*) FROM sports_records WHERE namespace='forecast' AND json_extract(payload,'$.exclusion_status') IN ('EXCLUDED_DEMON','EXCLUDED_PHANTOM_BET')""").fetchone()
+    row = read_query(db,"""SELECT count(*) FROM sports_records WHERE namespace='forecast' AND json_extract(payload,'$.exclusion_status') IN ('EXCLUDED_DEMON','EXCLUDED_PHANTOM_BET')""").fetchone()
     if int(row[0]) != 710: raise RuntimeError("Unexpected global exclusion count")
     print("FINAL_VERIFIED",row[0],flush=True)
 
@@ -58,15 +59,31 @@ def apply_batch(db, rows):
             AND json_extract(payload,'$.exclusion_status') IS NULL""",(data,data))
         verify(db,data,expected)
         db.commit()
+        if isinstance(db,TursoTransaction): db.baton=None
     except BaseException:
         try: db.rollback()
         except Exception: pass
         raise
-    verify(db,data,expected)
+    verify(db,data,expected,postcommit=True)
 
-def verify(db,data,expected):
+def read_query(db,sql,params=()):
+    if not isinstance(db,TursoTransaction):
+        return db.execute(sql,params)
+    import requests
+    args=[{"type":"text","value":str(v)} for v in params]
+    response=requests.post(db.url,headers={"Authorization":"Bearer "+db.token},json={"requests":[{"type":"execute","stmt":{"sql":sql,"args":args,"want_rows":True}},{"type":"close"}]},timeout=60)
+    response.raise_for_status()
+    item=response.json()["results"][0]
+    if item["type"]!="ok": raise RuntimeError("Readback failed")
+    rows=item["response"]["result"]["rows"]
+    class Cursor:
+        def fetchone(self): return tuple(c.get("value") for c in rows[0]) if rows else None
+    return Cursor()
+
+def verify(db,data,expected,postcommit=False):
     for status,count in expected.items():
-        row=db.execute("""SELECT count(*) FROM sports_records f
+        execute = (lambda sql,params: read_query(db,sql,params)) if postcommit else db.execute
+        row=execute("""SELECT count(*) FROM sports_records f
             WHERE f.namespace='forecast' AND f.key IN (SELECT key FROM json_each(?) WHERE value=?)
             AND json_extract(f.payload,'$.exclusion_status')=(SELECT json_extract(g.payload,'$.status') FROM sports_records g WHERE g.namespace='grade' AND g.key=f.key)
             AND json_extract(f.payload,'$.exclusion_status') IN ('EXCLUDED_DEMON','EXCLUDED_PHANTOM_BET')""",(data,status)).fetchone()
