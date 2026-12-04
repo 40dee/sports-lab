@@ -9,7 +9,7 @@ class SharpConsensusTests(unittest.TestCase):
   for name in names:
    node=next(n for n in TREE.body if isinstance(n,ast.FunctionDef) and n.name==name)
    exec(compile(ast.Module(body=[node],type_ignores=[]),'app.py','exec'),self.env)
-  self.card={'id':'a','Platform':'prizepicks','Line Type':'Standard'}
+  self.card={'id':'a','Platform':'prizepicks','Line Type':'Standard','Available Sides':['MORE','LESS']}
  def info(self,more=.554,direction='LESS',card=None):
   return self.env['consensus_edge_info'](card or self.card,{'direction':direction,'market':{'more':more,'less':1-more,'book_count':3}})
  def test_opposite_offered_side_separate_from_model_and_immutable(self):
@@ -69,7 +69,7 @@ class SharpConsensusTests(unittest.TestCase):
  def test_one_sided_demon_never_surfaces_less(self):
   card=dict(self.card,**{'Line Type':'Demon','Available Sides':['MORE']})
   info=self.info(.44,'LESS',card)
-  self.assertEqual(info['best_side'],'MORE');self.assertFalse(info['sharp_ev']);self.assertFalse(info['aligned'])
+  self.assertIsNone(info['best_side']);self.assertFalse(info['sharp_ev']);self.assertFalse(info['aligned'])
   self.assertEqual(self.env['ui_sharp_side_badge'](info,'MORE'),'')
   # Explicit omission, unknown specials and malformed availability remain conservative.
   for sides in ([],None,['INVALID']):
