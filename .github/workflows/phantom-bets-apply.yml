@@ -1,0 +1,31 @@
+name: Approved phantom bets migration
+on:
+  push:
+    branches: [hotfix/phantom-bets]
+    paths: ['.github/workflows/phantom-bets-apply.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: grading
+  cancel-in-progress: false
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    env:
+      TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+      TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt pytest
+      - run: python -m pytest -q tests/test_grading_v3_integration.py tests/test_phantom_migration.py
+      - uses: actions/download-artifact@v4
+        with:
+          name: phantom-bets-preview
+          run-id: 47440836958
+          github-token: ${{ github.token }}
+          path: approved
+      - run: python -m scripts.apply_phantom_bets approved/phantom_bets_preview.csv APPLY_APPROVED_710
