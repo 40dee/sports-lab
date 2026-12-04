@@ -2782,6 +2782,7 @@ class Workflow:
         settled = {key for key, _ in self.store.items("grade")}
         records = [(key, frozen) for key, frozen in unique_forecasts(saved_forecast_records(self.store))
                    if key not in settled and key not in skip_ids
+                   and frozen.get("exclusion_status") not in ("EXCLUDED_DEMON", "EXCLUDED_PHANTOM_BET")
                    and not (self.store.get("audit_error", key) or {}).get("legacy_retired")]
         current = pd.Timestamp.now(tz="UTC")
         due = []
