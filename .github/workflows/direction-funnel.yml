@@ -1,0 +1,96 @@
+name: Direction funnel read-only
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/direction-funnel.yml']
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    env:
+      TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+      TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install -r requirements.txt
+      - name: Reconcile one snapshot
+        run: |
+          python - <<'PY'
+          import ast,json,hashlib,math,re
+          from pathlib import Path
+          from decimal import Decimal
+          from collections import Counter
+          from types import SimpleNamespace
+          import pandas as pd
+          import numpy as np
+          from scipy.stats import binomtest
+          from scripts.monte_carlo import query
+          import model_comparison as c
+          from result_scopes import standard_playable_rows
+          def read(ns,expr='payload'):
+              out={};cursor=''
+              while True:
+                  page=query("SELECT key,"+expr+" FROM sports_records WHERE namespace=? AND key>? ORDER BY key LIMIT 50",(ns,cursor))
+                  for k,p in page:out[k]=json.loads(p);cursor=k
+                  if len(page)<50:return out
+          # Extract actual production read-only functions, never import app UI or initialize database.
+          tree=ast.parse(Path('app.py').read_text())
+          env=dict(pd=pd,np=np,Decimal=Decimal,hashlib=hashlib,re=re,json=json,encode=lambda x:json.dumps(x,separators=(',',':')))
+          def load(node):exec(compile(ast.Module(body=[node],type_ignores=[]),'app.py','exec'),env)
+          for name in ('utc_timestamp','identity','fantasy_weights','market_signature','unique_forecasts'):
+              load(next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name==name))
+          cols=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='market_columns']
+          load(cols[0]);env['_base_market_columns']=env['market_columns'];load(cols[-1])
+          wf=next(n for n in tree.body if isinstance(n,ast.ClassDef) and n.name=='Workflow')
+          load(next(n for n in wf.body if isinstance(n,ast.FunctionDef) and n.name=='research_rows'))
+          def projection(fields,prefix=''):
+              return "json_object("+",".join("'{}',json_extract(payload,'$.{}\"{}\"')".format(f,prefix,f) for f in fields)+")"
+          expr="json_set("+projection(('id','created_at','event_id'))+",'$.card',"+projection(('Fixture ID','Platform','Player','Stat Key','Period','Line','Line Type','Game','Start (UTC)','Stat','Available Sides'),'card.')+",'$.result',"+projection(('direction','projection','selection_allowed','tie','estimated_hit_probability','raw_p_more','raw_p_less','calibrated_probability','market'),'result.')+")"
+          from result_scopes import timestamp,results_breakdowns
+          # One SQL statement captures both namespaces consistently; compact fields only.
+          data=query("SELECT namespace,key,CASE WHEN namespace='forecast' THEN "+expr+" ELSE json_object('status',json_extract(payload,'$.status'),'outcome',json_extract(payload,'$.outcome'),'actual',json_extract(payload,'$.actual')) END FROM sports_records WHERE namespace IN ('forecast','grade')")
+          f={k:json.loads(p) for n,k,p in data if n=='forecast'}
+          g={k:json.loads(p) for n,k,p in data if n=='grade'}
+          store=SimpleNamespace(items=lambda ns:list(g.items()),research_forecast_items=lambda:list(f.items()))
+          ctx=SimpleNamespace(store=store,e={'market_columns':env['market_columns']})
+          unique=env['unique_forecasts']
+          rows=env['research_rows'](ctx)
+          env['unique_forecasts']=lambda records,**kw:records
+          raw=env['research_rows'](ctx)
+          env['unique_forecasts']=unique
+          def counts(rows):
+              c=Counter((r['Pick'],r['Outcome']) for r in rows if r['Grade status']=='FINAL' and r['Outcome'] in ('WIN','LOSS'))
+              return {str(k):v for k,v in sorted(c.items())}
+          def settled(rows):return {r['ID'] for r in rows if r['Grade status']=='FINAL' and r['Outcome'] in ('WIN','LOSS')}
+          previous=None
+          def stage(name,rs,reason):
+              global previous
+              ids=settled(rs)
+              print('FUNNEL',json.dumps(dict(stage=name,counts=counts(rs),settled=len(ids),removed=None if previous is None else len(previous-ids),added=None if previous is None else len(ids-previous),reason=reason)),flush=True)
+              previous=ids
+          stage('native',raw,'none')
+          stage('unique',rows,'earliest exact market signature')
+          def reject(r):
+              if str(r.get('Platform','')).lower()!='prizepicks':return 'platform'
+              if str(r.get('Line type','')).lower() not in ('standard','regular'):return 'line_type'
+              if r.get('Selectable') is not True:return 'selectable'
+              created,start=timestamp(r.get('Created (UTC)')),timestamp(r.get('Start (UTC)'))
+              if not created or not start or created>=start:return 'pregame'
+              if r.get('Outcome') in ('WIN','LOSS') and r.get('Grade status')!='FINAL':return 'nonfinal'
+              if not r.get('Event') or not r.get('Stat columns') or not r.get('Player'):return 'identity'
+          candidates=[r for r in rows if not reject(r)]
+          print('ELIGIBILITY_REASONS',json.dumps(dict(Counter(reject(r) for r in rows if reject(r) and r['ID'] in settled(rows)))),flush=True)
+          stage('eligibility',candidates,'first failing eligibility condition')
+          std=standard_playable_rows(rows)
+          stage('earliest_line',std,'one earliest event/player/stat/period')
+          def final(r):
+              created,start=timestamp(r.get('Created (UTC)')),timestamp(r.get('Start (UTC)'))
+              return r.get('Grade status')=='FINAL' and r.get('Outcome') in ('WIN','LOSS') and r.get('Pick') in ('MORE','LESS') and created and start and created<start
+          last=[r for r in std if final(r)]
+          stage('final_pregame',last,'FINAL WIN/LOSS MORE/LESS valid pregame')
+          stage('default_ui_filters',last,'All dates, All platforms, All results')
+          print('DASHBOARD_EXACT',json.dumps(results_breakdowns(std)['direction']),flush=True)
+          print('RAW_SCOPE_EXACT',json.dumps(results_breakdowns(rows)['direction']),flush=True)
+          print('GRADE_MISMATCH',sum(r['Outcome']!=g[r['ID']]['outcome'] for r in raw if r['ID'] in g and 'outcome' in g[r['ID']]),flush=True)
+          PY
