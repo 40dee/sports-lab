@@ -1,0 +1,103 @@
+name: Observation read-only audit
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/observation-readonly-audit.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    env:
+      TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+      TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install -r requirements.txt
+      - name: Read saved records and replay exact dashboard filters
+        run: |
+          python - <<'PY'
+          import ast,json,hashlib,math,re
+          from pathlib import Path
+          from decimal import Decimal
+          from collections import Counter
+          from types import SimpleNamespace
+          import pandas as pd
+          import numpy as np
+          from scipy.stats import binomtest
+          from scripts.monte_carlo import query
+          import model_comparison as c
+          from result_scopes import standard_playable_rows
+          def read(ns,expr='payload'):
+              out={};cursor=''
+              while True:
+                  page=query("SELECT key,"+expr+" FROM sports_records WHERE namespace=? AND key>? ORDER BY key LIMIT 50",(ns,cursor))
+                  for k,p in page:out[k]=json.loads(p);cursor=k
+                  if len(page)<50:return out
+          # Extract actual production read-only functions, never import app UI or initialize database.
+          tree=ast.parse(Path('app.py').read_text())
+          env=dict(pd=pd,np=np,Decimal=Decimal,hashlib=hashlib,re=re,json=json,encode=lambda x:json.dumps(x,separators=(',',':')))
+          def load(node):exec(compile(ast.Module(body=[node],type_ignores=[]),'app.py','exec'),env)
+          for name in ('utc_timestamp','identity','fantasy_weights','market_signature','unique_forecasts'):
+              load(next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name==name))
+          cols=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='market_columns']
+          load(cols[0]);env['_base_market_columns']=env['market_columns'];load(cols[-1])
+          wf=next(n for n in tree.body if isinstance(n,ast.ClassDef) and n.name=='Workflow')
+          load(next(n for n in wf.body if isinstance(n,ast.FunctionDef) and n.name=='research_rows'))
+          def projection(fields,prefix=''):
+              return 'json_object('+','.join("'"+f+"',json_extract(payload,'$."+prefix+'"'+f+'"'+ "')' for f in fields)+')'
+          expr="json_set("+projection(('id','created_at','event_id'))+",'$.card',"+projection(('Fixture ID','Platform','Player','Stat Key','Period','Line','Line Type','Game','Start (UTC)','Stat','Available Sides'),'card.')+",'$.result',"+projection(('direction','projection','selection_allowed','tie','estimated_hit_probability','raw_p_more','raw_p_less','calibrated_probability','market'),'result.')+")"
+          f=read('forecast',expr);g=read('grade');mc=read('monte_carlo_results');ghost=read('shadow_hybrid');v=read('shadow_mc_v2_forecasts')
+          print('RAW_NAMESPACE_COUNTS',json.dumps({k:len(x) for k,x in [('forecast',f),('grade',g),('monte_carlo_results',mc),('shadow_hybrid',ghost),('shadow_mc_v2_forecasts',v)]}),flush=True)
+          print('GHOST_ENGINE_COUNTS',Counter(str(x.get('engine_id',x.get('version'))) for x in ghost.values()),flush=True)
+          store=SimpleNamespace(items=lambda ns:list(g.items()),research_forecast_items=lambda:list(f.items()))
+          rows=env['research_rows'](SimpleNamespace(store=store,e={'market_columns':env['market_columns']}))
+          byid={r['ID']:r for r in rows};std={r['ID']:r for r in standard_playable_rows(rows)}
+          frame,invalid,historical=c.collect(rows,g,mc,ghost,v)
+          audit=[]
+          for key,x in v.items():
+              fid=x['forecast_id'];engine=x['engine_id'];model='Monte Carlo '+engine.replace('V2','V2')
+              grade=g.get(fid,{});r=byid.get(fid);s=std.get(fid)
+              found=frame[(frame.ID==fid)&(frame.Model==model)]
+              if len(found):reason='included:'+found.iloc[0].Outcome
+              elif fid not in f:reason='forecast_missing'
+              elif r is None:reason='unique_forecasts earliest exact-line dedup'
+              elif s is None:
+                  if str(r.get('Platform','')).lower()!='prizepicks':reason='platform'
+                  elif str(r.get('Line type','')).lower() not in ('standard','regular'):reason='line_type'
+                  elif r.get('Selectable') is not True:reason='selectable'
+                  elif not r.get('Event') or not r.get('Stat columns') or not r.get('Player'):reason='missing_event_stat_player'
+                  elif not c.stamp(r.get('Created (UTC)'))<c.stamp(r.get('Start (UTC)')):reason='pregame_timing'
+                  elif r.get('Outcome') in ('WIN','LOSS') and r.get('Grade status')!='FINAL':reason='nonfinal_grade'
+                  else:reason='standard_playable_rows earliest event/player/stat/period dedup'
+              elif c.stamp(r['Start (UTC)'])<c.START:reason='historical_cutoff'
+              else:
+                  checks={'engine_id':x.get('engine_id')==engine,'model_version':x.get('model_version')=='mc-v2-shadow-v1','start':c.stamp(x.get('start'))==c.stamp(r['Start (UTC)']),'line':x.get('line')==r['Line'],'direction':x.get('direction')==r['Pick'],'stat_type':x.get('stat_type')==r['Stat'],'forecast_created':c.stamp(x.get('forecast_created'))==c.stamp(r['Created (UTC)']),'calculated_at':c.stamp(x.get('forecast_created'))<=c.stamp(x.get('calculated_at'))<c.stamp(r['Start (UTC)'])}
+                  reason='identity:'+','.join(k for k,b in checks.items() if not b) if not all(checks.values()) else 'entry_validation_or_key'
+              audit.append(dict(key=key,forecast_id=fid,engine=engine,raw_outcome=grade.get('outcome','PENDING'),grade_status=grade.get('status'),reason=reason))
+          ad=pd.DataFrame(audit);ad.to_csv('v2_reconciliation.csv',index=False)
+          print('V2_RECONCILIATION',ad.groupby(['engine','raw_outcome','reason']).size().to_json(),flush=True)
+          print('DASHBOARD_COUNTS',json.dumps({m:c.summarize(frame[frame.Model==m]) for m in c.MODELS}),flush=True)
+          paired=c.matched(frame,c.MODELS[:2]);assert not paired.duplicated(['ID','Model']).any()
+          paired.to_csv('v1_matched.csv',index=False)
+          output={}
+          for label,group in [('ALL',paired),*list(paired.groupby('Stat'))]:
+              a=group[group.Model==c.MODELS[0]].set_index('ID').sort_index();b=group[group.Model==c.MODELS[1]].set_index('ID').sort_index()
+              assert a.index.equals(b.index)
+              if not len(a):continue
+              def metrics(z):
+                  y=z.Outcome.eq('Win').astype(float);p=z.Probability.clip(1e-6,1-1e-6)
+                  return dict(n=len(z),wins=int(y.sum()),accuracy=float(y.mean()),brier=float(((z.Probability-y)**2).mean()),raw_brier=float(((z.Raw-y)**2).mean()),log_loss=float(-(y*np.log(p)+(1-y)*np.log1p(-p)).mean()))
+              aw=a.Outcome.eq('Win');bw=b.Outcome.eq('Win');ao=int((aw&~bw).sum());bo=int((bw&~aw).sum())
+              output[label]=dict(Analytical=metrics(a),MC_V1=metrics(b),analytical_only_wins=ao,v1_only_wins=bo,discordant_binomial_p=float(binomtest(bo,ao+bo).pvalue) if ao+bo else 1.0)
+          print('MATCHED_V1_RESULTS',json.dumps(output),flush=True)
+          Path('v1_matched_metrics.json').write_text(json.dumps(output,indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: observation-audit
+          path: |
+            v2_reconciliation.csv
+            v1_matched.csv
+            v1_matched_metrics.json
