@@ -110,8 +110,21 @@ jobs:
                   except Exception as exc:boxscores[event]={'fetch_error':str(exc)}
               box=boxscores[event]
               players=[dict(team=t.get('team'),labels=group.get('labels'),athlete=p) for t in box.get('boxscore',{}).get('players',[]) for group in t.get('statistics',[]) for p in group.get('athletes',[])]
-              evidence.append(dict(item,frozen_card=card,grade=g.get(fid),header=box.get('header'),fetch_error=box.get('fetch_error'),boxscore_players=players))
-          deferred=[dict(forecast_id=k,incident=x,grade=g.get(k),overlap=any(y['forecast_id']==k for y in evidence)) for k,x in incidents.items() if not x.get('resolved') and x.get('deferred_permanently')]
+              evidence.append(dict(item,result_player_id=frozen.get('result',{}).get('player_id'),result_id_present='player_id' in frozen.get('result',{}),created_at=frozen.get('created_at'),frozen_card=card,grade=g.get(fid),header=box.get('header'),fetch_error=box.get('fetch_error'),boxscore_players=players))
+          deferred=[]
+          for k,x in incidents.items():
+              if k in g or k not in f or x.get('legacy_retired'):continue
+              retry=pd.to_datetime(x.get('retry_after'),utc=True,errors='coerce')
+              if not (x.get('deferred_permanently') or (pd.notna(retry) and retry>pd.Timestamp.now(tz='UTC'))):continue
+              full=query("SELECT payload FROM sports_records WHERE namespace=? AND key=?",('forecast',k))
+              frozen=json.loads(full[0][0]);card=frozen.get('card',{});pid=frozen.get('result',{}).get('player_id');event=str(frozen.get('event_id'))
+              try:
+                  with urllib.request.urlopen('https://site.api.espn.com/apis/site/v2/sports/basketball/nba/summary?event='+event,timeout=25) as response:box=json.load(response)
+              except Exception as exc:box={'fetch_error':str(exc)}
+              matches=[p for t in box.get('boxscore',{}).get('players',[]) for group in t.get('statistics',[]) for p in group.get('athletes',[]) if pid and str(p.get('athlete',{}).get('id'))==str(pid)]
+              deferred.append(dict(forecast_id=k,player=card.get('Player'),event=event,result_player_id=pid,incident=x,overlap=any(y['forecast_id']==k for y in evidence),header=box.get('header'),exact_id_boxscore=matches,fetch_error=box.get('fetch_error')))
+          pd.DataFrame(deferred).to_csv('deferred_identity_audit.csv',index=False)
+          pd.DataFrame([{k:v for k,v in e.items() if k not in ('boxscore_players','header','frozen_card')} for e in evidence]).to_csv('frozen_identity_audit.csv',index=False)
           print('DEFERRED_RECORDS',json.dumps(deferred,default=str),flush=True)
           for e in evidence:
               print('INSUFFICIENT_EVIDENCE',json.dumps({k:v for k,v in e.items() if k!='boxscore_players'},default=str),flush=True)
@@ -143,6 +156,8 @@ jobs:
         with:
           name: observation-audit
           path: |
+            frozen_identity_audit.csv
+            deferred_identity_audit.csv
             grading_evidence.json
             grading_reconciliation.csv
             v2_reconciliation.csv
