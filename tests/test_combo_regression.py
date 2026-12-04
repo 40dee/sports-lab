@@ -216,7 +216,9 @@ class StandardTierTests(unittest.TestCase):
   env['update_combos'](store,True,REF)
   for mode in ('goblin','demon'):
    saved=store.get('combo_suggestions','2026-11-09:'+mode)
-   self.assertEqual(saved['eligible_players'],8)
+   self.assertEqual(saved['eligible_players'],0 if mode == 'demon' else 8)
+   if mode == 'demon':
+    self.assertTrue(all(not keys for keys in saved['sizes'].values()))
    for keys in saved['sizes'].values():
     for key in keys:
      self.assertTrue(all(l['card']['Line Type'].lower()==mode for l in store.get('combo',key)['legs']))
