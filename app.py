@@ -857,20 +857,21 @@ def roster_name_key(name):
 
 
 def pick_offered_sides(card):
+    prizepicks = str(card.get('Platform', '')).strip().lower() == 'prizepicks'
+    tier = str(card.get('Line Type', '')).strip().lower()
+    if prizepicks and tier not in ('standard', 'regular', 'goblin'):
+        return () if tier == 'demon' else None
     if 'Available Sides' in card:
         raw = card.get('Available Sides')
         if not isinstance(raw, (list, tuple, set)):
             return None
         sides = {str(value).strip().upper() for value in raw}
-        if sides - {'MORE','LESS'}:
+        if sides - {'MORE', 'LESS'}:
             return None
+        if prizepicks and tier == 'goblin':
+            sides &= {'MORE'}
         return tuple(sorted(sides))
-    if str(card.get('Platform','')).strip().lower() != 'prizepicks':
-        return ('MORE','LESS')
-    # Do not infer two-sided availability for a special or unknown line.
-    if str(card.get('Line Type','')).strip().lower() in ('standard','regular'):
-        return ('MORE','LESS')
-    return None
+    return None if prizepicks else ('MORE', 'LESS')
 
 
 def pick_is_selectable(card, result):
@@ -2488,6 +2489,9 @@ class Workflow:
             result["warnings"].append(
                 pick_side_note(card, result)
             )
+            if str(card.get('Platform', '')).strip().lower() == 'prizepicks':
+                result["direction"] = "PASS"
+                result["estimated_hit_probability"] = None
 
         return result
 
@@ -2577,6 +2581,8 @@ class Workflow:
         return frozen
 
     def calculate(self, card, season):
+        if str(card.get('Platform', '')).strip().lower() == 'prizepicks' and not pick_offered_sides(card):
+            raise ValueError("PASS: PrizePicks line has no verified eligible side.")
         event, competition = self.event_for(card)
 
         state = competition.get(
