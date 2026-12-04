@@ -14,7 +14,7 @@ from result_scopes import timestamp
 def fixture(key='a', day='2026-11-01', player='Player One', stat='Points'):
     frozen = {'id':key,'event_id':'game-'+day,'created_at':day+'T19:00:00Z',
         'card':{'Platform':'prizepicks','Player':player,'Period':'result','Stat':stat,
-                'Line':20.5,'Line Type':'Standard','Start (UTC)':day+'T23:00:00Z'},
+                'Line':20.5,'Line Type':'Standard','Available Sides':['MORE','LESS'],'Start (UTC)':day+'T23:00:00Z'},
         'result':{'direction':'MORE','minutes':30,'predictive_context':{
             'days_since_last_appearance':1,'minutes_shift':3},
             'teammate_context':{'available':True,'out_teammates':[{'name':'Other'}]}}}
