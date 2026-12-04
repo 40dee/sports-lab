@@ -2498,6 +2498,16 @@ class Workflow:
         season,
         snapshot=None,
     ):
+        player_id = result.get("player_id")
+        if player_id is None or not str(player_id).strip():
+            print("FORECAST_REJECTION", encode({
+                "reason": "Missing frozen player_id",
+                "player": card.get("Player"),
+                "fixture_id": card.get("Fixture ID"),
+                "stat": card.get("Stat"),
+                "line": card.get("Line"),
+            }), flush=True)
+            raise ValueError("Missing frozen player_id")
         validate_forecast_numbers(card, result)
         from grading_v3 import direction_for
         direction_for(result)
