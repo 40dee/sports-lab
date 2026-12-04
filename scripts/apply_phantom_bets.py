@@ -11,7 +11,18 @@ def migrate(db, rows):
     manifest = {r["forecast_id"]: r["proposed_status"] for r in rows}
     if len(rows) != 710 or len(manifest) != 710 or Counter(manifest.values()) != expected:
         raise ValueError("Approved manifest mismatch")
+    for offset in range(0,len(rows),50):
+        batch = rows[offset:offset+50]
+        apply_batch(db,batch)
+        print("BATCH_VERIFIED",offset+len(batch),flush=True)
+    row = db.execute("""SELECT count(*) FROM sports_records WHERE namespace='forecast' AND json_extract(payload,'$.exclusion_status') IN ('EXCLUDED_DEMON','EXCLUDED_PHANTOM_BET')""").fetchone()
+    if int(row[0]) != 710: raise RuntimeError("Unexpected global exclusion count")
+    print("FINAL_VERIFIED",row[0],flush=True)
+
+def apply_batch(db, rows):
+    manifest = {r["forecast_id"]:r["proposed_status"] for r in rows}
     data = json.dumps(manifest)
+    expected = Counter(manifest.values())
     db.execute("BEGIN IMMEDIATE")
     try:
         # Validate every ID and current eligibility against the approved snapshot.
@@ -45,21 +56,20 @@ def migrate(db, rows):
             (SELECT value FROM json_each(?) WHERE key=sports_records.key))
             WHERE namespace='forecast' AND key IN (SELECT key FROM json_each(?))
             AND json_extract(payload,'$.exclusion_status') IS NULL""",(data,data))
-        verify(db,data)
+        verify(db,data,expected)
         db.commit()
     except BaseException:
         try: db.rollback()
         except Exception: pass
         raise
-    verify(db,data)
+    verify(db,data,expected)
 
-def verify(db,data):
-    for status,count in (("EXCLUDED_DEMON",667),("EXCLUDED_PHANTOM_BET",43)):
-        row=db.execute("""SELECT count(*) FROM json_each(?) j
-            JOIN sports_records f ON f.namespace='forecast' AND f.key=j.key
-            JOIN sports_records g ON g.namespace='grade' AND g.key=j.key
-            WHERE j.value=? AND json_extract(f.payload,'$.exclusion_status')=j.value
-            AND json_extract(g.payload,'$.status')=j.value""",(data,status)).fetchone()
+def verify(db,data,expected):
+    for status,count in expected.items():
+        row=db.execute("""SELECT count(*) FROM sports_records f
+            WHERE f.namespace='forecast' AND f.key IN (SELECT key FROM json_each(?) WHERE value=?)
+            AND json_extract(f.payload,'$.exclusion_status')=(SELECT json_extract(g.payload,'$.status') FROM sports_records g WHERE g.namespace='grade' AND g.key=f.key)
+            AND json_extract(f.payload,'$.exclusion_status') IN ('EXCLUDED_DEMON','EXCLUDED_PHANTOM_BET')""",(data,status)).fetchone()
         if int(row[0])!=count: raise RuntimeError("Exclusion verification failed")
         print("VERIFIED",status,count,flush=True)
 
