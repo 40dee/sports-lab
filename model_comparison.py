@@ -101,7 +101,7 @@ def collect(rows, grades, mc, ghost, v2=None):
                 records.append(entry(row,model,v["direction"],p,p,v["calculated_at"],grade))
             except (KeyError,ValueError,TypeError,OverflowError):
                 invalid+=1
-    return pd.DataFrame(records,columns=["ID","Model","Stat","Date","Direction","Probability","Raw","Outcome"]),invalid,historical
+    return pd.DataFrame(records,columns=["ID","Model","Stat","Date","Direction","Probability","Raw","Outcome","Exclusion"]),invalid,historical
 
 def summarize(frame):
     settled=frame[frame.Outcome.isin(["Win","Loss"])]
