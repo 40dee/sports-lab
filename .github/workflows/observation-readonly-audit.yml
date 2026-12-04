@@ -46,7 +46,7 @@ jobs:
           wf=next(n for n in tree.body if isinstance(n,ast.ClassDef) and n.name=='Workflow')
           load(next(n for n in wf.body if isinstance(n,ast.FunctionDef) and n.name=='research_rows'))
           def projection(fields,prefix=''):
-              return 'json_object('+','.join("'"+f+"',json_extract(payload,'$."+prefix+'"'+f+'"'+ "')' for f in fields)+')'
+              return "json_object("+",".join("'{}',json_extract(payload,'$.{}\"{}\"')".format(f,prefix,f) for f in fields)+")"
           expr="json_set("+projection(('id','created_at','event_id'))+",'$.card',"+projection(('Fixture ID','Platform','Player','Stat Key','Period','Line','Line Type','Game','Start (UTC)','Stat','Available Sides'),'card.')+",'$.result',"+projection(('direction','projection','selection_allowed','tie','estimated_hit_probability','raw_p_more','raw_p_less','calibrated_probability','market'),'result.')+")"
           f=read('forecast',expr);g=read('grade');mc=read('monte_carlo_results');ghost=read('shadow_hybrid');v=read('shadow_mc_v2_forecasts')
           print('RAW_NAMESPACE_COUNTS',json.dumps({k:len(x) for k,x in [('forecast',f),('grade',g),('monte_carlo_results',mc),('shadow_hybrid',ghost),('shadow_mc_v2_forecasts',v)]}),flush=True)
