@@ -15,6 +15,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: pip install -r requirements.txt
+      - name: Full regression suite
+        run: python -m pytest -q
       - name: Read saved records and replay exact dashboard filters
         run: |
           python - <<'PY'
@@ -89,6 +91,36 @@ jobs:
               pending.append(dict(forecast_id=fid,player=row.get('Player'),event=row.get('Event'),stat=row.get('Stat'),line=row.get('Line'),start=row.get('Start (UTC)'),display_outcome=z.Outcome,grade_status=grade.get('status'),grade_outcome=grade.get('outcome'),grade_reason=grade.get('reason'),incidents=errors))
           print('GRADING_RECONCILIATION',json.dumps(pending,default=str),flush=True)
           pd.DataFrame(pending).to_csv('grading_reconciliation.csv',index=False)
+          import urllib.request
+          evidence=[]
+          boxscores={}
+          for item in pending:
+              if item['grade_outcome']!='EXCLUDED_INSUFFICIENT_EVIDENCE':continue
+              fid=item['forecast_id'];event=str(item['event'])
+              full=query("SELECT payload FROM sports_records WHERE namespace=? AND key=?",('forecast',fid))
+              frozen=json.loads(full[0][0]) if full else {}
+              card=frozen.get('card',{})
+              if event not in boxscores:
+                  try:
+                      with urllib.request.urlopen('https://site.api.espn.com/apis/site/v2/sports/basketball/nba/summary?event='+event,timeout=25) as response:
+                          boxscores[event]=json.load(response)
+                  except Exception as exc:boxscores[event]={'fetch_error':str(exc)}
+              box=boxscores[event]
+              players=[dict(team=t.get('team'),labels=group.get('labels'),athlete=p) for t in box.get('boxscore',{}).get('players',[]) for group in t.get('statistics',[]) for p in group.get('athletes',[])]
+              evidence.append(dict(item,frozen_card=card,grade=g.get(fid),header=box.get('header'),fetch_error=box.get('fetch_error'),boxscore_players=players))
+          deferred=[dict(forecast_id=k,incident=x,grade=g.get(k),overlap=any(y['forecast_id']==k for y in evidence)) for k,x in incidents.items() if not x.get('resolved') and x.get('deferred_permanently')]
+          print('DEFERRED_RECORDS',json.dumps(deferred,default=str),flush=True)
+          for e in evidence:
+              print('INSUFFICIENT_EVIDENCE',json.dumps({k:v for k,v in e.items() if k!='boxscore_players'},default=str),flush=True)
+          Path('grading_evidence.json').write_text(json.dumps(dict(exclusions=evidence,deferred=deferred),default=str,indent=2))
+          for model in c.MODELS:
+              group=frame[frame.Model==model]
+              m=c.summarize(group)
+              assert len(group)==m['Settled']+m['Pending']+m['Excluded']
+              assert m['Excluded']==sum(m[k] for k in ('Tie','DNP','Insufficient evidence','Other'))
+              for _,z in group.iterrows():
+                  grade=g.get(z.ID,{})
+                  if grade.get('status') in ('DNP','EXCLUDED'):assert z.Outcome=='Excluded',z.ID
           paired=c.matched(frame,c.MODELS[:2]);assert not paired.duplicated(['ID','Model']).any()
           paired.to_csv('v1_matched.csv',index=False)
           output={}
@@ -108,6 +140,7 @@ jobs:
         with:
           name: observation-audit
           path: |
+            grading_evidence.json
             grading_reconciliation.csv
             v2_reconciliation.csv
             v1_matched.csv
