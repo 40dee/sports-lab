@@ -127,6 +127,12 @@ def diagnostic(f, quotes, number, reason):
             report["closest_name_strings_not_verified"] = names[:3]
     print("MC_V2_MATCH_DIAGNOSTIC "+json.dumps(report,ensure_ascii=False),flush=True)
 
+def independent_pick(p_inherited, side, y):
+    # Continuous V2 scores have no push mass. Preselect B, not the better backtest winner.
+    more=p_inherited if side=="MORE" else 1-p_inherited
+    pick="MORE" if more>1-more else "LESS"
+    return pick, more if pick=="MORE" else 1-more, int(y if pick==side else 1-y)
+
 def main():
     import os, zipfile, io
     from pathlib import Path
@@ -218,47 +224,48 @@ def main():
         for key,f,g,m,c,r,cutoff,side,p0,p1,a,h in eligible:
             try:
                 v=simulate_synthetic_pinnacle_fantasy(None,cutoff,a,float(c["Line"]),side,int(hashlib.sha256(key.encode()).hexdigest()[:16],16),history_override=h)
-                rows.append(dict(forecast_id=key,created_at=f["created_at"],event_id=f.get("event_id"),player=c["Player"],player_id=str(cohort.loc[key].player_id),line=c["Line"],direction=side,y=int(g["outcome"]=="WIN"),Analytical=p0,MC_V1=p1,MC_V2_A=v["A"],MC_V2_B=v["B"],historical_mean=v["historical_mean"],synthetic_mean=v["synthetic_mean"],blended_mean=v["blended_mean"],variance_A=v["variance_A"],variance_B=v["variance_B"],anchors=json.dumps(a)))
+                independent_side, independent_p, independent_y=independent_pick(v["B"],side,int(g["outcome"]=="WIN"))
+                rows.append(dict(independent_direction=independent_side,independent_y=independent_y,MC_V2_Independent=independent_p,forecast_id=key,created_at=f["created_at"],event_id=f.get("event_id"),player=c["Player"],player_id=str(cohort.loc[key].player_id),line=c["Line"],direction=side,y=int(g["outcome"]=="WIN"),Analytical=p0,MC_V1=p1,MC_V2_A=v["A"],MC_V2_B=v["B"],historical_mean=v["historical_mean"],synthetic_mean=v["synthetic_mean"],blended_mean=v["blended_mean"],variance_A=v["variance_A"],variance_B=v["variance_B"],anchors=json.dumps(a)))
             except (ValueError,TypeError,KeyError,IndexError,ZeroDivisionError) as e:
                 skipped["simulation: "+str(e)]+=1
     if len(rows)!=83 or {r['forecast_id'] for r in rows}!=set(cohort.index):
         print('COHORT_FAILURE',json.dumps(dict(matched=len(rows),skipped=dict(skipped))),flush=True)
         raise SystemExit('Exact 83-forecast cohort required')
-    models=["Analytical","MC_V1","MC_V2_A","MC_V2_B"]
-    df=pd.DataFrame(rows,columns=["forecast_id","created_at","event_id","player","player_id","line","direction","y",*models,"historical_mean","synthetic_mean","blended_mean","variance_A","variance_B","anchors"])
+    models=["Analytical","MC_V1","MC_V2_A","MC_V2_B","MC_V2_Independent"]
+    df=pd.DataFrame(rows,columns=["forecast_id","created_at","event_id","player","player_id","line","direction","y","independent_direction","independent_y",*models,"historical_mean","synthetic_mean","blended_mean","variance_A","variance_B","anchors"])
     df.to_csv("mc_v2_matched.csv",index=False)
     metrics=[]; calibration=[]
     for model in models:
         if df.empty:continue
-        p=df[model].to_numpy(); y=df.y.to_numpy(); q=np.clip(p,1e-6,1-1e-6)
+        p=df[model].to_numpy(); y=df.independent_y.to_numpy() if model=="MC_V2_Independent" else df.y.to_numpy(); q=np.clip(p,1e-6,1-1e-6)
         metrics.append(dict(model=model,n=len(y),brier=float(np.mean((p-y)**2)),log_loss=float(-np.mean(y*np.log(q)+(1-y)*np.log1p(-q))),hit_rate=float(y.mean()),mean_probability=float(p.mean()),directional_accuracy=float(np.mean((p>=.5)==y))))
         for i in range(10):
             mask=(p>=i/10)&((p<(i+1)/10) if i<9 else (p<=1))
             if mask.any():calibration.append(dict(model=model,bucket=i,n=int(mask.sum()),mean_probability=float(p[mask].mean()),hit_rate=float(y[mask].mean())))
     pd.DataFrame(metrics,columns=["model","n","brier","log_loss","hit_rate","mean_probability","directional_accuracy"]).to_csv("mc_v2_metrics.csv",index=False)
     pd.DataFrame(calibration,columns=["model","bucket","n","mean_probability","hit_rate"]).to_csv("mc_v2_calibration.csv",index=False)
-    report=dict(candidate_count=total,funnel=dict(funnel),eligible_before_simulation=len(eligible),minimum_required=51,matched=len(rows),skipped=dict(skipped),quote_rows=len(quotes),metrics=metrics,method="continuous Gaussian moment approximation; same frozen direction; no push mass in V2")
+    report=dict(candidate_count=total,funnel=dict(funnel),eligible_before_simulation=len(eligible),minimum_required=51,matched=len(rows),skipped=dict(skipped),quote_rows=len(quotes),metrics=metrics,method="continuous Gaussian moment approximation; four inherited directions plus independent V2-B direction; no push mass in V2")
     with open("mc_v2_report.json","w") as out:json.dump(report,out,indent=2)
     rng=np.random.default_rng(20261202)
     groups=[np.flatnonzero(df.player_id.to_numpy()==pid) for pid in sorted(df.player_id.unique())]
     draws=[np.concatenate([groups[i] for i in rng.integers(0,len(groups),len(groups))]) for _ in range(10000)]
     output={"sample_size":len(df),"unique_players":len(groups),"mode":"R","history_provenance":"retrospective ESPN refetch; exact cutoff and existing conservative UTC-date gate","bootstrap_method":"paired player-cluster percentile bootstrap, 10000 draws; negative delta favors V2","engines":{},"method":report["method"]}
     for model in models:
-        p=df[model].to_numpy(); y=df.y.to_numpy()
+        p=df[model].to_numpy(); y=df.independent_y.to_numpy() if model=="MC_V2_Independent" else df.y.to_numpy()
         loss=(p-y)**2
         base=next(m for m in metrics if m["model"]==model)
         buckets={}
         for label,mask in [("<50%",p<.5),("50-65%",(p>=.5)&(p<.65)),("65%+",p>=.65)]:
             buckets[label]={"n":int(mask.sum()),"brier_score":float(loss[mask].mean()) if mask.any() else None}
         entry=dict(sample_size=len(y),brier_score=base["brier"],log_loss=base["log_loss"],hit_rate=base["hit_rate"],directional_accuracy=base["directional_accuracy"],brier_by_confidence=buckets,calibration_curve=[dict(bucket=i,n=next((x["n"] for x in calibration if x["model"]==model and x["bucket"]==i),0),mean_probability=next((x["mean_probability"] for x in calibration if x["model"]==model and x["bucket"]==i),None),hit_rate=next((x["hit_rate"] for x in calibration if x["model"]==model and x["bucket"]==i),None)) for i in range(10)])
-        if model in ("MC_V2_A","MC_V2_B"):
-            delta=loss-(df.Analytical.to_numpy()-y)**2
+        if model in ("MC_V2_A","MC_V2_B","MC_V2_Independent"):
+            delta=loss-(df.Analytical.to_numpy()-df.y.to_numpy())**2
             ci=np.percentile([delta[idx].mean() for idx in draws],[2.5,97.5])
             entry["bootstrap_ci_brier_delta"]={"delta":float(delta.mean()),"lower":float(ci[0]),"upper":float(ci[1])}
         output["engines"][model]=entry
     out=Path("research_outputs");out.mkdir(exist_ok=True)
-    (out/"four_engine_results.json").write_text(json.dumps(output,indent=2,allow_nan=False))
-    print("FOUR_ENGINE_RESULTS",json.dumps(output,allow_nan=False),flush=True)
+    (out/"five_engine_results.json").write_text(json.dumps(output,indent=2,allow_nan=False))
+    print("FIVE_ENGINE_RESULTS",json.dumps(output,allow_nan=False),flush=True)
     print(json.dumps(report,indent=2))
 
 if __name__=="__main__":
@@ -266,4 +273,7 @@ if __name__=="__main__":
     from scripts import test_mc_v2_matching
     result=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromModule(test_mc_v2_matching))
     if not result.wasSuccessful():raise SystemExit(1)
+    assert independent_pick(.2,"MORE",0)==("LESS",.8,1)
+    assert independent_pick(.8,"LESS",1)==("LESS",.8,1)
+    assert independent_pick(.5,"MORE",1)==("LESS",.5,0)
     main()
