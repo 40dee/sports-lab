@@ -3,6 +3,7 @@ on:
   push:
     branches: [main]
     paths: ['.github/workflows/observation-readonly-audit.yml']
+  # Re-run after identity fixture correction.
   workflow_dispatch:
 permissions:
   contents: read
