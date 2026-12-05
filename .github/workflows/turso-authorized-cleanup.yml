@@ -1,0 +1,67 @@
+name: Authorized Turso orphan cleanup
+on:
+  push:
+    branches: [hotfix/phantom-bets]
+    paths: ['.github/workflows/turso-authorized-cleanup.yml']
+permissions:
+  contents: read
+concurrency: turso-authorized-cleanup
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    env:
+      TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+      TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install -r requirements.txt
+      - name: Backup exact candidates
+        run: |
+          python - <<'PY'
+          import json
+          from scripts.monte_carlo import query
+          predicate="""a.namespace='audit_error' AND json_valid(a.payload) AND json_extract(a.payload,'$.resolved')=1 AND json_extract(a.payload,'$.incident_key') IS NULL AND NOT EXISTS (SELECT 1 FROM sports_records f WHERE f.namespace='forecast' AND (f.key=a.key OR f.key=json_extract(a.payload,'$.forecast_id')))"""
+          rows=[]; cursor=''
+          while True:
+              page=query("SELECT a.key,a.payload,a.updated FROM sports_records a WHERE "+predicate+" AND a.key>? ORDER BY a.key LIMIT 1000",(cursor,))
+              rows.extend(page)
+              if len(page)<1000: break
+              cursor=page[-1][0]
+          assert len(rows)==32242 and len({r[0] for r in rows})==32242,len(rows)
+          with open('orphan-backup.json','w') as f: json.dump(rows,f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: orphan-backup
+          path: orphan-backup.json
+      - name: Delete verified records and attempt compaction
+        run: |
+          python - <<'PY'
+          import json
+          from scripts.monte_carlo import query
+          predicate="""a.namespace='audit_error' AND json_valid(a.payload) AND json_extract(a.payload,'$.resolved')=1 AND json_extract(a.payload,'$.incident_key') IS NULL AND NOT EXISTS (SELECT 1 FROM sports_records f WHERE f.namespace='forecast' AND (f.key=a.key OR f.key=json_extract(a.payload,'$.forecast_id')))"""
+          def report(stage):
+              for q in ['PRAGMA page_size','PRAGMA page_count','PRAGMA freelist_count',"SELECT namespace,COUNT(*) FROM sports_records WHERE namespace IN ('audit_error','forecast','source','combo','grade','grade_run') GROUP BY namespace","SELECT COUNT(*) FROM sports_records a WHERE "+predicate]:
+                  print('CLEANUP_RESULT',stage,q,json.dumps(query(q)),flush=True)
+          report('before')
+          rows=json.load(open('orphan-backup.json'))
+          # Match exact backed-up key, payload and update timestamp; recheck eligibility atomically.
+          deleted=0
+          for i in range(0,len(rows),200):
+              batch=rows[i:i+200]
+              sql="DELETE FROM sports_records AS a WHERE "+predicate+" AND (a.key,a.payload,a.updated) IN ("+",".join(["(?,?,?)"]*len(batch))+") RETURNING key"
+              result=query(sql,tuple(v for row in batch for v in row))
+              deleted+=len(result)
+              print('DELETE_PROGRESS',deleted,flush=True)
+          print('DELETED_TOTAL',deleted,flush=True)
+          report('after_delete')
+          for command in ['VACUUM','PRAGMA incremental_vacuum']:
+              try:
+                  print('COMPACTION_RESULT',command,json.dumps(query(command)),flush=True)
+                  break
+              except Exception as e:
+                  print('COMPACTION_ERROR',command,repr(e),flush=True)
+          report('after_compaction')
+          try: print('HEALTH',json.dumps(query('PRAGMA quick_check')),flush=True)
+          except Exception as e: print('HEALTH_ERROR',repr(e),flush=True)
+          PY
