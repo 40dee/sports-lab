@@ -1,0 +1,43 @@
+name: Turso read-only storage audit
+on:
+  push:
+    branches: [hotfix/phantom-bets]
+    paths: ['.github/workflows/turso-storage-audit.yml']
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    env:
+      TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+      TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install -r requirements.txt
+      - name: Measure storage without writes
+        run: |
+          python - <<'PY'
+          import json
+          from scripts.monte_carlo import query
+          queries={
+            'namespace_sizes': """SELECT namespace, COUNT(*), SUM(LENGTH(CAST(payload AS BLOB))), SUM(LENGTH(CAST(key AS BLOB))+LENGTH(CAST(namespace AS BLOB))+LENGTH(CAST(payload AS BLOB))) FROM sports_records GROUP BY namespace""",
+            'orphan_key_only': """SELECT COUNT(*), SUM(LENGTH(CAST(a.payload AS BLOB))), SUM(LENGTH(CAST(a.key AS BLOB))+LENGTH(CAST(a.namespace AS BLOB))+LENGTH(CAST(a.payload AS BLOB))) FROM sports_records a WHERE a.namespace='audit_error' AND NOT EXISTS (SELECT 1 FROM sports_records f WHERE f.namespace='forecast' AND f.key=a.key)""",
+            'orphan_reference_check': """SELECT COUNT(*), SUM(LENGTH(CAST(a.payload AS BLOB))), SUM(LENGTH(CAST(a.key AS BLOB))+LENGTH(CAST(a.namespace AS BLOB))+LENGTH(CAST(a.payload AS BLOB))) FROM sports_records a WHERE a.namespace='audit_error' AND json_valid(a.payload) AND NOT EXISTS (SELECT 1 FROM sports_records f WHERE f.namespace='forecast' AND (f.key=a.key OR f.key=json_extract(a.payload,'$.forecast_id')))""",
+            'audit_payload_fields': """SELECT j.key, COUNT(*) FROM sports_records a, json_each(a.payload) j WHERE a.namespace='audit_error' AND json_valid(a.payload) GROUP BY j.key""",
+            'page_size':'PRAGMA page_size',
+            'page_count':'PRAGMA page_count',
+            'freelist_count':'PRAGMA freelist_count'
+          }
+          results={}
+          for name,sql in queries.items():
+              try:
+                  results[name]=query(sql)
+              except Exception as e:
+                  results[name]={'error':str(e)}
+              print('STORAGE_RESULT',name,json.dumps(results[name]),flush=True)
+          with open('storage-audit.json','w') as f:json.dump(results,f,indent=2)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: storage-audit
+          path: storage-audit.json
