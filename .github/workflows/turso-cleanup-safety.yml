@@ -1,0 +1,31 @@
+name: Turso cleanup safety verification
+on:
+  push:
+    branches: [hotfix/phantom-bets]
+    paths: ['.github/workflows/turso-cleanup-safety.yml']
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    env:
+      TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+      TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install -r requirements.txt
+      - run: |
+          python - <<'PY'
+          from scripts.monte_carlo import query
+          import json
+          orphan="""a.namespace='audit_error' AND json_valid(a.payload) AND NOT EXISTS (SELECT 1 FROM sports_records f WHERE f.namespace='forecast' AND (f.key=a.key OR f.key=json_extract(a.payload,'$.forecast_id')))"""
+          qs={
+          'orphan_resolution':"SELECT json_extract(a.payload,'$.resolved'), COUNT(*), SUM(LENGTH(CAST(a.payload AS BLOB))+LENGTH(CAST(a.key AS BLOB))+LENGTH(CAST(a.namespace AS BLOB))), MIN(json_extract(a.payload,'$.resolved_at')), MAX(json_extract(a.payload,'$.resolved_at')) FROM sports_records a WHERE "+orphan+" GROUP BY 1",
+          'incident_records':"SELECT a.key,a.payload,CASE WHEN "+orphan+" THEN 1 ELSE 0 END FROM sports_records a WHERE a.namespace='audit_error' AND json_extract(a.payload,'$.incident_key') IS NOT NULL",
+          'schema':"SELECT name,sql FROM sqlite_master WHERE type IN ('table','trigger','index')",
+          'page_size':'PRAGMA page_size','page_count':'PRAGMA page_count','freelist_count':'PRAGMA freelist_count','auto_vacuum':'PRAGMA auto_vacuum'
+          }
+          for k,q in qs.items():
+              try: print('SAFETY_RESULT',k,json.dumps(query(q)),flush=True)
+              except Exception as e: print('SAFETY_ERROR',k,str(e),flush=True)
+          PY
