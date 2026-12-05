@@ -31,12 +31,40 @@ jobs:
           python-version: '3.12'
           cache: pip
       - run: pip install -r requirements.txt
+      - name: Check saved board revision
+        id: revision
+        run: |
+          python - <<'PY'
+          import os
+          import pandas as pd
+          from scripts.game_monte_carlo import get
+          board = get("board", "board") or {}
+          revision = str(board.get("v4_scan_at") or "")
+          previous = get("maintenance", "mc_v2_board_revision") or {}
+          stamp = pd.to_datetime(revision, utc=True, errors="coerce")
+          current = pd.Timestamp.now(tz="UTC")
+          due = pd.notna(stamp) and stamp.tz_convert("America/Los_Angeles").date() == current.tz_convert("America/Los_Angeles").date() and revision != previous.get("revision")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write("due=" + str(bool(due)).lower() + "\n")
+              f.write("revision=" + revision + "\n")
+          PY
       - name: Saved-board shadow only
+        if: ${{ steps.revision.outputs.due == 'true' || github.event_name == 'workflow_dispatch' }}
+        env:
+          BOARD_REVISION: ${{ steps.revision.outputs.revision }}
         run: |
           if [ "$DRY_RUN" = "true" ]; then
             python -m scripts.shadow_mc_v2 --dry-run --strict
           else
             python -m scripts.shadow_mc_v2 --strict
+            python - <<'PY'
+          import os, json
+          from datetime import datetime, timezone
+          from scripts.game_monte_carlo import query
+          revision = os.environ["BOARD_REVISION"]
+          if revision:
+              query("INSERT INTO sports_records(namespace,key,payload,updated) VALUES(?,?,?,?) ON CONFLICT(namespace,key) DO UPDATE SET payload=excluded.payload,updated=excluded.updated", ("maintenance","mc_v2_board_revision",json.dumps({"revision":revision}),datetime.now(timezone.utc).isoformat()))
+          PY
           fi
       - name: Read-only settlement comparison
         run: python -m scripts.shadow_mc_v2 --settle --strict
