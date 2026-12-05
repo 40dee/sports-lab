@@ -2773,10 +2773,22 @@ class Workflow:
                   "earliest_future_start": None, "latest_future_start": None,
                   "due": 0, "checked_ids": []}
         skip_ids = set(skip_ids or [])
-        settled = {key for key, _ in self.store.items("grade")}
-        records = [(key, frozen) for key, frozen in unique_forecasts(saved_forecast_records(self.store))
-                   if key not in settled and key not in skip_ids
-                   and not (self.store.get("audit_error", key) or {}).get("legacy_retired")]
+        if isinstance(self.store, Store):
+            candidates = {row[0] for row in self.store.query(
+                "SELECT f.key FROM sports_records f WHERE f.namespace='forecast' "
+                "AND NOT EXISTS (SELECT 1 FROM sports_records g "
+                "WHERE g.namespace='grade' AND g.key=f.key)", (), True)}
+            # Deduplicate against ALL original forecasts, including settled ones.
+            # Otherwise a later duplicate of a settled pick could be graded.
+            originals = unique_forecasts(self.store.forecast_items(metadata_only=True)) if candidates else []
+            records = [(key, self.store.get("forecast", key)) for key, _ in originals
+                       if key in candidates and key not in skip_ids
+                       and not (self.store.get("audit_error", key) or {}).get("legacy_retired")]
+        else:
+            settled = {key for key, _ in self.store.items("grade")}
+            records = [(key, frozen) for key, frozen in unique_forecasts(saved_forecast_records(self.store))
+                       if key not in settled and key not in skip_ids
+                       and not (self.store.get("audit_error", key) or {}).get("legacy_retired")]
         current = pd.Timestamp.now(tz="UTC")
         due = []
         for key, frozen in records:
@@ -3976,19 +3988,30 @@ class Workflow:
         return count
 
     def maintenance(self, interactive=False):
+        previous = self.store.get("maintenance", "last") or {}
+        recovery = bool(previous.get("derived_pending"))
+        # Persist recovery intent before grading so interrupted passes are retried.
+        self.store.put("maintenance", "last", dict(previous, derived_pending=True))
         count = self.grade(
-            limit=max(1, len(unique_forecasts(self.store.forecast_items(metadata_only=True)))),
+            limit=1000000,
             time_budget=15 if interactive else 480,
         )
 
-        reports = self.learn()
-        combo_report = update_combos(self.store, generate=False)
-        self.model_roi_rows()
+        changed = any(count.get(k, 0) for k in
+                      ("graded", "DNP", "ties", "passes", "late_excluded"))
+        if changed or recovery:
+            reports = self.learn()
+            combo_report = update_combos(self.store, generate=False)
+            self.model_roi_rows()
+        else:
+            reports = previous.get("learning", [])
+            combo_report = previous.get("combos", {})
         settled_tickets = self.settle_kalshi_tickets()
 
         status = {
             "run_at": now(),
             "grading": count,
+            "derived_pending": False,
             "learning": reports,
             "combos": combo_report,
             "kalshi_tickets_settled": settled_tickets,
