@@ -254,16 +254,16 @@ class Store:
                 self._read_cache.pop(next((k for k in self._read_cache if k[0] == "get"), next(iter(self._read_cache))))
 
     def _cached_read(self, kind, namespace, key, loader):
-        large_namespaces = {'forecast', 'grade', 'combo', 'combo_grade', 'source', 'audit_error', 'grade_run'}
+        large_namespaces = {'combo_grade', 'source', 'grade_run'}
         if (self._read_cache is None or
                 (kind == 'items' and namespace in large_namespaces) or
-                kind in ('compact_forecast', 'research_forecast')):
+                False):
             return loader()
         import copy
         cache_key = (kind, namespace, key)
         cached = self._read_cache.get(cache_key)
         stamp = time.monotonic()
-        if cached is not None and stamp - cached[0] < 120:
+        if cached is not None and stamp - cached[0] < (300 if kind in ('items', 'compact_forecast', 'research_forecast') else 120):
             return copy.deepcopy(cached[1])
         result = loader()
         self._read_cache[cache_key] = (stamp, copy.deepcopy(result))
@@ -11092,7 +11092,12 @@ if '--auto-board' in sys.argv:
                   'earliest_start_pt',earliest_start_pt,
                   'capture_due',bool(explicit_refresh),
                   'capture_state',capture_state,flush=True)
+        before_scan = (workflow_store.get('board','board') or {}).get('v4_scan_at')
         report = daily_cached_board_run(workflow,capture_due=explicit_refresh or not scheduled)
+        after_scan = (workflow_store.get('board','board') or {}).get('v4_scan_at')
+        if os.getenv('GITHUB_OUTPUT'):
+            with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+                output.write('new_board=' + str(bool(after_scan and after_scan != before_scan)).lower() + '\n')
         print(encode(report))
         try:
             print('SHADOW_HYBRID',encode(shadow_capture(workflow)),flush=True)
@@ -11133,10 +11138,16 @@ if "--maintenance" in sys.argv:
         raise SystemExit("Permanent database unavailable; maintenance skipped without changing saved data.")
 
     _report = run_audit_worker(workflow)
-    try:
-        print("SHADOW_SETTLEMENT",encode(shadow_worker_settlement(workflow_store)),flush=True)
-    except Exception as error:
-        print("::warning::Shadow settlement audit failed: "+type(error).__name__,flush=True)
+    changed = any((_report.get("grading") or {}).get(k, 0) for k in
+                  ("graded", "DNP", "ties", "passes", "late_excluded"))
+    shadow_pending = workflow_store.get("maintenance", "shadow_pending")
+    if changed or shadow_pending:
+        workflow_store.put("maintenance", "shadow_pending", True)
+        try:
+            print("SHADOW_SETTLEMENT",encode(shadow_worker_settlement(workflow_store)),flush=True)
+            workflow_store.put("maintenance", "shadow_pending", False)
+        except Exception as error:
+            print("::warning::Shadow settlement audit failed: "+type(error).__name__,flush=True)
     print({
         "run_at": _report["run_at"],
         "grading": _report["grading"],
@@ -12540,7 +12551,7 @@ def _resume_preparation_fragment():
 _resume_preparation_fragment()
 
 
-@st.fragment(run_every="4s" if st.session_state.get("_audit_active") else None)
+@st.fragment(run_every="60s" if st.session_state.get("_audit_active") else None)
 def _resume_grading_fragment():
     if not st.session_state.get('_audit_active') or st.session_state.get('sports_lab_page') != 'Results':
         return
@@ -12560,7 +12571,8 @@ def _resume_grading_fragment():
         st.session_state['_audit_active'] = False
         st.session_state.pop('_audit_checked_ids', None)
         st.session_state.pop('_audit_force_retry', None)
-    st.rerun()
+    if report['state'] == 'complete':
+        st.rerun()
 
 _resume_grading_fragment()
 
