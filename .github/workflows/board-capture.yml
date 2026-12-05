@@ -40,6 +40,7 @@ jobs:
       - name: Check fallback configuration without provider requests
         run: python -c "import os; print('THE_ODDS_API_KEY configured for background worker:', bool(os.getenv('THE_ODDS_API_KEY')))"
       - name: Import or resume today's board
+        id: capture
         run: |
           if [ "$REFRESH" = "true" ]; then
             python app.py --auto-board --refresh
@@ -47,6 +48,6 @@ jobs:
             python app.py --auto-board --scheduled
           fi
       - name: Original Monte Carlo V1 research (saved board only)
-        if: ${{ success() }}
+        if: ${{ success() && steps.capture.outputs.new_board == 'true' }}
         continue-on-error: true
         run: python scripts/game_monte_carlo.py
