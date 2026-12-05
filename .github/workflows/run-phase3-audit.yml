@@ -1,0 +1,76 @@
+name: Phase 3 read-only playable audit
+on:
+  workflow_dispatch:
+  push:
+    branches: [hotfix/phantom-bets]
+    paths: ['.github/workflows/run-phase3-audit.yml']
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    env:
+      TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+      TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - name: Read-only SQL audit
+        run: |
+          python - <<'PY'
+          import json, os, urllib.request, collections, ast, re, hashlib
+          from decimal import Decimal
+          import pandas as pd
+          source=ast.parse(open('app.py').read())
+          env=dict(pd=pd,Decimal=Decimal,re=re,hashlib=hashlib,encode=json.dumps)
+          names={'utc_timestamp','market_signature','unique_forecasts','identity','market_columns','fantasy_weights'}
+          for node in source.body:
+              if isinstance(node,ast.FunctionDef) and node.name in names:
+                  if node.name=='market_columns' and 'market_columns' in env:
+                      env['_base_market_columns']=env['market_columns']
+                  exec(compile(ast.Module(body=[node],type_ignores=[]),'app.py','exec'),env)
+          sql="""SELECT f.key, json_object('card',json_extract(f.payload,'$.card'),'event_id',json_extract(f.payload,'$.event_id'),'created_at',json_extract(f.payload,'$.created_at'),'exclusion_status',json_extract(f.payload,'$.exclusion_status'),'result',json_object('direction',json_extract(f.payload,'$.result.direction'),'selection_allowed',json_extract(f.payload,'$.result.selection_allowed'),'tie',json_extract(f.payload,'$.result.tie'))), json_extract(g.payload,'$.status'),json_extract(g.payload,'$.outcome') FROM sports_records f LEFT JOIN sports_records g ON g.namespace='grade' AND g.key=f.key WHERE f.namespace='forecast' AND f.key > ? ORDER BY f.key LIMIT 250"""
+          print('SQL',sql,flush=True)
+          url=os.environ['TURSO_DATABASE_URL'].replace('libsql://','https://').rstrip('/')+'/v2/pipeline'
+          def query(sql,args):
+              body={'requests':[{'type':'execute','stmt':{'sql':sql,'args':[{'type':'text','value':a} for a in args]}},{'type':'close'}]}
+              req=urllib.request.Request(url,data=json.dumps(body).encode(),headers={'Authorization':'Bearer '+os.environ['TURSO_AUTH_TOKEN'],'Content-Type':'application/json'})
+              with urllib.request.urlopen(req,timeout=90) as response: item=json.load(response)['results'][0]
+              if item['type']!='ok': raise RuntimeError('SQL failed')
+              return [[v.get('value') for v in row] for row in item['response']['result']['rows']]
+          records=[]; grades={}; cursor=''
+          while True:
+              rows=query(sql,[cursor])
+              if not rows: break
+              for key,payload,status,outcome in rows:
+                  records.append((key,json.loads(payload))); grades[key]=(status,outcome)
+              cursor=rows[-1][0]
+          counts=collections.defaultdict(collections.Counter); excluded=collections.Counter()
+          unique=env['unique_forecasts'](records)
+          excluded['duplicates']=len(records)-len(unique)
+          for key,f in unique:
+              c=f['card']; r=f['result']; status,outcome=grades[key]
+              tier=str(c.get('Line Type','')).strip().lower(); side=r.get('direction')
+              if str(c.get('Platform','')).lower()!='prizepicks': excluded['other_platform']+=1; continue
+              if f.get('exclusion_status') or str(status).startswith('EXCLUDED'): excluded['marked_excluded']+=1; continue
+              if tier not in ('standard','regular','goblin') or side not in ('MORE','LESS') or (tier=='goblin' and side!='MORE'): excluded['policy']+=1; continue
+              sides=c.get('Available Sides')
+              if not isinstance(sides,list) or any(not isinstance(s,str) or s.strip().upper() not in ('MORE','LESS') for s in sides) or side not in [s.strip().upper() for s in sides] or r.get('selection_allowed')==0 or r.get('tie'): excluded['unselectable']+=1; continue
+              created=env['utc_timestamp'](f.get('created_at')); start=env['utc_timestamp'](c.get('Start (UTC)'))
+              if pd.isna(created) or pd.isna(start) or created>=start: excluded['unverified_pregame']+=1; continue
+              sig=env['market_signature'](c,f.get('event_id'))
+              if sig[0]=='unverified': excluded['unverified_identity']+=1; continue
+              cols=tuple(sorted(env['market_columns'](c) or []))
+              stat='Fantasy Score' if env['fantasy_weights'](c) else {('FG3M',):'3PM',('AST',):'AST',('REB',):'REB',('PTS',):'PTS',('AST','PTS','REB'):'PRA'}.get(cols,'+'.join(cols) or 'Other')
+              cohort=('Goblin' if tier=='goblin' else 'Standard')+' '+side
+              bucket=outcome if status=='FINAL' and outcome in ('WIN','LOSS','PUSH') else 'PENDING' if status is None or status in ('PENDING','DEFERRED') else 'OTHER:'+str(status)+':'+str(outcome)
+              for group in [('TOTAL','ALL'),(cohort,'ALL'),('TOTAL',stat),(cohort,stat)]: counts[group][bucket]+=1
+          print('RAW_SQL_ROWS',len(records),'UNIQUE',len(unique),'EXCLUSIONS',json.dumps(excluded),flush=True)
+          for (cohort,stat),n in sorted(counts.items()):
+              w,l,p=n['WIN'],n['LOSS'],n['PUSH']
+              print('AUDIT',json.dumps(dict(cohort=cohort,stat=stat,wins=w,losses=l,pushes=p,pending=n['PENDING'],settled=w+l+p,total=sum(n.values()),win_pct=round(100*w/(w+l),6) if w+l else None,raw=dict(n))))
+          print('DATABASE_WRITES 0')
+          PY
