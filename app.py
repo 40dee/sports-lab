@@ -2773,7 +2773,7 @@ class Workflow:
                   "earliest_future_start": None, "latest_future_start": None,
                   "due": 0, "checked_ids": []}
         skip_ids = set(skip_ids or [])
-        if isinstance(self.store, Store):
+        if callable(getattr(self.store, 'query', None)) and callable(getattr(self.store, 'forecast_items', None)):
             candidates = {row[0] for row in self.store.query(
                 "SELECT f.key FROM sports_records f WHERE f.namespace='forecast' "
                 "AND NOT EXISTS (SELECT 1 FROM sports_records g "
