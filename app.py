@@ -5186,7 +5186,25 @@ def shadow_capture(wf):
         return {"state":"no_current_board"}
     existing = dict(store.items("shadow_hybrid"))
     audit = dict(store.items("shadow_hybrid_skips"))
-    index = forecast_index(saved_forecast_records(store, reference=current))
+    if callable(getattr(store, 'query', None)) and callable(getattr(store, 'forecast_items', None)):
+        postgres = store.remote and not getattr(store, 'endpoint', None)
+        field = ("payload::jsonb#>>'{card,Start (UTC)}'" if postgres
+                 else "json_extract(payload,'$.card.\"Start (UTC)\"')")
+        day = slate_day(current)
+        cutoff = (current - pd.Timedelta(days=2)).isoformat()
+        recent = []
+        last = ''
+        while True:
+            rows = store.query("SELECT key,payload FROM sports_records WHERE namespace='forecast' "
+                "AND updated >= ? AND key > ? AND substr(" + field + ",1,10) IN (?,?) "
+                "ORDER BY key LIMIT 100", (cutoff,last,day,(pd.Timestamp(day)+pd.Timedelta(days=1)).date().isoformat()), True)
+            recent.extend((key,json.loads(payload)) for key,payload in rows)
+            if len(rows)<100:
+                break
+            last=rows[-1][0]
+        index = forecast_index(recent)
+    else:
+        index = forecast_index(saved_forecast_records(store, reference=current))
     counts = {"saved":0,"skipped":0,"existing":0,"reasons":{}}
     def skip(card, reason):
         key = shadow_candidate(card)
@@ -11113,7 +11131,10 @@ if '--auto-board' in sys.argv:
             with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
                 output.write('new_board=' + str(bool(after_scan and after_scan != before_scan)).lower() + '\n')
         print(encode(report))
-        # Ghost V2 capture temporarily suspended for quota protection.
+        try:
+            print('SHADOW_HYBRID',encode(shadow_capture(workflow)),flush=True)
+        except Exception as error:
+            print('::warning::Shadow capture failed: '+type(error).__name__+(' missing name: '+str(error.name) if isinstance(error,NameError) else ''),flush=True)
         coverage = report.get('coverage') or {}
         if report.get('feed_partial') or report.get('fantasy_partial'):
             print('::warning::Provider feed is incomplete. A successful worker run does not confirm full slate coverage.', flush=True)
@@ -11152,10 +11173,7 @@ if "--maintenance" in sys.argv:
     changed = any((_report.get("grading") or {}).get(k, 0) for k in
                   ("graded", "DNP", "ties", "passes", "late_excluded"))
     shadow_pending = workflow_store.get("maintenance", "shadow_pending")
-    # Preserve pending settlement for reactivation without running research now.
-    if changed:
-        workflow_store.put("maintenance", "shadow_pending", True)
-    if False and (changed or shadow_pending):
+    if changed or shadow_pending:
         workflow_store.put("maintenance", "shadow_pending", True)
         try:
             print("SHADOW_SETTLEMENT",encode(shadow_worker_settlement(workflow_store)),flush=True)
