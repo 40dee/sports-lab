@@ -5197,7 +5197,7 @@ def shadow_capture(wf):
         while True:
             rows = store.query("SELECT key,payload FROM sports_records WHERE namespace='forecast' "
                 "AND updated >= ? AND key > ? AND substr(" + field + ",1,10) IN (?,?) "
-                           "AND datetime(json_extract(payload, '$.card.\"Start (UTC)\"')) > datetime('now') "
+                + ("AND (" + field + ")::timestamptz > CURRENT_TIMESTAMP " if postgres else "AND datetime(" + field + ") > datetime('now') ") +
                 "ORDER BY key LIMIT 100", (cutoff,last,day,(pd.Timestamp(day)+pd.Timedelta(days=1)).date().isoformat()), True)
             recent.extend((key,json.loads(payload)) for key,payload in rows)
             if len(rows)<100:
