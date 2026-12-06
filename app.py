@@ -3999,12 +3999,11 @@ class Workflow:
 
         changed = any(count.get(k, 0) for k in
                       ("graded", "DNP", "ties", "passes", "late_excluded"))
+        # Freeze existing learned calibration; grading must not retrain or rebuild ROI.
+        reports = previous.get("learning", [])
         if changed or recovery:
-            reports = self.learn()
             combo_report = update_combos(self.store, generate=False)
-            self.model_roi_rows()
         else:
-            reports = previous.get("learning", [])
             combo_report = previous.get("combos", {})
         settled_tickets = self.settle_kalshi_tickets()
 
@@ -4616,8 +4615,8 @@ def run_grading_pass(wf, time_budget=15, checked_ids=None, force_retry=False):
               'unresolved': len(forecasts) - resolved, 'grading': counts, 'combos': combo_report,
               'state': 'running' if counts.get('remaining', 0) else 'complete'}
     if report['state'] == 'complete':
-        reviews = wf.learn()
-        wf.model_roi_rows()
+        # Manual grading also preserves the frozen calibration baseline.
+        reviews = (wf.store.get('maintenance', 'last') or {}).get('learning', [])
         settled = wf.settle_kalshi_tickets()
         wf.store.put('maintenance', 'last', {'run_at': now(), 'grading': counts,
             'learning': reviews, 'kalshi_tickets_settled': settled})
