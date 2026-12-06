@@ -50,7 +50,7 @@ def inference(dry_run=False):
     env["saved_fetch"]=fetch
     forecasts={}; identities={}; last=""
     while True:
-        batch=query("""SELECT key,payload FROM sports_records WHERE namespace='forecast' AND key>? AND substr(json_extract(payload,'$.card."Start (UTC)"'),1,10) IN (?,?) ORDER BY key LIMIT 100""",(last,day,(pd.Timestamp(day)+pd.Timedelta(days=1)).date().isoformat()))
+        batch=query("""SELECT key,payload FROM sports_records WHERE namespace='forecast' AND updated >= ? AND key>? AND substr(json_extract(payload,'$.card."Start (UTC)"'),1,10) IN (?,?) ORDER BY key LIMIT 100""",((pd.Timestamp.now(tz='UTC')-pd.Timedelta(days=2)).isoformat(),last,day,(pd.Timestamp(day)+pd.Timedelta(days=1)).date().isoformat()))
         if not batch:break
         for key,payload in batch:
             f=json.loads(payload);c=f.get("card") or {}
