@@ -5234,6 +5234,8 @@ def shadow_capture(wf):
                 raise ValueError(reason)
             if start < SHADOW_START:
                 continue
+            if start <= pd.Timestamp.now(tz="UTC"):
+                continue
             if set(pick_offered_sides(card) or []) != {"MORE","LESS"}:
                 continue
             candidate = shadow_candidate(card)
