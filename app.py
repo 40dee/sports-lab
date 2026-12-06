@@ -2764,7 +2764,7 @@ class Workflow:
 
         return outcomes
 
-    def grade(self, limit=100, time_budget=120, force_retry=False, skip_ids=None):
+    def grade(self, limit=100, time_budget=120, force_retry=False, skip_ids=None, selected_records=None):
         """Grade pregame forecasts fairly; keep failures inspectable and retryable."""
         from grading_v3 import direction_for, retry_policy, IdentityReviewRequired, TemporaryGradingError, PermanentGradingError
         counts = {"passes": 0, "identity_review": 0, "graded": 0, "pending": 0, "errors": 0, "DNP": 0,
@@ -2773,7 +2773,10 @@ class Workflow:
                   "earliest_future_start": None, "latest_future_start": None,
                   "due": 0, "checked_ids": []}
         skip_ids = set(skip_ids or [])
-        if callable(getattr(self.store, 'query', None)) and callable(getattr(self.store, 'forecast_items', None)):
+        if selected_records is not None:
+            records = [(key, frozen) for key, frozen in selected_records if key not in skip_ids
+                       and not (self.store.get('audit_error', key) or {}).get('legacy_retired')]
+        elif callable(getattr(self.store, 'query', None)) and callable(getattr(self.store, 'forecast_items', None)):
             candidates = {row[0] for row in self.store.query(
                 "SELECT f.key FROM sports_records f WHERE f.namespace='forecast' "
                 "AND NOT EXISTS (SELECT 1 FROM sports_records g "
@@ -4582,8 +4585,20 @@ def storage_failure_hint(error):
 
 def run_grading_pass(wf, time_budget=15, checked_ids=None, force_retry=False):
     """Visit every eligible saved forecast, resuming automatically if time expires."""
-    forecasts = unique_forecasts(wf.store.items('forecast'))
-    wf.store.items('audit_error')  # Reuse one cached list rather than N remote reads.
+    cutoff = (pd.Timestamp.now(tz='UTC') - pd.Timedelta(hours=72)).isoformat()
+    postgres = wf.store.remote and not getattr(wf.store, 'endpoint', None)
+    field = ("f.payload::jsonb#>>'{card,Start (UTC)}'" if postgres
+             else "json_extract(f.payload,'$.card.\"Start (UTC)\"')")
+    base = (" FROM sports_records f WHERE f.namespace='forecast' "
+            "AND NOT EXISTS (SELECT 1 FROM sports_records g "
+            "WHERE g.namespace='grade' AND g.key=f.key)")
+    stale = wf.store.query("SELECT f.key" + base + " AND " + field + "<?", (cutoff,), True)
+    for (key,) in stale:
+        wf.store.put('grade', key, {'status': 'EXCLUDED', 'outcome': 'LATE_EXCLUDED',
+            'exclusion_reason': 'excluded_missing_data', 'actual': None, 'graded_at': now(),
+            'note': 'Unresolved more than 72 hours after game start.'}, immutable=True)
+    rows = wf.store.query("SELECT f.key,f.payload" + base + " AND " + field + ">=?", (cutoff,), True)
+    forecasts = unique_forecasts([(key, json.loads(payload)) for key, payload in rows])
     original_engine = wf.e
     engine = dict(original_engine)
     fetch = original_engine['saved_fetch']
@@ -4605,12 +4620,12 @@ def run_grading_pass(wf, time_budget=15, checked_ids=None, force_retry=False):
     wf.e = engine
     try:
         counts = wf.grade(limit=max(1, len(forecasts)), time_budget=time_budget,
-                          force_retry=force_retry, skip_ids=checked_ids)
+                          force_retry=force_retry, skip_ids=checked_ids, selected_records=forecasts)
     finally:
         wf.e = original_engine
-    combo_report = update_combos(wf.store, generate=False)
-    grades = dict(wf.store.items('grade'))
-    resolved = sum(key in grades for key, _ in forecasts)
+    combo_report = (wf.store.get('maintenance', 'last') or {}).get('combos', {})
+    counts['excluded_missing_data'] = len(stale)
+    resolved = sum(wf.store.get('grade', key) is not None for key, _ in forecasts)
     report = {'run_at': now(), 'total': len(forecasts), 'resolved': resolved,
               'unresolved': len(forecasts) - resolved, 'grading': counts, 'combos': combo_report,
               'state': 'running' if counts.get('remaining', 0) else 'complete'}
