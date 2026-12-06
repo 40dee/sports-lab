@@ -47,7 +47,10 @@ jobs:
           else
             python app.py --auto-board --scheduled
           fi
-      # MC V1 temporarily suspended to protect Turso quota.
+      - name: Original Monte Carlo V1 research (saved board only)
+        if: ${{ success() && steps.capture.outputs.new_board == 'true' }}
+        continue-on-error: true
+        run: python scripts/game_monte_carlo.py
       - name: Export daily saved picks
         if: ${{ success() && steps.capture.outputs.new_board == 'true' }}
         run: python -m scripts.export_daily_picks
