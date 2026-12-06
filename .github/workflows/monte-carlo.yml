@@ -5,8 +5,6 @@ on:
     paths:
       - scripts/monte_carlo.py
       - .github/workflows/monte-carlo.yml
-  schedule:
-    - cron: '30 15 * * *'
 permissions:
   contents: read
 concurrency:
