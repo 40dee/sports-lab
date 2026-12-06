@@ -48,3 +48,6 @@ jobs:
             python app.py --auto-board --scheduled
           fi
       # MC V1 temporarily suspended to protect Turso quota.
+      - name: Export daily saved picks
+        if: ${{ success() && steps.capture.outputs.new_board == 'true' }}
+        run: python -m scripts.export_daily_picks
