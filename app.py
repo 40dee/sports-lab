@@ -14,6 +14,15 @@ from datetime import datetime, timezone
 from decimal import Decimal, ROUND_CEILING
 from pathlib import Path
 
+# Emergency quota protection: stop browser sessions before any database access.
+# CLI workers and imported test helpers remain available.
+if __name__ == '__main__':
+    from streamlit.runtime.scriptrunner import get_script_run_ctx
+    if get_script_run_ctx(suppress_warning=True) is not None:
+        import streamlit as st
+        st.warning('Dashboard temporarily paused to protect database quota.')
+        st.stop()
+
 def _refresh_consensus_helpers():
     """Refresh pre-weighting helpers retained by a warm app process after deploy."""
     import importlib
@@ -11099,10 +11108,7 @@ if '--auto-board' in sys.argv:
             with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
                 output.write('new_board=' + str(bool(after_scan and after_scan != before_scan)).lower() + '\n')
         print(encode(report))
-        try:
-            print('SHADOW_HYBRID',encode(shadow_capture(workflow)),flush=True)
-        except Exception as error:
-            print('::warning::Shadow capture failed: '+type(error).__name__+(' missing name: '+str(error.name) if isinstance(error,NameError) else ''),flush=True)
+        # Ghost V2 capture temporarily suspended for quota protection.
         coverage = report.get('coverage') or {}
         if report.get('feed_partial') or report.get('fantasy_partial'):
             print('::warning::Provider feed is incomplete. A successful worker run does not confirm full slate coverage.', flush=True)
@@ -11141,7 +11147,10 @@ if "--maintenance" in sys.argv:
     changed = any((_report.get("grading") or {}).get(k, 0) for k in
                   ("graded", "DNP", "ties", "passes", "late_excluded"))
     shadow_pending = workflow_store.get("maintenance", "shadow_pending")
-    if changed or shadow_pending:
+    # Preserve pending settlement for reactivation without running research now.
+    if changed:
+        workflow_store.put("maintenance", "shadow_pending", True)
+    if False and (changed or shadow_pending):
         workflow_store.put("maintenance", "shadow_pending", True)
         try:
             print("SHADOW_SETTLEMENT",encode(shadow_worker_settlement(workflow_store)),flush=True)
