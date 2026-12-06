@@ -74,7 +74,7 @@ def main():
     if not cards: print("No upcoming saved PrizePicks lines."); return
     forecasts={}; last=""
     while True:
-        rows=query("""SELECT key,payload FROM sports_records WHERE namespace='forecast' AND updated >= ? AND key>? AND substr(json_extract(payload,'$.card."Start (UTC)"'),1,10) IN (?,?) ORDER BY key LIMIT 100""",((pd.Timestamp.now(tz='UTC')-pd.Timedelta(days=2)).isoformat(),last,day,(pd.Timestamp(day)+pd.Timedelta(days=1)).date().isoformat()))
+        rows=query("""SELECT key,payload FROM sports_records WHERE namespace='forecast' AND updated >= ? AND key>? AND datetime(json_extract(payload, '$.card."Start (UTC)"')) > datetime('now') AND substr(json_extract(payload,'$.card."Start (UTC)"'),1,10) IN (?,?) ORDER BY key LIMIT 100""",((pd.Timestamp.now(tz='UTC')-pd.Timedelta(days=2)).isoformat(),last,day,(pd.Timestamp(day)+pd.Timedelta(days=1)).date().isoformat()))
         if not rows: break
         for key,payload in rows:
             f=json.loads(payload); c=f.get("card") or {}
