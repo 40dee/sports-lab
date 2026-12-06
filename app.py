@@ -18,7 +18,8 @@ from pathlib import Path
 # CLI workers and imported test helpers remain available.
 if __name__ == '__main__':
     from streamlit.runtime.scriptrunner import get_script_run_ctx
-    if get_script_run_ctx(suppress_warning=True) is not None:
+    if (get_script_run_ctx(suppress_warning=True) is not None
+            and os.environ.get('DISABLE_DASHBOARD', 'false' if os.environ.get('CI') == 'true' else 'true') == 'true'):
         import streamlit as st
         st.warning('Dashboard temporarily paused to protect database quota.')
         st.stop()
