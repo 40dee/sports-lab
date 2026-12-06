@@ -14,16 +14,6 @@ from datetime import datetime, timezone
 from decimal import Decimal, ROUND_CEILING
 from pathlib import Path
 
-# Emergency quota protection: stop browser sessions before any database access.
-# CLI workers and imported test helpers remain available.
-if __name__ == '__main__':
-    from streamlit.runtime.scriptrunner import get_script_run_ctx
-    if (get_script_run_ctx(suppress_warning=True) is not None
-            and os.environ.get('DISABLE_DASHBOARD', 'false' if os.environ.get('CI') == 'true' else 'true') == 'true'):
-        import streamlit as st
-        st.warning('Dashboard temporarily paused to protect database quota.')
-        st.stop()
-
 def _refresh_consensus_helpers():
     """Refresh pre-weighting helpers retained by a warm app process after deploy."""
     import importlib
