@@ -4930,7 +4930,7 @@ def render_combo_hit_rates(store, st, date='All dates', research=False):
         versions={'Proven Edges':'proven-edges-v1','Eligibility & diversity':'eligibility-diversity-v1','Original gap ranking':'original-gap-v1','Learned adjustment':'reliability-blend-v1','Learned adjustment (neutral base)':'reliability-blend-v2-neutral-base'}
         ranking=st.selectbox('Ranking version',list(versions),index=0,key='results_combo_ranking_v2') if research else 'Proven Edges'
         version=versions[ranking]
-        scope=st.selectbox('Combo sample',['First 3 per day','All saved combos'],key='results_combo_sample_'+str(research))
+        scope=st.selectbox('Combo sample',['All saved combos','First 3 per day'],key='results_combo_sample_'+str(research))
         all_saved=scope=='All saved combos'
         rows=combo_tier_result_rows(combos,dict(store.items('combo_grade')),tier,policy,version,all_saved=all_saved)
         if all_saved:
