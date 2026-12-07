@@ -5343,42 +5343,43 @@ def shadow_capture(wf):
     return counts
 
 def render_shadow_comparison(store, st):
-    with st.expander("Shadow Model Comparison", expanded=False):
-        if not st.checkbox("Load shadow model comparison", key="results_load_shadow_comparison"):
+    with st.expander("Ghost V2 research progress", expanded=False):
+        if not st.checkbox("Load matched research metrics", key="compare_load_shadow_research"):
             return
         try:
             checkpoint,pairs,target = shadow_checkpoint(store)
-            skips = [v for _,v in store.items("shadow_hybrid_skips") if v.get("version")==SHADOW_VERSION]
             h,a_only,pvalue = shadow_mcnemar(pairs)
             enrolled,eligible=shadow_coverage(store)
         except Exception:
             st.warning("Shadow comparison unavailable; saved forecasts preserved.")
             return
-        st.progress(len(pairs)/target)
-        st.caption(f"{len(pairs)}/{target} matched settled AST picks · ordered by game start")
-        st.caption(f"Coverage: {enrolled}/{eligible} eligible candidates"+(f" ({enrolled/eligible:.1%})" if eligible else ""))
+        progress = min(1, len(pairs)/target) if target else 0
+        coverage = f"{enrolled}/{eligible}" + (f" ({enrolled/eligible:.1%})" if eligible else "")
+        html = '<div class="sl-results-kpi" style="display:block;padding:14px">'
+        html += f'<strong>Matched AST research · {len(pairs)}/{target}</strong>'
+        html += f'<div style="height:7px;background:#334155;border-radius:8px;overflow:hidden;margin:8px 0"><div style="height:7px;width:{100*progress:.2f}%;background:#22c55e"></div></div><span>Capture coverage: {coverage}</span>'
         if pairs:
-            a,b=st.columns(2)
-            for column, name, prefix in ((a,"Analytical","analytical"),(b,"Hybrid","hybrid")):
-                accuracy=np.mean([p[prefix+"_win"] for p in pairs])
-                brier=np.mean([(p[prefix+"_probability"]-p[prefix+"_win"])**2 for p in pairs])
-                column.metric(name,f"{accuracy:.2%}")
-                column.caption(f"Brier: {brier:.6f}")
-            st.caption(f"Hybrid raw Brier: {shadow_metrics(pairs)['hybrid_raw']:.6f} · calibrated Brier: {shadow_metrics(pairs)['hybrid_calibrated']:.6f}")
-            st.caption(f"Hybrid-only correct: {h} · Analytical-only correct: {a_only}")
-            st.caption(f"Exact two-sided McNemar p-value: {pvalue:.6g}" if h+a_only else "McNemar: no discordant pairs (p=1).")
+            a = np.mean([p["analytical_win"] for p in pairs])
+            g = np.mean([p["hybrid_win"] for p in pairs])
+            ab = np.mean([(p["analytical_probability"]-p["analytical_win"])**2 for p in pairs])
+            gb = np.mean([(p["hybrid_probability"]-p["hybrid_win"])**2 for p in pairs])
+            metrics = shadow_metrics(pairs)
+            html += f'<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:12px 0"><div><span>Analytical</span><strong>{a:.2%}</strong><span>Brier {ab:.6f}</span></div><div><span>Ghost V2</span><strong>{g:.2%}</strong><span>Brier {gb:.6f}</span></div></div>'
+            html += f'<span>Accuracy difference: {100*(g-a):+.2f} pp</span><span>Ghost-only correct: {h} · Analytical-only correct: {a_only}</span><span>McNemar p-value: {pvalue:.6g}</span><span>Ghost raw Brier: {metrics["hybrid_raw"]:.6f} · calibrated: {metrics["hybrid_calibrated"]:.6f}</span>'
         else:
-            st.info("Waiting for paired shadow AST forecasts to settle.")
-        if skips:
-            reasons = pd.Series([v.get("stage","capture")+": "+v.get("status","legacy")+" — "+v["reason"] for v in skips]).value_counts()
-            st.caption("AST capture exclusions (unique cards, latest recorded reason; some may later recover):")
-            st.dataframe(reasons.rename("Cards").rename_axis("Reason").reset_index(),hide_index=True)
+            html += '<span>Waiting for matched settled AST predictions.</span>'
+        st.markdown(html+'</div>',unsafe_allow_html=True)
         st.caption("500 settled AST picks are a research checkpoint. McNemar assumes independent pairs; shared games/players may violate this. No live picks are changed.")
+        if st.checkbox("Load capture diagnostics", key="compare_load_shadow_diagnostics"):
+            skips = [v for _,v in store.items("shadow_hybrid_skips") if v.get("version")==SHADOW_VERSION]
+            reasons = pd.Series([v.get("stage","capture")+": "+v.get("status","legacy")+" — "+v["reason"] for v in skips], dtype="object").value_counts()
+            st.caption("Unique cards, latest recorded reason; some may later recover.")
+            for reason,count in reasons.items():
+                st.markdown(f'<div class="sl-results-kpi" style="display:flex;justify-content:space-between;gap:8px;padding:8px"><span>{ui_text(reason)}</span><strong>{count}</strong></div>',unsafe_allow_html=True)
 
 def render_results_dashboard(wf, st):
     st.markdown('### Results')
     st.caption('Pending means no final grade in this view, not necessarily an overdue completed game. Counts depend on scope, date and platform; see Audits for verification status.')
-    render_shadow_comparison(wf.store, st)
     if st.session_state.get('results_view_tabs') == 'Fantasy':
         st.session_state['results_view_tabs'] = 'Overview'
     results_view = st.segmented_control(
@@ -12514,7 +12515,7 @@ def render_app_pages():
         elif app_page=="Compare":
             from model_comparison import render as render_model_comparison
             loading.empty()
-            render_model_comparison(workflow,st)
+            render_model_comparison(workflow,st,shadow_renderer=render_shadow_comparison)
 
         if app_page == 'Plays':
             render_news_ticker()
