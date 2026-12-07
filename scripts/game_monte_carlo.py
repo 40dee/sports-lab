@@ -92,6 +92,12 @@ def main():
     for group,entries in groups.items():
         entries.sort(key=lambda x:stamp(x[2]["created_at"]))
         _,_,f=entries[0]; r=f["result"]
+        entries = [
+            entry for entry in entries
+            if get("monte_carlo_results", VERSION+":"+entry[1]) is None
+        ]
+        if not entries:
+            continue
         try:
             history=r["games"]
             if isinstance(history,dict): history=(get("source",history["source_ref"]) or {})["data"]
