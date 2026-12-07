@@ -4918,20 +4918,39 @@ def render_combo_hit_rates(store, st, date='All dates'):
     st.caption('Standard/Goblin/Demon means every leg has that tier; Mixed means multiple tiers. Hit rate = full combo hits ÷ (full hits + misses). Pending and tie/DNP reviews are separate. Overlapping combos are not independent. Game-date filter applies; singles platform/result filters do not.')
 
 
+def result_win_loss_bar(wins, losses):
+    total = wins + losses
+    w = 100 * wins / total if total else 0
+    l = 100 * losses / total if total else 0
+    return f'<div role="img" aria-label="{wins} wins, {losses} losses" style="display:flex;height:7px;border-radius:8px;overflow:hidden;background:#334155;margin:7px 0"><div style="width:{w:.6f}%;background:#22c55e"></div><div style="width:{l:.6f}%;background:#ef4444"></div></div>'
+
+
 def render_result_record_cards(st, records):
-    """Display existing settled records using the Sharp +EV card theme."""
-    cards = []
-    for label, wins, losses in records:
+    """Compact display of existing settled records."""
+    html = '<div class="sl-results-kpi" style="display:block;margin:8px 0 14px">'
+    for i, (label, wins, losses) in enumerate(records):
         total = wins + losses
         rate = wins / total if total else None
         color = '#23e689' if rate is not None and rate >= .542 else '#e04f5f' if rate is not None and rate < .5 else '#f3f8ff'
         value = f'{rate:.1%}' if rate is not None else '—'
-        cards.append('<div class="sl-results-kpi"><span>' + ui_text(label)
-            + '</span><strong style="color:' + color + '">' + ui_text(value)
-            + '</strong><span>' + ui_text(f'{wins}W–{losses}L · {total} settled')
-            + '</span></div>')
-    st.markdown(ui_html('<div class="sl-results-kpis">' + ''.join(cards) + '</div>'),
-                unsafe_allow_html=True)
+        html += '<div style="' + ('border-top:1px solid #334155;margin-top:10px;padding-top:10px' if i else '') + '">'
+        html += '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><span>'+ui_text(label)+'</span><strong style="font-size:1.1rem;color:'+color+'">'+ui_text(value)+'</strong></div>'
+        html += result_win_loss_bar(wins, losses)
+        html += '<span><span style="display:inline;color:#22c55e">'+ui_text(wins)+'W</span>–<span style="display:inline;color:#ef4444">'+ui_text(losses)+'L</span> · '+ui_text(total)+' settled</span></div>'
+    st.markdown(ui_html(html+'</div>'), unsafe_allow_html=True)
+
+
+def render_compact_result_summary(st, wins, losses, brier, pushes=None):
+    total = wins + losses
+    rate = f'{wins/total:.1%}' if total else '—'
+    brier_html = result_brier_card_html(brier).replace('<div class="sl-results-kpi">','<div style="min-width:0">',1)
+    html = '<div class="sl-results-kpi" style="display:block;margin:8px 0 14px"><div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px">'
+    html += '<div><span>Hit rate</span><strong style="font-size:1.15rem">'+ui_text(rate)+'</strong></div>'+brier_html+'<div><span>Settled picks</span><strong style="font-size:1.15rem">'+ui_text(total)+'</strong></div></div>'
+    html += result_win_loss_bar(wins, losses)
+    html += '<div style="display:flex;justify-content:space-between"><span style="color:#22c55e">'+ui_text(wins)+' Wins</span><span style="color:#ef4444">'+ui_text(losses)+' Losses</span></div>'
+    if pushes is not None:
+        html += '<span style="margin-top:8px">Pushes: '+ui_text(pushes)+'</span>'
+    st.markdown(ui_html(html+'</div>'),unsafe_allow_html=True)
 
 
 def render_direction_confidence_cards(st, rows):
@@ -5011,22 +5030,20 @@ def render_fantasy_results(st, rows):
     brier = ((probabilities[valid] - settled.loc[valid, 'Outcome'].eq('WIN').astype(float)) ** 2).mean()
     metrics = [('Wins', wins), ('Losses', losses), ('Pushes', pushes),
                ('Settled picks', len(settled)), ('Hit rate', f'{wins/len(settled):.1%}' if len(settled) else '—')]
-    st.markdown(ui_html('<div class="sl-results-kpis">'+''.join(
-        '<div class="sl-results-kpi"><span>'+ui_text(label)+'</span><strong>'+ui_text(value)+'</strong></div>'
-        for label,value in metrics)+result_brier_card_html(brier)+'</div>'),unsafe_allow_html=True)
+    render_compact_result_summary(st, wins, losses, brier, pushes)
     if settled.empty:
         st.info('Fantasy Score graphs appear after Standard picks settle.')
         return
     daily = pd.DataFrame(results_daily_summary(settled))
     daily['Cumulative hit rate'] = daily['Wins'].cumsum() / daily['Settled picks'].cumsum()
-    trend = daily.melt(id_vars=['Date','Wins','Losses','Settled picks'],
-                       value_vars=['Hit rate','Cumulative hit rate'],var_name='Series',value_name='Rate')
-    st.vega_lite_chart({'data':{'values':trend.to_dict('records')},'height':220,
-        'mark':{'type':'line','point':True},'encoding':{
-            'x':{'field':'Date','type':'ordinal','sort':'ascending','title':None},
-            'y':{'field':'Rate','type':'quantitative','scale':{'domain':[0,1]},'axis':{'format':'.0%'},'title':'Hit rate'},
-            'color':{'field':'Series','type':'nominal','scale':{'range':['#23e689','#38bdf8']}},
-            'tooltip':[{'field':'Date'},{'field':'Series'},{'field':'Rate','format':'.1%'},{'field':'Settled picks'}]}},use_container_width=True)
+    st.vega_lite_chart({'data':{'values':daily.to_dict('records')},'height':210,
+        'background':'transparent','config':{'view':{'stroke':None},'axis':{'gridColor':'#1a2d3d','domainColor':'#1e3547','labelColor':'#9db1c0'}},
+        'encoding':{'x':{'field':'Date','type':'ordinal','sort':'ascending','title':None,'axis':{'labelAngle':0,'labelOverlap':True}}},
+        'layer':[{'mark':{'type':'area','line':{'color':'#23e689','strokeWidth':2.5},'color':{'x1':1,'y1':1,'x2':1,'y2':0,'gradient':'linear','stops':[{'offset':0,'color':'#23e68905'},{'offset':1,'color':'#23e68944'}]},'point':{'filled':True,'fill':'#23e689','size':65}},
+            'encoding':{'y':{'field':'Hit rate','type':'quantitative','scale':{'domain':[0,1]},'axis':{'format':'.0%'},'title':'Daily hit rate'},
+            'tooltip':[{'field':'Date'},{'field':'Hit rate','format':'.1%'},{'field':'Cumulative hit rate','format':'.1%'},{'field':'Settled picks'},{'field':'Wins'},{'field':'Losses'}]}},
+            {'mark':{'type':'line','color':'#38bdf8','strokeDash':[4,3]},'encoding':{'y':{'field':'Cumulative hit rate','type':'quantitative','scale':{'domain':[0,1]},'title':'Daily hit rate'}}}]},use_container_width=True)
+    st.caption('Green: daily hit rate. Dashed blue: cumulative hit rate.')
     render_direction_confidence_cards(st, settled.to_dict('records'))
     st.caption(f'Brier score uses {int(valid.sum())} settled picks with valid frozen probabilities. Pushes, pending, DNP and excluded picks do not count toward hit rate. No paid requests.')
 
@@ -5428,9 +5445,7 @@ def render_results_dashboard(wf, st):
         probabilities = pd.to_numeric(settled['Estimated hit probability'], errors='coerce') if 'Estimated hit probability' in settled else pd.Series(index=settled.index, dtype=float)
         valid = probabilities.between(0, 1)
         brier = ((probabilities[valid] - settled.loc[valid, 'Outcome'].eq('WIN').astype(float)) ** 2).mean()
-        st.markdown(ui_html('<div class="sl-results-kpis">'+''.join(
-            '<div class="sl-results-kpi"><span>'+ui_text(label)+'</span><strong>'+ui_text(value)+'</strong></div>'
-            for label,value in metrics)+result_brier_card_html(brier)+'</div>'),unsafe_allow_html=True)
+        render_compact_result_summary(st, wins, losses, brier)
         st.caption(f'Overall Brier: {int(valid.sum())} final pregame picks with valid saved probabilities. Rating labels are display thresholds, not a separate calibration test.')
         daily = results_daily_summary(visible)
         if wins + losses:
