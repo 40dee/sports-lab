@@ -1733,9 +1733,13 @@ def render_combos(wf, st):
     .combo-projection{text-align:right;}.combo-projection span{display:block;font-size:10px;color:#9db1c0;}.combo-projection strong{display:block;margin-top:3px;font-size:18px;color:#23e689;}
     @media(max-width:600px){.combo-leg{grid-template-columns:minmax(0,1fr) 66px 68px;gap:7px;padding:11px 9px;}.combo-player strong{font-size:12px;}.combo-player span{font-size:10px;}[class*="st-key-combo_option_"]{padding:12px!important;}}
     </style>"""),unsafe_allow_html=True)
-    if st.session_state.get('combo_mode') not in (None, 'Suggestions', 'Played entries'):
+    st.markdown("""<style>[class*="st-key-played_combo_"]{padding:8px!important;gap:4px!important;}[class*="st-key-played_combo_"] button{min-height:28px!important;padding:2px 8px!important;font-size:12px!important;}</style>""",unsafe_allow_html=True)
+    if st.session_state.get('combo_mode') not in (None, 'Suggestions', 'Played entries', 'Hit rates'):
         st.session_state.pop('combo_mode', None)
-    mode=st.segmented_control('Combo view',['Suggestions','Played entries'],default='Suggestions',key='combo_mode') or 'Suggestions'
+    mode=st.segmented_control('Combo view',['Suggestions','Played entries','Hit rates'],default='Suggestions',key='combo_mode') or 'Suggestions'
+    if mode=='Hit rates':
+        render_combo_hit_rates(wf.store,st)
+        return
     if mode=='Suggestions':
         try:refresh_combo_health(wf)
         except Exception as error:
@@ -1884,9 +1888,9 @@ def render_combos(wf, st):
                 outcomes={leg['forecast_id']:leg for leg in grade['legs']}
                 status={'ALL_HIT':('All hit','#22c55e'),'MISSED':('Missed','#ef4444'),'PENDING':('Pending','#9db1c0'),'VOID_REVIEW':('Tie / DNP review','#9db1c0')}.get(grade['state'],('Review','#9db1c0'))
                 with st.container(border=True,key='played_combo_'+combo['id']):
-                    html=f'<div style="display:flex;justify-content:space-between;gap:8px"><strong>{combo["size"]}-player entry</strong><strong style="color:{status[1]}">{status[0]}</strong></div>'
-                    html+=f'<div style="color:#9db1c0;font-size:12px;margin:5px 0">{ui_text(combo["day"])} · {grade["wins"]}/{combo["size"]} hit · {grade["pending"]} pending · {grade["voids"]} tie/DNP</div>'
-                    html+='<div style="display:flex;height:6px;border-radius:6px;overflow:hidden;margin:10px 0">'
+                    html=f'<div style="display:flex;justify-content:space-between;gap:6px;font-size:14px"><strong>{combo["size"]}-player entry</strong><strong style="color:{status[1]}">{status[0]}</strong></div>'
+                    html+=f'<div style="color:#9db1c0;font-size:11px;margin:2px 0">{ui_text(combo["day"])} · {grade["wins"]}/{combo["size"]} hit · {grade["pending"]} pending · {grade["voids"]} tie/DNP</div>'
+                    html+='<div style="display:flex;height:4px;border-radius:4px;overflow:hidden;margin:5px 0">'
                     for count,color in ((grade['wins'],'#22c55e'),(grade['losses'],'#ef4444'),(grade['pending'],'#64748b'),(grade['voids'],'#94a3b8')):
                         if count:html+=f'<div style="flex:{count};background:{color}"></div>'
                     html+='</div>'
@@ -1897,7 +1901,7 @@ def render_combos(wf, st):
                         mark={'WIN':'✓','LOSS':'✕'}.get(result,'')
                         actual=outcome.get('actual')
                         actual='—' if actual is None else str(actual)
-                        html+=f'<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;border-top:1px solid #263b4b;padding:10px 0"><div><strong>{ui_text(ui_name(leg["card"]["Player"]))}</strong><div style="font-size:12px;color:#9db1c0">{ui_text(ui_stat(leg["card"]))} · {ui_text(leg["direction"])} {ui_text(str(leg["card"]["Line"]))}</div></div><div style="text-align:right;color:{color}"><strong>{ui_text(actual)} <span style="font-size:18px;font-weight:800;color:{color}">{mark}</span></strong><div style="font-size:11px">{ui_text(result)} · Actual</div></div></div>'
+                        html+=f'<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;border-top:1px solid #263b4b;padding:4px 0;font-size:13px;line-height:1.25"><div><strong>{ui_text(ui_name(leg["card"]["Player"]))}</strong><div style="font-size:11px;color:#9db1c0">{ui_text(ui_stat(leg["card"]))} · {ui_text(leg["direction"])} {ui_text(str(leg["card"]["Line"]))}</div></div><div style="text-align:right;color:{color}"><strong>{ui_text(actual)} <span style="font-size:15px;font-weight:800;color:{color}">{mark}</span></strong><div style="font-size:11px">{ui_text(result)}</div></div></div>'
                     st.markdown(ui_html(html),unsafe_allow_html=True)
                     combo_played_button(wf.store,combo,st,'played')
         if entries:st.markdown('**Entries with stake and payout details**')
@@ -4901,9 +4905,7 @@ def combo_tier_result_rows(combos, grades, tier, policy, ranking_version):
 
 
 def render_combo_hit_rates(store, st, date='All dates'):
-    with st.expander('Combo hit rates · 2–6 players', expanded=False):
-        if not st.checkbox('Show combo hit rates', key='results_show_combo_hit_rates'):
-            return
+    st.markdown('**Combo hit rates · 2–6 players**')
     source=st.segmented_control('Combo results',['Model cohorts','Played combos'],
         default='Model cohorts',key='results_combo_source') or 'Model cohorts'
     tier=st.selectbox('Combo line type',['Standard','Goblin','Demon','Mixed'],key='results_combo_tier')
@@ -5511,7 +5513,6 @@ def render_results_dashboard(wf, st, audit_mode=False):
                     if (date == 'All dates' or row.get('Game date') == date)
                     and (platform == 'All platforms' or row.get('Platform') == platform)]
         render_standard_prop_cards(st, standard)
-        render_combo_hit_rates(wf.store,st,date)
 
     elif results_view == 'Sharp +EV':
         from result_scopes import sharp_market_breakdowns
