@@ -5916,7 +5916,7 @@ st.markdown("""<style id="sports-lab-readable-controls">
 </style>""", unsafe_allow_html=True)
 
 BASE = "https://api.oddspapi.io/v4"
-BOOKS = ("prizepicks", "kalshi")
+BOOKS = ("prizepicks",)
 
 ESPN_BASE = (
     "https://site.api.espn.com/apis/site/v2/"
@@ -6507,7 +6507,7 @@ def merge_scan_rows(previous, decoded, successful_fixtures):
     """Replace only successful scans; retain native imports and failed-game data."""
     successful = {str(value) for value in successful_fixtures}
     retained = [row for row in previous
-        if today_pregame(row.get('Start (UTC)')) and (
+        if str(row.get('Platform','')).lower() != 'kalshi' and today_pregame(row.get('Start (UTC)')) and (
             str(row.get('Fixture ID')) not in successful
             or row.get('Tier Source') == 'prizepicksapi.com'
             or row.get('Kalshi Source') == 'public API'
@@ -9159,15 +9159,8 @@ def render_saved_workspace(controls=True):
 
 @st.cache_data(ttl=60, show_spinner=False)
 def kalshi_public(path, params=None):
-    response = requests.get(
-        "https://external-api.kalshi.com/trade-api/v2/" + path,
-        params=params or {},
-        timeout=15,
-    )
-    if response.status_code == 404:
-        return {}
-    response.raise_for_status()
-    return response.json()
+    # Provider retired; preserve historical compatibility without network calls.
+    return {}
 
 
 def native_kalshi_quote(card):
@@ -12007,7 +12000,7 @@ def ui_board(page):
         st.caption('Proven Edges: 3PM, Fantasy MORE, or calibrated confidence below 50%. Historical screen, not a guarantee of future results.')
         direction_filter = st.segmented_control('Direction', ['All', 'MORE', 'LESS'], default='All', key='plays_direction_filter_v3', width='stretch') or 'All'
     with st.expander('Filters & Search'):
-        platform_options=['All', 'PrizePicks', 'Kalshi']+(['DraftKings'] if page=='Saved' else [])
+        platform_options=['All', 'PrizePicks']+(['DraftKings'] if page=='Saved' else [])
         if st.session_state.get('mobile_platform_buttons') not in platform_options:st.session_state.pop('mobile_platform_buttons',None)
         platform=st.segmented_control('Platform',platform_options,default='All',key='mobile_platform_buttons',width='stretch') or 'All'
         tier=st.selectbox('PrizePicks line type',['All','Standard','Goblin','Demon','Unverified'],index=1,key='mobile_tier')
@@ -12018,7 +12011,7 @@ def ui_board(page):
         auto=workflow_store.get('automation',slate_day()) or {}
         if auto.get('feed_partial') or auto.get('fantasy_partial'):st.caption('Partial feed · Missing provider pages are excluded.')
         st.caption('Market filters use saved no-vig quotes and confirmed offered sides. Sharp +EV is a 54% threshold screen; entry payout EV is not calculated. Save follows the original model side and existing checks.')
-    records = [card for card in rows if str(card.get('Platform','')).lower()!='draftkings']
+    records = [card for card in rows if str(card.get('Platform','')).lower() not in ('draftkings','kalshi')]
     # Keep every not-yet-started game visible, including late tipoffs.
     if game_window == 'Later games':
         cutoff = pd.Timestamp.now(tz='UTC') + pd.Timedelta(minutes=60)
@@ -12428,6 +12421,7 @@ def import_native_kalshi_rows(rows, fetch, teams, stamp):
 
 
 def render_native_kalshi_refresh():
+    return  # Kalshi imports disabled.
     rows = [row for row in st.session_state.get("v4_rows", [])
             if today_pregame(row.get("Start (UTC)"))]
     if not rows:
