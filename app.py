@@ -1648,6 +1648,76 @@ def combo_played_button(store, combo, st, context):
         st.rerun()
 
 
+def render_combo_research_history(wf, st):
+    st.caption('Learning uses the first complete daily paper cohort for both policies. Later rebuilds cannot replace that cohort. Repeated legs do not add samples to single-pick learning.')
+    rows=combo_results_rows(wf.store)
+    if rows:
+        df=pd.DataFrame(rows)
+        settled=df[df['Result'].isin(['ALL_HIT','MISSED'])]
+        summary=[]
+        for (size,policy),group in df.groupby(['Size','Policy']):
+            final=group[group['Result'].isin(['ALL_HIT','MISSED'])]
+            summary.append({'Players':int(size),'Policy':policy,'All hit':int((final['Result']=='ALL_HIT').sum()),
+                'Missed':int((final['Result']=='MISSED').sum()),'Pending / void review':len(group)-len(final),
+                'All-hit rate':None if final.empty else float((final['Result']=='ALL_HIT').mean()),'Days':group['Day'].nunique()})
+        st.dataframe(pd.DataFrame(summary),hide_index=True,use_container_width=True)
+        if not settled.empty:
+            chart=settled.assign(hit=settled['Result'].eq('ALL_HIT').astype(float)).groupby(['Size','Policy'],as_index=False)['hit'].mean()
+            st.bar_chart(chart,x='Size',y='hit',color='Policy',height=220)
+        with st.expander('Patterns: direction, stat, tier and shared-game exposure'):
+            st.dataframe(pd.DataFrame(combo_pattern_rows(wf.store,rows)),hide_index=True,use_container_width=True)
+        with st.expander('Frozen paper entry history and individual legs'):
+            history=df.sort_values('Day',ascending=False).head(100)
+            st.dataframe(history,hide_index=True,use_container_width=True)
+            labels={row['Combo ID']:f"{row['Day']} · {row['Size']} players · {row['Policy']} · {row['Result']} · {row['Combo ID'][:7]}" for row in history.to_dict('records')}
+            selected=st.selectbox('Inspect a frozen combo',list(labels),format_func=lambda key:labels[key],key='combo_history_detail')
+            combo=wf.store.get('combo',selected)
+            grade=wf.store.get('combo_grade',selected) or {}
+            leg_grades={item['forecast_id']:item for item in grade.get('legs',[])}
+            st.dataframe(pd.DataFrame([{'Player':ui_name(leg['card']['Player']),
+                'Stat':ui_stat(leg['card']),'Line':leg['card']['Line'],'Pick':leg['direction'],
+                'Projection':leg['projection'],'Actual':leg_grades.get(leg['forecast_id'],{}).get('actual'),
+                'Result':leg_grades.get(leg['forecast_id'],{}).get('outcome','PENDING')}
+                for leg in combo['legs']]),hide_index=True,use_container_width=True)
+            st.caption('Frozen '+combo['created_at']+' UTC · Research outcomes do not establish platform payout or reboot settlement.')
+    else:st.info('No complete daily learning cohorts yet. Historical singles are not backfilled into successful combos.')
+    with st.expander('All saved suggestions — graded legs'):
+        all_combos=dict(wf.store.items('combo'))
+        all_grades=dict(wf.store.items('combo_grade'))
+        ordered=sorted(all_combos,key=lambda key:all_combos[key]['created_at'],reverse=True)[:100]
+        if ordered:
+            chosen=st.selectbox('Saved paper combo',ordered,format_func=lambda key:
+                f"{all_combos[key]['day']} · {all_combos[key]['size']} players · {all_grades.get(key,{}).get('state','PENDING')} · {key[:7]}",key='combo_all_history')
+            combo=all_combos[chosen];grade=all_grades.get(chosen,{})
+            results={leg['forecast_id']:leg for leg in grade.get('legs',[])}
+            st.dataframe(pd.DataFrame([{'Player':ui_name(leg['card']['Player']),
+                'Stat':ui_stat(leg['card']),'Line':leg['card']['Line'],'Pick':leg['direction'],
+                'Projection':leg['projection'],'Actual':results.get(leg['forecast_id'],{}).get('actual'),
+                'Result':results.get(leg['forecast_id'],{}).get('outcome','PENDING')}
+                for leg in combo['legs']]),hide_index=True,use_container_width=True)
+            combo_played_button(wf.store,combo,st,'history')
+            st.caption('Frozen '+combo['created_at']+' UTC · '+grade.get('state','PENDING')+' · Paper direction results; no payout assumed.')
+        else:st.caption('No saved suggestions yet.')
+    st.markdown('**Learning status**')
+    # Display-only: browsing does not promote a model or grade games.
+    reviews=wf.store.items('combo_review')
+    for size in range(2,7):
+        model=wf.store.get('combo_model',str(size)) or {'policy':'balanced-v1'}
+        latest=sorted([v for _,v in reviews if v.get('size')==size],key=lambda v:v.get('reviewed_at',''))
+        if latest:
+            r=latest[-1]
+            st.caption(f"{size} players · {model['policy']} · {r['status']} · test {r['candidate_accuracy']:.1%} versus prior {r['incumbent_accuracy']:.1%} across {r['holdout_days']} later days")
+        else:
+            days={}
+            for row in rows:
+                if row['Size']==size:
+                    days.setdefault(row['Day'],{}).setdefault(row['Policy'],[]).append(row['Result'])
+            paired=sum(all(len(values.get(p,[]))==3 and all(v in ('ALL_HIT','MISSED') for v in values[p])
+                for p in COMBO_POLICIES) for values in days.values())
+            st.caption(f'{size} players · {model["policy"]} · {paired}/14 paired settled days · No completed policy comparison yet.')
+    st.caption('Activation requires ≥14 paired settled days (10 earlier +4 later), ≥120 distinct legs and ≥40 games; challenger must improve later-day all-hit rate by ≥2 percentage points. Overlapping combos are not independent. This learns selection diversity, not profitability or calibrated probabilities.')
+
+
 def render_combos(wf, st):
     st.subheader('Combos')
     st.caption('Proven Edges: 3PM or Fantasy MORE, with calibrated confidence below 50% or aligned saved consensus (53.5%+, two books). No same-game repeated stat groups.')
@@ -1663,7 +1733,9 @@ def render_combos(wf, st):
     .combo-projection{text-align:right;}.combo-projection span{display:block;font-size:10px;color:#9db1c0;}.combo-projection strong{display:block;margin-top:3px;font-size:18px;color:#23e689;}
     @media(max-width:600px){.combo-leg{grid-template-columns:minmax(0,1fr) 66px 68px;gap:7px;padding:11px 9px;}.combo-player strong{font-size:12px;}.combo-player span{font-size:10px;}[class*="st-key-combo_option_"]{padding:12px!important;}}
     </style>"""),unsafe_allow_html=True)
-    mode=st.segmented_control('Combo view',['Suggestions','Results & learning','Played entries'],default='Suggestions',key='combo_mode') or 'Suggestions'
+    if st.session_state.get('combo_mode') not in (None, 'Suggestions', 'Played entries'):
+        st.session_state.pop('combo_mode', None)
+    mode=st.segmented_control('Combo view',['Suggestions','Played entries'],default='Suggestions',key='combo_mode') or 'Suggestions'
     if mode=='Suggestions':
         try:refresh_combo_health(wf)
         except Exception as error:
@@ -1793,79 +1865,12 @@ def render_combos(wf, st):
                             record_combo_actual(wf.store,combo,entry_id,entry_type,stake,terms,confirmed)
                             st.success('Played entry recorded separately from paper suggestions.')
                         except (ValueError,TypeError,json.JSONDecodeError) as error:st.error(str(error))
-    elif mode=='Results & learning':
-        st.caption('Learning uses the first complete daily paper cohort for both policies. Later rebuilds cannot replace that cohort. Repeated legs do not add samples to single-pick learning.')
-        rows=combo_results_rows(wf.store)
-        if rows:
-            df=pd.DataFrame(rows)
-            settled=df[df['Result'].isin(['ALL_HIT','MISSED'])]
-            summary=[]
-            for (size,policy),group in df.groupby(['Size','Policy']):
-                final=group[group['Result'].isin(['ALL_HIT','MISSED'])]
-                summary.append({'Players':int(size),'Policy':policy,'All hit':int((final['Result']=='ALL_HIT').sum()),
-                    'Missed':int((final['Result']=='MISSED').sum()),'Pending / void review':len(group)-len(final),
-                    'All-hit rate':None if final.empty else float((final['Result']=='ALL_HIT').mean()),'Days':group['Day'].nunique()})
-            st.dataframe(pd.DataFrame(summary),hide_index=True,use_container_width=True)
-            if not settled.empty:
-                chart=settled.assign(hit=settled['Result'].eq('ALL_HIT').astype(float)).groupby(['Size','Policy'],as_index=False)['hit'].mean()
-                st.bar_chart(chart,x='Size',y='hit',color='Policy',height=220)
-            with st.expander('Patterns: direction, stat, tier and shared-game exposure'):
-                st.dataframe(pd.DataFrame(combo_pattern_rows(wf.store,rows)),hide_index=True,use_container_width=True)
-            with st.expander('Frozen paper entry history and individual legs'):
-                history=df.sort_values('Day',ascending=False).head(100)
-                st.dataframe(history,hide_index=True,use_container_width=True)
-                labels={row['Combo ID']:f"{row['Day']} · {row['Size']} players · {row['Policy']} · {row['Result']} · {row['Combo ID'][:7]}" for row in history.to_dict('records')}
-                selected=st.selectbox('Inspect a frozen combo',list(labels),format_func=lambda key:labels[key],key='combo_history_detail')
-                combo=wf.store.get('combo',selected)
-                grade=wf.store.get('combo_grade',selected) or {}
-                leg_grades={item['forecast_id']:item for item in grade.get('legs',[])}
-                st.dataframe(pd.DataFrame([{'Player':ui_name(leg['card']['Player']),
-                    'Stat':ui_stat(leg['card']),'Line':leg['card']['Line'],'Pick':leg['direction'],
-                    'Projection':leg['projection'],'Actual':leg_grades.get(leg['forecast_id'],{}).get('actual'),
-                    'Result':leg_grades.get(leg['forecast_id'],{}).get('outcome','PENDING')}
-                    for leg in combo['legs']]),hide_index=True,use_container_width=True)
-                st.caption('Frozen '+combo['created_at']+' UTC · Research outcomes do not establish platform payout or reboot settlement.')
-        else:st.info('No complete daily learning cohorts yet. Historical singles are not backfilled into successful combos.')
-        with st.expander('All saved suggestions — graded legs'):
-            all_combos=dict(wf.store.items('combo'))
-            all_grades=dict(wf.store.items('combo_grade'))
-            ordered=sorted(all_combos,key=lambda key:all_combos[key]['created_at'],reverse=True)[:100]
-            if ordered:
-                chosen=st.selectbox('Saved paper combo',ordered,format_func=lambda key:
-                    f"{all_combos[key]['day']} · {all_combos[key]['size']} players · {all_grades.get(key,{}).get('state','PENDING')} · {key[:7]}",key='combo_all_history')
-                combo=all_combos[chosen];grade=all_grades.get(chosen,{})
-                results={leg['forecast_id']:leg for leg in grade.get('legs',[])}
-                st.dataframe(pd.DataFrame([{'Player':ui_name(leg['card']['Player']),
-                    'Stat':ui_stat(leg['card']),'Line':leg['card']['Line'],'Pick':leg['direction'],
-                    'Projection':leg['projection'],'Actual':results.get(leg['forecast_id'],{}).get('actual'),
-                    'Result':results.get(leg['forecast_id'],{}).get('outcome','PENDING')}
-                    for leg in combo['legs']]),hide_index=True,use_container_width=True)
-                combo_played_button(wf.store,combo,st,'history')
-                st.caption('Frozen '+combo['created_at']+' UTC · '+grade.get('state','PENDING')+' · Paper direction results; no payout assumed.')
-            else:st.caption('No saved suggestions yet.')
-        st.markdown('**Learning status**')
-        # Display-only: browsing does not promote a model or grade games.
-        reviews=wf.store.items('combo_review')
-        for size in range(2,7):
-            model=wf.store.get('combo_model',str(size)) or {'policy':'balanced-v1'}
-            latest=sorted([v for _,v in reviews if v.get('size')==size],key=lambda v:v.get('reviewed_at',''))
-            if latest:
-                r=latest[-1]
-                st.caption(f"{size} players · {model['policy']} · {r['status']} · test {r['candidate_accuracy']:.1%} versus prior {r['incumbent_accuracy']:.1%} across {r['holdout_days']} later days")
-            else:
-                days={}
-                for row in rows:
-                    if row['Size']==size:
-                        days.setdefault(row['Day'],{}).setdefault(row['Policy'],[]).append(row['Result'])
-                paired=sum(all(len(values.get(p,[]))==3 and all(v in ('ALL_HIT','MISSED') for v in values[p])
-                    for p in COMBO_POLICIES) for values in days.values())
-                st.caption(f'{size} players · {model["policy"]} · {paired}/14 paired settled days · No completed policy comparison yet.')
-        st.caption('Activation requires ≥14 paired settled days (10 earlier +4 later), ≥120 distinct legs and ≥40 games; challenger must improve later-day all-hit rate by ≥2 percentage points. Overlapping combos are not independent. This learns selection diversity, not profitability or calibrated probabilities.')
+
     else:
         marked=[v for _,v in wf.store.items('combo_played') if v.get('active')]
         marked.sort(key=lambda v:v.get('marked_at',''),reverse=True)
         entries=wf.store.items('combo_actual')
-        if not marked and not entries:st.info('Nothing marked as played yet. Tap I played this on a suggestion or a saved combo in Results & learning.')
+        if not marked and not entries:st.info('Nothing marked as played yet. Tap I played this on a suggestion or a saved combo in Settings → Combo research history.')
         if marked:
             st.caption('Your played combos · Self-reported selections. No entry ID or payout details required. Marking does not place a bet.')
             for entry in marked:
@@ -12520,6 +12525,9 @@ def render_app_pages():
                 st.caption("Optional sample test can consume up to four credits. Not a balance refresh.")
                 from the_odds_api import render_probe as render_the_odds_api_probe
                 render_the_odds_api_probe(st, workflow_store, setting("THE_ODDS_API_KEY", ""))
+            with st.expander("Combo research history", expanded=False):
+                if st.checkbox("Load combo research history", key="settings_load_combo_history"):
+                    render_combo_research_history(workflow, st)
             with st.expander("Grading audits", expanded=False):
                 if st.checkbox("Load grading audits", key="settings_load_grading_audits"):
                     render_results_dashboard(workflow, st, audit_mode=True)
