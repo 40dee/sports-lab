@@ -48,7 +48,7 @@ jobs:
             python app.py --auto-board --scheduled
           fi
       - name: Original Monte Carlo V1 research (saved board only)
-        if: ${{ success() && steps.capture.outputs.new_board == 'true' }}
+        if: ${{ success() }}
         continue-on-error: true
         run: python scripts/game_monte_carlo.py
       - name: Export daily saved picks
