@@ -131,7 +131,7 @@ def load_comparison(wf,state,refresh=False):
     import time
     key="_compare_saved_results_v3"
     saved=state.get(key)
-    if not refresh and saved is not None and time.monotonic()-saved[0]<60:
+    if not refresh and saved is not None and time.monotonic()-saved[0]<1800:
         return saved[1]
     cache=getattr(wf.store,"_read_cache",None)
     if isinstance(cache,dict):
@@ -175,20 +175,24 @@ def render(wf,st):
         st.markdown(html+'</div>',unsafe_allow_html=True)
     for model in models:
         metrics=summarize(frame[frame.Model.eq(model)])
-        st.markdown("#### "+model)
-        cards([
-            ("Accuracy",fmt(metrics["Accuracy"],"pct"),f'{metrics["Settled"]} settled'),
-            ("Brier score",fmt(metrics["Brier"],"brier"),"Raw: "+fmt(metrics["Raw Brier"],"brier")),
-            ("Wins",metrics["Wins"],"Correct predictions"),
-            ("Losses",metrics["Losses"],"Incorrect predictions"),
-            ("Pending",metrics["Pending"],f'{metrics["Excluded"]} excluded'),
-            ("Ties",metrics["Tie"],"Pushes"),
-            ("DNP",metrics["DNP"],"Did not play"),
-            ("Insufficient evidence",metrics["Insufficient evidence"],"Excluded"),
-            ("Other exclusions",metrics["Other"],"Excluded"),
-        ])
-        cards([(side,fmt(metrics[side+" hit rate"],"pct"),
-            f'{metrics[side+" wins"]}W–{metrics[side+" losses"]}L · {fmt(metrics[side+" share"],"pct")} of settled picks') for side in ("MORE","LESS")])
+        def metric(key,kind="count"):
+            return escape(fmt(metrics[key],kind))
+        win_pct=100*metrics["Wins"]/metrics["Settled"] if metrics["Settled"] else 0
+        loss_pct=100-win_pct if metrics["Settled"] else 0
+        html='<div class="sl-results-kpi" style="display:block;margin:0 0 12px;padding:14px;">'
+        html+=f'<strong style="font-size:1.15rem">{escape(model)}</strong>'
+        html+='<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:12px 0">'
+        for label,value in (("Accuracy",metric("Accuracy","pct")),("Brier score",metric("Brier","brier")),("Settled",metric("Settled"))):
+            html+=f'<div style="min-width:0"><span>{label}</span><strong style="font-size:clamp(0.95rem,3vw,1.25rem);overflow-wrap:anywhere">{value}</strong></div>'
+        html+='</div>'
+        html+=f'<div role="img" aria-label="{metrics["Wins"]} wins, {metrics["Losses"]} losses" style="display:flex;height:9px;border-radius:8px;overflow:hidden;background:#334155"><div style="width:{win_pct:.6f}%;background:#22c55e"></div><div style="width:{loss_pct:.6f}%;background:#ef4444"></div></div>'
+        html+=f'<div style="display:flex;justify-content:space-between;margin:6px 0 12px"><span style="color:#22c55e">{metric("Wins")} Wins</span><span style="color:#ef4444">{metric("Losses")} Losses</span></div>'
+        html+='<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;border-top:1px solid #334155;padding-top:10px">'
+        for side in ("MORE","LESS"):
+            html+=f'<div><span>{side} · {metric(side+" wins")}W–{metric(side+" losses")}L</span><strong style="font-size:1.1rem">{metric(side+" hit rate","pct")}</strong><span>{metric(side+" share","pct")} of settled picks</span></div>'
+        html+='</div>'
+        html+=f'<div style="border-top:1px solid #334155;margin-top:10px;padding-top:10px"><span>Pending: {metric("Pending")} · Excluded: {metric("Excluded")}</span><span>Ties: {metric("Tie")} · DNP: {metric("DNP")} · Insufficient evidence: {metric("Insufficient evidence")}</span><span>Raw Brier: {metric("Raw Brier","brier")} · Other exclusions: {metric("Other")}</span></div></div>'
+        st.markdown(html,unsafe_allow_html=True)
     st.caption("Lower Brier is better. Analytical and Ghost use calibrated probabilities; V1 uses raw simulated probabilities. V2-A/B are Fantasy Score only and evaluate the frozen Analytical direction; their accuracy is not an independent direction test. Their saved probabilities are shown without additional calibration.")
     st.markdown("#### Performance by stat")
     if frame.empty:st.info("Waiting for eligible saved predictions in this cohort.")
