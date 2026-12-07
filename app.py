@@ -5504,8 +5504,8 @@ def render_results_dashboard(wf, st, audit_mode=False):
                         '✓ Sharp aligned (53.5%+ · model side)',
                         '🎯 Pinnacle-backed (53.5%+ · sharp side)',
                         '⚠️ Sharp opposition (<49% · model side)')
-        sharp_cards = []
-        for label in sharp_labels:
+        sharp_cards = '<div class="sl-results-kpi" style="display:block;margin:8px 0 14px;padding:14px"><strong>Sharp Market Performance</strong>'
+        for i, label in enumerate(sharp_labels):
             row = sharp_lookup.get(label, {})
             settled = int(row.get('Settled', 0))
             wins_bucket = int(row.get('Wins', 0))
@@ -5513,12 +5513,12 @@ def render_results_dashboard(wf, st, audit_mode=False):
             rate = wins_bucket / settled if settled else None
             color = '#23e689' if rate is not None and rate >= .542 else '#e04f5f' if rate is not None and rate < .5 else '#f3f8ff'
             value = f'{rate:.1%}' if rate is not None else '—'
-            sharp_cards.append('<div class="sl-results-kpi"><span>' + ui_text(label)
-                + '</span><strong style="color:' + color + '">' + ui_text(value)
-                + '</strong><span>' + ui_text(f'{wins_bucket}W–{losses_bucket}L · {settled} settled')
-                + '</span></div>')
-        st.markdown(ui_html('<div class="sl-results-kpis">' + ''.join(sharp_cards) + '</div>'),
-                    unsafe_allow_html=True)
+            sharp_cards += '<div style="border-top:1px solid #334155;margin-top:10px;padding-top:10px">'
+            sharp_cards += f'<div style="display:flex;justify-content:space-between;gap:8px;align-items:center"><span>{ui_text(label)}</span><strong style="color:{color};font-size:1.1rem">{ui_text(value)}</strong></div>'
+            if settled:
+                sharp_cards += result_win_loss_bar(wins_bucket, losses_bucket)
+            sharp_cards += f'<div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap"><span><span style="color:#22c55e;display:inline">{wins_bucket}W</span>–<span style="color:#ef4444;display:inline">{losses_bucket}L</span></span><span>{settled} settled</span></div></div>'
+        st.markdown(ui_html(sharp_cards + '</div>'), unsafe_allow_html=True)
         st.download_button('Download Sharp +EV CSV',
                            pd.DataFrame(sharp_rows, columns=['Category','Settled','Wins','Losses','Hit rate']).to_csv(index=False),
                            'nba_sharp_market.csv', 'text/csv', key='results_sharp_csv')
