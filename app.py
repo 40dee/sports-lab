@@ -4928,7 +4928,7 @@ def result_win_loss_bar(wins, losses):
 def render_result_record_cards(st, records):
     """Compact display of existing settled records."""
     html = '<div class="sl-results-kpi" style="display:block;margin:8px 0 14px">'
-    for i, (label, wins, losses) in enumerate(records):
+    for i, (label, wins, losses) in enumerate((record for record in records if record[1] + record[2] > 0)):
         total = wins + losses
         rate = wins / total if total else None
         color = '#23e689' if rate is not None and rate >= .542 else '#e04f5f' if rate is not None and rate < .5 else '#f3f8ff'
