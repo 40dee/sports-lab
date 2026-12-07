@@ -1,5 +1,7 @@
 name: NBA grading worker
 on:
+  repository_dispatch:
+    types: [nba-board-wake]
   workflow_dispatch:
     inputs:
       cleanup_only:
