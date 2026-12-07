@@ -145,27 +145,18 @@ def load_comparison(wf,state,refresh=False):
 def render(wf,st):
     st.markdown("### Model Comparison")
     st.caption("Prospective results from December 1, 2026 · Standard playable PrizePicks lines · no historical proxy backtest mixed in.")
-    refresh=st.button("Refresh comparison",key="compare_refresh")
     try:
         with st.spinner("Loading saved model comparisons…"):
-            frame,invalid,historical=load_comparison(wf,st.session_state,refresh)
+            frame,invalid,historical=load_comparison(wf,st.session_state)
     except Exception as error:
         import logging
         logging.getLogger(__name__).exception("Saved comparison load failed")
         st.warning("Comparison unavailable. Existing predictions and grades are unchanged.")
         return
-    a,b=st.columns(2)
-    date=a.selectbox("Pacific game date",["All dates"]+sorted(frame.Date.unique(),reverse=True),key="compare_date")
-    stat=b.selectbox("Stat",["All stats"]+sorted(frame.Stat.unique()),key="compare_stat")
+    date=st.selectbox("Pacific game date",["All dates"]+sorted(frame.Date.unique(),reverse=True),key="compare_date")
     if date!="All dates":frame=frame[frame.Date.eq(date)]
-    if stat!="All stats":frame=frame[frame.Stat.eq(stat)]
-    scope=st.radio("Comparison cohort",["All eligible predictions","All three matched","Analytical vs V1 matched","Analytical vs Ghost matched","V2 A/B matched with Analytical and V1"],horizontal=True,key="compare_scope")
     models=MODELS
-    if scope!="All eligible predictions":
-        models=MODELS[:3] if scope=="All three matched" else (MODELS[0],MODELS[1],MODELS[3],MODELS[4]) if scope=="V2 A/B matched with Analytical and V1" else (MODELS[0],MODELS[1] if scope=="Analytical vs V1 matched" else MODELS[2])
-        frame=matched(frame,models)
-    else:
-        st.caption("Different sample sizes and stat coverage; use matched cohorts for head-to-head conclusions.")
+    st.caption("All eligible predictions · sample sizes and stat coverage differ between models.")
     def fmt(v,kind):
         return "—" if v is None else (f"{v:.2%}" if kind=="pct" else f"{v:.6f}" if kind=="brier" else str(v))
     def cards(items):
