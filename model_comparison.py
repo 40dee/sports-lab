@@ -142,7 +142,7 @@ def load_comparison(wf,state,refresh=False):
     state[key]=(time.monotonic(),result)
     return result
 
-def render(wf,st):
+def render(wf,st,shadow_renderer=None):
     st.markdown("### Model Comparison")
     st.caption("Prospective results from December 1, 2026 · Standard playable PrizePicks lines · no historical proxy backtest mixed in.")
     try:
@@ -184,6 +184,8 @@ def render(wf,st):
         html+='</div>'
         html+=f'<div style="border-top:1px solid #334155;margin-top:10px;padding-top:10px"><span>Pending: {metric("Pending")} · Excluded: {metric("Excluded")}</span><span>Ties: {metric("Tie")} · DNP: {metric("DNP")} · Insufficient evidence: {metric("Insufficient evidence")}</span><span>Raw Brier: {metric("Raw Brier","brier")} · Other exclusions: {metric("Other")}</span></div></div>'
         st.markdown(html,unsafe_allow_html=True)
+        if model == "Ghost V2" and shadow_renderer is not None:
+            shadow_renderer(wf.store, st)
     st.caption("Lower Brier is better. Analytical and Ghost use calibrated probabilities; V1 uses raw simulated probabilities. V2-A/B are Fantasy Score only and evaluate the frozen Analytical direction; their accuracy is not an independent direction test. Their saved probabilities are shown without additional calibration.")
     st.markdown("#### Performance by stat")
     if frame.empty:st.info("Waiting for eligible saved predictions in this cohort.")
