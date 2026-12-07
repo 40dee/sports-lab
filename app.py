@@ -4901,7 +4901,7 @@ def combo_playable_result_tier(combo, tier):
     return tier == 'All Playable' or combo_line_type(combo) == tier
 
 
-def combo_tier_result_rows(combos, grades, tier, policy, ranking_version):
+def combo_tier_result_rows(combos, grades, tier, policy, ranking_version, all_saved=False):
     # Freeze the first available three options per day/size/tier/policy/version.
     # Later rebuilds and hindsight winners must not inflate the record.
     groups={};rows=[]
@@ -4911,7 +4911,7 @@ def combo_tier_result_rows(combos, grades, tier, policy, ranking_version):
         version=(combo.get('ranking_model') or {}).get('version','original-gap-v1')
         if combo.get('policy')!=policy or not (combo_line_type(combo)==tier if tier=='Demon' else combo_playable_result_tier(combo,tier)) or version!=ranking_version:continue
         group=(combo.get('day'),combo.get('size'),combo_line_type(combo))
-        if groups.get(group,0)>=3:continue
+        if not all_saved and groups.get(group,0)>=3:continue
         groups[group]=groups.get(group,0)+1
         grade=grades.get(key) or {}
         rows.append({'Combo ID':key,'Day':combo['day'],'Size':combo['size'],
@@ -4930,8 +4930,13 @@ def render_combo_hit_rates(store, st, date='All dates', research=False):
         versions={'Proven Edges':'proven-edges-v1','Eligibility & diversity':'eligibility-diversity-v1','Original gap ranking':'original-gap-v1','Learned adjustment':'reliability-blend-v1','Learned adjustment (neutral base)':'reliability-blend-v2-neutral-base'}
         ranking=st.selectbox('Ranking version',list(versions),index=0,key='results_combo_ranking_v2') if research else 'Proven Edges'
         version=versions[ranking]
-        rows=combo_tier_result_rows(combos,dict(store.items('combo_grade')),tier,policy,version)
-        st.caption('First available three saved options per day, player count and playable line type for this policy and ranking version. All Playable combines those tier samples. Later rebuilds excluded; older missing tiers are not reconstructed.')
+        scope=st.selectbox('Combo sample',['First 3 per day','All saved combos'],key='results_combo_sample_'+str(research))
+        all_saved=scope=='All saved combos'
+        rows=combo_tier_result_rows(combos,dict(store.items('combo_grade')),tier,policy,version,all_saved=all_saved)
+        if all_saved:
+            st.caption('All unique saved combo IDs matching the selected tier, policy and ranking version, including later rebuilds. Not an independent or frozen performance sample; unsaved candidates are not included.')
+        else:
+            st.caption('First available three saved options per day, player count and playable line type for this policy and ranking version. All Playable combines those tier samples. Later rebuilds excluded; older missing tiers are not reconstructed.')
     else:
         marks={v['combo_id'] for _,v in store.items('combo_played') if v.get('active')}
         marks.update(v['combo_id'] for _,v in store.items('combo_actual'))
@@ -4956,7 +4961,7 @@ def render_combo_hit_rates(store, st, date='All dates', research=False):
             html += '<span>Settled: '+ui_text(m['Settled combos'])+' · Pending: '+ui_text(m['Pending'])+' · Tie / DNP review: '+ui_text(m['Tie / DNP review'])+' · Days: '+ui_text(m['Days'])+'</span></div>'
         st.markdown(ui_html(html+'</div>'),unsafe_allow_html=True)
     if not rows:st.caption('No saved combos match these filters yet. No hit rate is invented.')
-    st.caption('Standard/Goblin/Demon means every leg has that tier; Mixed means multiple tiers. Hit rate = full combo hits ÷ (full hits + misses). Pending and tie/DNP reviews are separate. Overlapping combos are not independent. Game-date filter applies; singles platform/result filters do not.')
+    st.caption('Standard/Goblin means every leg has that tier; Mixed means Standard and Goblin legs. Hit rate = full combo hits ÷ (full hits + misses). Pending and tie/DNP reviews are separate. Overlapping combos are not independent. Game-date filter applies; singles platform/result filters do not.')
 
 
 def result_win_loss_bar(wins, losses):
