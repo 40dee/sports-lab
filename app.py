@@ -12013,36 +12013,33 @@ def ui_board(page):
         ui_detail(selected, forecasts)
         return
     st.subheader('Your NBA plays')
-    view = (st.segmented_control('Board view', ['Top plays', 'All props'], default=st.session_state.get('mobile_view', 'Top plays'), key='mobile_view_buttons', width='stretch') or 'Top plays') if page != 'Saved' else 'All props'
-    market_filter='All';sharp_sort='Model score'
+    view='All props'
+    market_filter='All'
+    sharp_sort='Model score'
     if page=='Plays':
-        market_filter=st.segmented_control('Market',['All','✓ Sharp aligned (53.5%+)','🔥 Sharp +EV (54%+)'],default='All',key='plays_market_filter',width='stretch') or 'All'
-        if st.session_state.get('plays_sharp_sort') not in (None,'Highest sharp %','Model score'):
-            st.session_state.pop('plays_sharp_sort',None)
-        sharp_sort=st.segmented_control('Sort by',['Model score','Highest sharp %'],default='Model score',key='plays_sharp_sort',width='stretch') or 'Model score'
-    stat = st.segmented_control('Stat', ['All','Points','Rebounds','Assists','PRA','3PM','Fantasy Score'], default=st.session_state.get('mobile_stat_pills','All'), key='mobile_stat_pills',label_visibility='collapsed',width='stretch') or 'All'
+        board_choice=st.segmented_control('Board',['Model picks','All props'],default='Model picks',key='plays_clean_board',width='stretch') or 'Model picks'
+        view='Top plays' if board_choice=='Model picks' else 'All props'
+        market_choice=st.segmented_control('Market',['All','Sharp aligned','Sharp 54%+'],default='All',key='plays_clean_market',width='stretch') or 'All'
+        market_filter={'All':'All','Sharp aligned':'✓ Sharp aligned (53.5%+)','Sharp 54%+':'🔥 Sharp +EV (54%+)'}[market_choice]
+    stat_choice=st.segmented_control('Stat',['All','PTS','REB','AST','PRA','3PM','Fantasy'],default='All',key='plays_clean_stat',width='stretch') or 'All'
+    stat={'PTS':'Points','REB':'Rebounds','AST':'Assists','Fantasy':'Fantasy Score'}.get(stat_choice,stat_choice)
     kind='Fantasy' if stat=='Fantasy Score' else 'All'
-    confidence_filter = direction_filter = 'All'
-    if page == 'Plays':
-        if st.session_state.get('plays_edge_filter_v1') not in (None, 'Proven Edges', 'All'):
-            st.session_state.pop('plays_edge_filter_v1', None)
-        confidence_filter = st.segmented_control('Confidence Filter',
-            ['Proven Edges', 'All'], default='Proven Edges',
-            key='plays_edge_filter_v1', width='stretch') or 'Proven Edges'
-        st.caption('Proven Edges: 3PM, Fantasy MORE, or calibrated confidence below 50%. Historical screen, not a guarantee of future results.')
-        direction_filter = st.segmented_control('Direction', ['All', 'MORE', 'LESS'], default='All', key='plays_direction_filter_v3', width='stretch') or 'All'
-    with st.expander('Filters & Search'):
-        platform_options=['All', 'PrizePicks']+(['DraftKings'] if page=='Saved' else [])
-        if st.session_state.get('mobile_platform_buttons') not in platform_options:st.session_state.pop('mobile_platform_buttons',None)
-        platform=st.segmented_control('Platform',platform_options,default='All',key='mobile_platform_buttons',width='stretch') or 'All'
-        tier=st.selectbox('PrizePicks line type',['All','Standard','Goblin','Demon','Unverified'],index=1,key='mobile_tier')
-        game_window=(st.segmented_control('Game window',['All upcoming','Later games'],default='All upcoming',key='mobile_game_window') or 'All upcoming') if page!='Saved' else 'All upcoming'
-        search=st.text_input('Find player',placeholder='Search by name…',key='mobile_search')
-        compact_lines=st.checkbox('Group repeated lines (show strongest threshold per player/stat)',value=(view=='Top plays'),key='mobile_group_repeated_lines',help='Display only; original lines and forecasts remain saved.') if page!='Saved' else False
-        if coverage:st.caption(f"Saved board: {coverage.get('ready',0)}/{coverage.get('imported',0)} calculated before tipoff")
-        auto=workflow_store.get('automation',slate_day()) or {}
-        if auto.get('feed_partial') or auto.get('fantasy_partial'):st.caption('Partial feed · Missing provider pages are excluded.')
-        st.caption('Market filters use saved no-vig quotes and confirmed offered sides. Sharp +EV is a 54% threshold screen; entry payout EV is not calculated. Save follows the original model side and existing checks.')
+    confidence_filter=direction_filter='All'
+    platform='PrizePicks'
+    game_window='All upcoming'
+    compact_lines=False
+    search=''
+    if page=='Plays':
+        tier=st.segmented_control('Line type',['Standard','Goblin'],default='Standard',key='plays_clean_tier',width='stretch') or 'Standard'
+        direction_filter=st.segmented_control('Direction',['All','MORE','LESS'],default='All',key='plays_direction_filter_v3',width='stretch') or 'All'
+        with st.expander('Optional filters'):
+            search=st.text_input('Find player',placeholder='Search by name…',key='plays_clean_search')
+            compact_lines=st.checkbox('Group alternate lines',value=False,key='plays_clean_group')
+            st.caption('Sharp filters use saved no-vig sportsbook probabilities, not entry payout EV.')
+    else:
+        tier=st.selectbox('Line type',['All','Standard','Goblin','Demon','Unverified'],key='saved_clean_tier')
+    auto=workflow_store.get('automation',slate_day()) or {}
+    if auto.get('feed_partial') or auto.get('fantasy_partial'):st.caption('Partial feed · Missing provider pages are excluded.')
     records = [card for card in rows if str(card.get('Platform','')).lower() not in ('draftkings','kalshi')]
     # Keep every not-yet-started game visible, including late tipoffs.
     if game_window == 'Later games':
@@ -12081,7 +12078,7 @@ def ui_board(page):
     def matches_direction(card):
         result = (saved_prediction(forecasts, card) or {}).get('result') or {}
         direction = str(result.get('direction') or '').upper()
-        return direction in ('MORE', 'LESS') and (direction_filter == 'All' or direction == direction_filter)
+        return direction in ('MORE', 'LESS') and (str(card.get('Line Type','')).lower() != 'goblin' or direction == 'MORE') and (direction_filter == 'All' or direction == direction_filter)
     records = [card for card in records if matches_direction(card)]
     if confidence_filter == 'Proven Edges':
         from probability_calibration import display_probability
@@ -12117,7 +12114,7 @@ def ui_board(page):
             st.warning('No entry-ready picks passed the current checks. Showing saved pregame projections for review below. Their exact lines or offered directions need verification; these are not current slip recommendations.')
         elif len(calculated)>len(verified):
             st.caption(f'{len(calculated)-len(verified)} saved forecasts need line verification; they remain visible below with review labels.')
-        st.caption('Model score is experimental gap size, not validated confidence. Sharp sorting uses saved sportsbook quotes.')
+
     else:
         records.sort(key=lambda c: (str(c['Player']), ui_stat(c), float(c['Line'])))
     # Display-only grouping: alternate thresholds are still retained as
