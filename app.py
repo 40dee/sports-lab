@@ -4886,6 +4886,20 @@ def combo_line_type(combo):
     return next(iter(tiers)).title() if len(tiers)==1 else 'Mixed'
 
 
+def combo_playable_result_tier(combo, tier):
+    legs = combo.get('legs') or []
+    if not legs:
+        return False
+    for leg in legs:
+        line_type = str(leg.get('card', {}).get('Line Type', '')).strip().lower()
+        direction = str(leg.get('direction', '')).strip().upper()
+        if line_type not in ('standard', 'regular', 'goblin'):
+            return False
+        if direction not in ('MORE', 'LESS') or (line_type == 'goblin' and direction != 'MORE'):
+            return False
+    return tier == 'All Playable' or combo_line_type(combo) == tier
+
+
 def combo_tier_result_rows(combos, grades, tier, policy, ranking_version):
     # Freeze the first available three options per day/size/tier/policy/version.
     # Later rebuilds and hindsight winners must not inflate the record.
@@ -4894,8 +4908,8 @@ def combo_tier_result_rows(combos, grades, tier, policy, ranking_version):
         -float(item[1].get('ranking_score') or 0),item[0]))
     for key,combo in ordered:
         version=(combo.get('ranking_model') or {}).get('version','original-gap-v1')
-        if combo.get('policy')!=policy or combo_line_type(combo)!=tier or version!=ranking_version:continue
-        group=(combo.get('day'),combo.get('size'))
+        if combo.get('policy')!=policy or not (combo_line_type(combo)==tier if tier=='Demon' else combo_playable_result_tier(combo,tier)) or version!=ranking_version:continue
+        group=(combo.get('day'),combo.get('size'),combo_line_type(combo))
         if groups.get(group,0)>=3:continue
         groups[group]=groups.get(group,0)+1
         grade=grades.get(key) or {}
@@ -4908,7 +4922,7 @@ def render_combo_hit_rates(store, st, date='All dates', research=False):
     st.markdown('**Combo hit rates · 2–6 players**')
     source=st.segmented_control('Combo results',['Model combos','Played combos'],
         default='Model combos',key='results_combo_source_'+str(research)) or 'Model combos'
-    tier=st.selectbox('Combo line type',['Standard','Goblin','Demon','Mixed'],key='results_combo_tier_'+str(research))
+    tier=st.selectbox('Combo line type',['All Playable','Standard','Goblin','Mixed'],key='results_combo_tier_playable_'+str(research))
     combos=dict(store.items('combo'))
     if source=='Model combos':
         policy=st.selectbox('Ranking policy',['balanced-v1','diverse-v1'],key='results_combo_policy') if research else 'balanced-v1'
@@ -4916,14 +4930,14 @@ def render_combo_hit_rates(store, st, date='All dates', research=False):
         ranking=st.selectbox('Ranking version',list(versions),index=0,key='results_combo_ranking_v2') if research else 'Proven Edges'
         version=versions[ranking]
         rows=combo_tier_result_rows(combos,dict(store.items('combo_grade')),tier,policy,version)
-        st.caption('First available three saved options per day and player count for this line type, policy and ranking version. Later rebuilds excluded; older missing tiers are not reconstructed.')
+        st.caption('First available three saved options per day, player count and playable line type for this policy and ranking version. All Playable combines those tier samples. Later rebuilds excluded; older missing tiers are not reconstructed.')
     else:
         marks={v['combo_id'] for _,v in store.items('combo_played') if v.get('active')}
         marks.update(v['combo_id'] for _,v in store.items('combo_actual'))
         grades=dict(store.items('grade'));rows=[]
         for key in marks:
             combo=combos.get(key)
-            if not combo or combo_line_type(combo)!=tier:continue
+            if not combo or not combo_playable_result_tier(combo,tier):continue
             grade=combo_directional_grade(combo,grades)
             rows.append({'Combo ID':key,'Day':combo['day'],'Size':combo['size'],'Result':grade['state']})
         st.caption('Unique marked/recorded played combos of this line type. Duplicate marks count once. Directional results; no platform payouts assumed.')
