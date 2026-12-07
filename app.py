@@ -11917,7 +11917,7 @@ def ui_detail(card, forecasts, selection_key='selected_prop_card', back_label='â
         st.warning('This research section could not load. Your frozen forecast remains unchanged.')
 
 
-@st.fragment(run_every="60s")
+@st.fragment(run_every="300s")
 def render_news_ticker():
     from urllib.parse import urlparse
     with st.expander("Live Injury News", expanded=False):
