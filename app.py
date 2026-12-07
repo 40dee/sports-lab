@@ -263,7 +263,7 @@ class Store:
         cache_key = (kind, namespace, key)
         cached = self._read_cache.get(cache_key)
         stamp = time.monotonic()
-        if cached is not None and stamp - cached[0] < (1800 if kind in ('items', 'compact_forecast', 'research_forecast') or (kind == 'get' and namespace in {'forecast', 'combo', 'source'} ) or (kind == 'get' and namespace == 'grade' and isinstance(cached[1], dict) and cached[1].get('status') == 'FINAL') else 120):
+        if cached is not None and stamp - cached[0] < (1800 if kind in ('items', 'compact_forecast', 'research_forecast', 'combo_audit') or (kind == 'get' and namespace in {'forecast', 'combo', 'source'} ) or (kind == 'get' and namespace == 'grade' and isinstance(cached[1], dict) and cached[1].get('status') == 'FINAL') else 120):
             return copy.deepcopy(cached[1])
         result = loader()
         self._read_cache[cache_key] = (stamp, copy.deepcopy(result))
@@ -296,6 +296,45 @@ class Store:
             )
             return [(key, json.loads(payload)) for key, payload in rows]
         return self._cached_read("items", namespace, None, load)
+
+    def combo_audit_items(self, day=None, recent_limit=None):
+        """UI-only joined reads; bounded HTTP pages, compact all-history summaries."""
+        def load():
+            pg=self.remote and not getattr(self,'endpoint',None)
+            field=lambda alias,name: (f"({alias}.payload::jsonb->>'{name}')" if pg else f"json_extract({alias}.payload,'$.{name}')")
+            # Keep only fields needed by the hit-rate calculation, including leg eligibility.
+            if recent_limit is None:
+                legs=("COALESCE((SELECT jsonb_agg(jsonb_build_object('direction',l->'direction','card',jsonb_build_object('Line Type',l->'card'->'Line Type'))) FROM jsonb_array_elements(c.payload::jsonb->'legs') l),'[]'::jsonb)" if pg else
+                    "json(COALESCE((SELECT json_group_array(json_object('direction',json_extract(l.value,'$.direction'),'card',json_object('Line Type',json_extract(l.value,'$.card.\"Line Type\"')))) FROM json_each(c.payload,'$.legs') l),'[]'))")
+                pairs=",".join("'"+name+"',"+field('c',name) for name in ('day','size','policy','created_at','ranking_score'))
+                ranking="c.payload::jsonb->'ranking_model'" if pg else "json_extract(c.payload,'$.ranking_model')"
+                expr=("jsonb_build_object("+pairs+",'ranking_model',"+ranking+",'legs',"+legs+")::text" if pg else "json_object("+pairs+",'ranking_model',"+ranking+",'legs',"+legs+")")
+            else:
+                expr="c.payload"
+            grade="g.payload" if recent_limit is not None else field('g','state')
+            sql="SELECT c.key,"+expr+","+grade+" FROM sports_records c LEFT JOIN sports_records g ON g.namespace='combo_grade' AND g.key=c.key WHERE c.namespace='combo'"
+            args=[]
+            if day is not None:
+                sql+=" AND "+field('c','day')+"=?";args.append(day)
+            out=[]
+            if recent_limit is not None:
+                # Fetch only the latest requested records, in small response batches.
+                keys=self.query("SELECT c.key FROM sports_records c WHERE c.namespace='combo'"+(" AND "+field('c','day')+"=?" if day is not None else "")+" ORDER BY "+field('c','created_at')+" DESC,c.key DESC LIMIT ?",tuple(args+[int(recent_limit)]),True)
+                for offset in range(0,len(keys),10):
+                    batch=[key for (key,) in keys[offset:offset+10]]
+                    rows=self.query(sql+" AND c.key IN ("+','.join('?' for _ in batch)+")",tuple(args+batch),True)
+                    out.extend((k,json.loads(p),json.loads(g) if g else {}) for k,p,g in rows)
+            else:
+                cursor=''
+                while True:
+                    rows=self.query(sql+" AND c.key>? ORDER BY c.key LIMIT 100",tuple(args+[cursor]),True)
+                    for k,p,g in rows:
+                        c=json.loads(p);c['size']=int(c['size'])
+                        out.append((k,c,{'state':g} if g else {}))
+                    if len(rows)<100:break
+                    cursor=rows[-1][0]
+            return out
+        return self._cached_read('combo_audit','combo',(day,recent_limit),load)
 
     def forecast_items(self, day=None, metadata_only=False, upcoming_after=None, research_only=False):
         def load():
@@ -1684,8 +1723,12 @@ def render_combo_research_history(wf, st):
             st.caption('Frozen '+combo['created_at']+' UTC · Research outcomes do not establish platform payout or reboot settlement.')
     else:st.info('No complete daily learning cohorts yet. Historical singles are not backfilled into successful combos.')
     with st.expander('All saved suggestions — graded legs'):
-        all_combos=dict(wf.store.items('combo'))
-        all_grades=dict(wf.store.items('combo_grade'))
+        reader=getattr(wf.store,'combo_audit_items',None)
+        if callable(reader):
+            recent=reader(recent_limit=100)
+            all_combos={k:c for k,c,g in recent};all_grades={k:g for k,c,g in recent}
+        else:
+            all_combos=dict(wf.store.items('combo'));all_grades=dict(wf.store.items('combo_grade'))
         ordered=sorted(all_combos,key=lambda key:all_combos[key]['created_at'],reverse=True)[:100]
         if ordered:
             chosen=st.selectbox('Saved paper combo',ordered,format_func=lambda key:
@@ -4924,15 +4967,20 @@ def render_combo_hit_rates(store, st, date='All dates', research=False):
     source=st.segmented_control('Combo results',['Model combos','Played combos'],
         default='Model combos',key='results_combo_source_'+str(research)) or 'Model combos'
     tier=st.selectbox('Combo line type',['All Playable','Standard','Goblin','Mixed'],key='results_combo_tier_playable_'+str(research))
-    combos=dict(store.items('combo'))
+    audit_reader=getattr(store,'combo_audit_items',None)
     if source=='Model combos':
+        if callable(audit_reader):
+            audit=audit_reader(day=None if date=='All dates' else date)
+            combos={k:c for k,c,g in audit}; combo_grades={k:g for k,c,g in audit}
+        else:
+            combos=dict(store.items('combo'));combo_grades=dict(store.items('combo_grade'))
         policy=st.selectbox('Ranking policy',['balanced-v1','diverse-v1'],key='results_combo_policy') if research else 'balanced-v1'
         versions={'Proven Edges':'proven-edges-v1','Eligibility & diversity':'eligibility-diversity-v1','Original gap ranking':'original-gap-v1','Learned adjustment':'reliability-blend-v1','Learned adjustment (neutral base)':'reliability-blend-v2-neutral-base'}
         ranking=st.selectbox('Ranking version',list(versions),index=0,key='results_combo_ranking_v2') if research else 'Proven Edges'
         version=versions[ranking]
         scope=st.selectbox('Combo sample',['All saved combos','First 3 per day'],key='results_combo_sample_'+str(research))
         all_saved=scope=='All saved combos'
-        rows=combo_tier_result_rows(combos,dict(store.items('combo_grade')),tier,policy,version,all_saved=all_saved)
+        rows=combo_tier_result_rows(combos,combo_grades,tier,policy,version,all_saved=all_saved)
         if all_saved:
             st.caption('All unique saved combo IDs matching the selected tier, policy and ranking version, including later rebuilds. Not an independent or frozen performance sample; unsaved candidates are not included.')
         else:
@@ -4940,9 +4988,10 @@ def render_combo_hit_rates(store, st, date='All dates', research=False):
     else:
         marks={v['combo_id'] for _,v in store.items('combo_played') if v.get('active')}
         marks.update(v['combo_id'] for _,v in store.items('combo_actual'))
-        grades=dict(store.items('grade'));rows=[]
+        rows=[]
         for key in marks:
-            combo=combos.get(key)
+            combo=store.get('combo',key)
+            grades={leg['forecast_id']:store.get('grade',leg['forecast_id']) or {} for leg in (combo or {}).get('legs',[])}
             if not combo or not combo_playable_result_tier(combo,tier):continue
             grade=combo_directional_grade(combo,grades)
             rows.append({'Combo ID':key,'Day':combo['day'],'Size':combo['size'],'Result':grade['state']})
@@ -12558,8 +12607,9 @@ def render_app_pages():
                 render_the_odds_api_probe(st, workflow_store, setting("THE_ODDS_API_KEY", ""))
             with st.expander("Combo research history", expanded=False):
                 if st.checkbox("Load combo research history", key="settings_load_combo_history"):
-                    render_combo_research_history(workflow, st)
                     render_combo_hit_rates(workflow.store, st, research=True)
+                    if st.checkbox('Load frozen cohort diagnostics (full history)',key='combo_frozen_diagnostics'):
+                        render_combo_research_history(workflow, st)
             with st.expander("Grading audits", expanded=False):
                 if st.checkbox("Load grading audits", key="settings_load_grading_audits"):
                     render_results_dashboard(workflow, st, audit_mode=True)
