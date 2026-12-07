@@ -1894,9 +1894,10 @@ def render_combos(wf, st):
                         outcome=outcomes[leg['forecast_id']]
                         result=outcome['outcome']
                         color={'WIN':'#22c55e','LOSS':'#ef4444'}.get(result,'#9db1c0')
+                        mark={'WIN':'✓','LOSS':'✕'}.get(result,'')
                         actual=outcome.get('actual')
                         actual='—' if actual is None else str(actual)
-                        html+=f'<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;border-top:1px solid #263b4b;padding:10px 0"><div><strong>{ui_text(ui_name(leg["card"]["Player"]))}</strong><div style="font-size:12px;color:#9db1c0">{ui_text(ui_stat(leg["card"]))} · {ui_text(leg["direction"])} {ui_text(str(leg["card"]["Line"]))}</div></div><div style="text-align:right;color:{color}"><strong>{ui_text(actual)}</strong><div style="font-size:11px">{ui_text(result)} · Actual</div></div></div>'
+                        html+=f'<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;border-top:1px solid #263b4b;padding:10px 0"><div><strong>{ui_text(ui_name(leg["card"]["Player"]))}</strong><div style="font-size:12px;color:#9db1c0">{ui_text(ui_stat(leg["card"]))} · {ui_text(leg["direction"])} {ui_text(str(leg["card"]["Line"]))}</div></div><div style="text-align:right;color:{color}"><strong>{ui_text(actual)} <span style="font-size:18px;font-weight:800;color:{color}">{mark}</span></strong><div style="font-size:11px">{ui_text(result)} · Actual</div></div></div>'
                     st.markdown(ui_html(html),unsafe_allow_html=True)
                     combo_played_button(wf.store,combo,st,'played')
         if entries:st.markdown('**Entries with stake and payout details**')
