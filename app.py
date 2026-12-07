@@ -4904,16 +4904,16 @@ def combo_tier_result_rows(combos, grades, tier, policy, ranking_version):
     return rows
 
 
-def render_combo_hit_rates(store, st, date='All dates'):
+def render_combo_hit_rates(store, st, date='All dates', research=False):
     st.markdown('**Combo hit rates · 2–6 players**')
-    source=st.segmented_control('Combo results',['Model cohorts','Played combos'],
-        default='Model cohorts',key='results_combo_source') or 'Model cohorts'
-    tier=st.selectbox('Combo line type',['Standard','Goblin','Demon','Mixed'],key='results_combo_tier')
+    source=st.segmented_control('Combo results',['Model combos','Played combos'],
+        default='Model combos',key='results_combo_source_'+str(research)) or 'Model combos'
+    tier=st.selectbox('Combo line type',['Standard','Goblin','Demon','Mixed'],key='results_combo_tier_'+str(research))
     combos=dict(store.items('combo'))
-    if source=='Model cohorts':
-        policy=st.selectbox('Ranking policy',['balanced-v1','diverse-v1'],key='results_combo_policy')
+    if source=='Model combos':
+        policy=st.selectbox('Ranking policy',['balanced-v1','diverse-v1'],key='results_combo_policy') if research else 'balanced-v1'
         versions={'Proven Edges':'proven-edges-v1','Eligibility & diversity':'eligibility-diversity-v1','Original gap ranking':'original-gap-v1','Learned adjustment':'reliability-blend-v1','Learned adjustment (neutral base)':'reliability-blend-v2-neutral-base'}
-        ranking=st.selectbox('Ranking version',list(versions),index=0,key='results_combo_ranking_v2')
+        ranking=st.selectbox('Ranking version',list(versions),index=0,key='results_combo_ranking_v2') if research else 'Proven Edges'
         version=versions[ranking]
         rows=combo_tier_result_rows(combos,dict(store.items('combo_grade')),tier,policy,version)
         st.caption('First available three saved options per day and player count for this line type, policy and ranking version. Later rebuilds excluded; older missing tiers are not reconstructed.')
