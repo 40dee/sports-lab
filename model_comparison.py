@@ -200,7 +200,10 @@ def render(wf,st):
         html='<div class="sl-results-kpi" style="display:block;margin:0 0 12px;padding:14px;">'
         html+=f'<strong style="font-size:1.15rem">{escape(str(stat))}</strong>'
         for model in models:
-            m=summarize(group[group.Model.eq(model)])
+            model_rows=group[group.Model.eq(model)]
+            if model_rows.empty:
+                continue
+            m=summarize(model_rows)
             win_pct=100*m["Wins"]/m["Settled"] if m["Settled"] else 0
             loss_pct=100-win_pct if m["Settled"] else 0
             html+='<div style="border-top:1px solid #334155;margin-top:10px;padding-top:10px">'
