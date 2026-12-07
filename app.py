@@ -5377,15 +5377,18 @@ def render_shadow_comparison(store, st):
             for reason,count in reasons.items():
                 st.markdown(f'<div class="sl-results-kpi" style="display:flex;justify-content:space-between;gap:8px;padding:8px"><span>{ui_text(reason)}</span><strong>{count}</strong></div>',unsafe_allow_html=True)
 
-def render_results_dashboard(wf, st):
-    st.markdown('### Results')
-    st.caption('Pending means no final grade in this view, not necessarily an overdue completed game. Counts depend on scope, date and platform; see Audits for verification status.')
-    if st.session_state.get('results_view_tabs') == 'Fantasy':
-        st.session_state['results_view_tabs'] = 'Overview'
-    results_view = st.segmented_control(
-        'Results view', ['Overview', 'Sharp +EV', 'Pick Log', 'Audits'],
-        default='Overview', key='results_view_tabs',
-        label_visibility='collapsed', width='stretch') or 'Overview'
+def render_results_dashboard(wf, st, audit_mode=False):
+    if audit_mode:
+        results_view = 'Audits'
+    else:
+        st.markdown('### Results')
+        st.caption('Standard playable PrizePicks predictions. Grading diagnostics are in Settings.')
+        if st.session_state.get('results_view_tabs') not in (None, 'Overview', 'Sharp +EV'):
+            st.session_state.pop('results_view_tabs', None)
+        results_view = st.segmented_control(
+            'Results view', ['Overview', 'Sharp +EV'],
+            default='Overview', key='results_view_tabs',
+            label_visibility='collapsed', width='stretch') or 'Overview'
     research = wf.research_rows()
     if not research:
         st.info('No saved forecasts loaded. Restore a full workspace backup in Settings.')
@@ -5402,19 +5405,20 @@ def render_results_dashboard(wf, st):
         frame['Pending reason'] = ''
         frame['Retry after (UTC)'] = ''
     dates = ['All dates'] + sorted(frame['Game date'].dropna().unique().tolist(), reverse=True)
-    with st.expander('Results filters',expanded=False):
-        scope=st.selectbox('Results scope',['Standard playable (1 per stat)','All research (raw)'],key='results_scope')
-        left, center, right = st.columns(3)
-        date = left.selectbox('Game date (Pacific)', dates, key='results_date')
-        platform = center.selectbox('Platform', ['All platforms'] + sorted(frame['Platform'].unique().tolist()), key='results_platform')
-        outcome = right.selectbox('Result', ['All results', 'WIN', 'LOSS', 'PENDING', 'TIE', 'DNP', 'LATE_EXCLUDED', 'EXCLUDED_INSUFFICIENT_EVIDENCE'], key='results_outcome')
+    scope = 'Standard playable (1 per stat)'
+    platform = 'All platforms' if audit_mode else 'prizepicks'
+    outcome = 'All results'
+    if audit_mode:
+        scope = st.selectbox('Audit scope', ['All research (raw)', 'Standard playable (1 per stat)'], key='audit_results_scope')
+    date = st.selectbox('Game date (Pacific)', dates, key='audit_results_date' if audit_mode else 'results_date')
     from result_scopes import standard_playable_rows
     if scope=='Standard playable (1 per stat)':
         ids={row['ID'] for row in standard_playable_rows(research)}
         visible=frame[frame['ID'].isin(ids)].copy()
     else:
         visible=frame.copy()
-    st.caption('Standard scope: original selectable PrizePicks Standard lines, one earliest frozen line per player/stat/game. Selected before result filters; no winning alternate is chosen afterward. Raw research includes other tiers and passes.')
+    if audit_mode:
+        st.caption('Raw research includes other tiers and passes; standard scope uses earliest selectable frozen lines.')
     if date != 'All dates': visible = visible[visible['Game date'] == date]
     if platform != 'All platforms': visible = visible[visible['Platform'] == platform]
     if outcome != 'All results': visible = visible[visible['Outcome'] == outcome]
@@ -5439,7 +5443,8 @@ def render_results_dashboard(wf, st):
                   f"Pending (Upcoming): {upcoming} | Overdue Unsettled (saved final evidence): {overdue} | "
                   f"Pending (unverified or not final): {unverified}")
     print("RESULTS_PENDING_RECONCILIATION " + diagnostic, flush=True)
-    st.caption(diagnostic)
+    if audit_mode:
+        st.caption(diagnostic)
     wins, losses, pending = (int(visible['Outcome'].eq(value).sum()) for value in ('WIN', 'LOSS', 'PENDING'))
     metrics=[('Settled picks',wins+losses),('Wins',wins),('Losses',losses),
              ('Hit rate',f'{wins/(wins+losses):.1%}' if wins+losses else '—')]
@@ -5518,8 +5523,16 @@ def render_results_dashboard(wf, st):
                            pd.DataFrame(sharp_rows, columns=['Category','Settled','Wins','Losses','Hit rate']).to_csv(index=False),
                            'nba_sharp_market.csv', 'text/csv', key='results_sharp_csv')
 
-    elif results_view == 'Pick Log':
-        with st.expander('View pick results', expanded=False):
+    if not audit_mode:
+        with st.expander('Individual Pick Log', expanded=False):
+            load_pick_log = st.checkbox('Load individual picks', key='load_individual_pick_log')
+        if load_pick_log:
+            outcome = st.selectbox('Result', ['All results', 'WIN', 'LOSS', 'PENDING', 'TIE', 'DNP', 'LATE_EXCLUDED', 'EXCLUDED_INSUFFICIENT_EVIDENCE'], key='results_outcome')
+            if outcome != 'All results':
+                visible = visible[visible['Outcome'] == outcome]
+        else:
+            return
+        with st.expander('View pick results', expanded=True):
             if len(visible):
                 pages = max(1, math.ceil(len(visible)/25))
                 filters = (date, platform, outcome, scope)
@@ -5553,7 +5566,7 @@ def render_results_dashboard(wf, st):
                                        {'field':'Direction'},{'field':'Outcome'}]}}, use_container_width=True)
                     st.caption('Latest six matching picks. Each row keeps its original platform and line. Missing actuals are omitted.')
 
-    elif results_view == 'Audits':
+    if audit_mode:
         all_groups = results_attention_groups(visible)
         waiting = {'Not started', 'Awaiting final'}
         groups = [group for group in all_groups if group['Reason'] not in waiting]
@@ -12507,6 +12520,9 @@ def render_app_pages():
                 st.caption("Optional sample test can consume up to four credits. Not a balance refresh.")
                 from the_odds_api import render_probe as render_the_odds_api_probe
                 render_the_odds_api_probe(st, workflow_store, setting("THE_ODDS_API_KEY", ""))
+            with st.expander("Grading audits", expanded=False):
+                if st.checkbox("Load grading audits", key="settings_load_grading_audits"):
+                    render_results_dashboard(workflow, st, audit_mode=True)
             with diagnostic_settings:
                 render_saved_workspace(controls=True)
                 render_workflow(workflow,st,[row for row in st.session_state.get('v4_rows',[]) if today_pregame(row.get('Start (UTC)'))],mode="settings")
