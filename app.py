@@ -1643,8 +1643,10 @@ def mark_combo_played(store, combo_id, active=True, reference=None):
 
 def combo_played_button(store, combo, st, context):
     marked=bool((store.get('combo_played',combo['id']) or {}).get('active'))
-    if st.button('✓ Played · Undo' if marked else 'I played this',key='quick_played_'+context+'_'+combo['id']):
-        mark_combo_played(store,combo['id'],not marked)
+    if marked:
+        st.caption('✓ Played')
+    elif st.button('I played this',key='quick_played_'+context+'_'+combo['id']):
+        mark_combo_played(store,combo['id'],True)
         st.rerun()
 
 
