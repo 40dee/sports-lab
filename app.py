@@ -254,7 +254,7 @@ class Store:
                 self._read_cache.pop(next((k for k in self._read_cache if k[0] == "get"), next(iter(self._read_cache))))
 
     def _cached_read(self, kind, namespace, key, loader):
-        large_namespaces = {'source', 'grade_run'}
+        large_namespaces = {'source'}
         if (self._read_cache is None or
                 (kind == 'items' and namespace in large_namespaces) or
                 False):
@@ -263,7 +263,7 @@ class Store:
         cache_key = (kind, namespace, key)
         cached = self._read_cache.get(cache_key)
         stamp = time.monotonic()
-        if cached is not None and stamp - cached[0] < (1800 if kind in ('items', 'compact_forecast', 'research_forecast') else 120):
+        if cached is not None and stamp - cached[0] < (1800 if kind in ('items', 'compact_forecast', 'research_forecast') or (kind == 'get' and namespace in {'forecast', 'combo', 'source'} ) or (kind == 'get' and namespace == 'grade' and isinstance(cached[1], dict) and cached[1].get('status') == 'FINAL') else 120):
             return copy.deepcopy(cached[1])
         result = loader()
         self._read_cache[cache_key] = (stamp, copy.deepcopy(result))
@@ -5344,6 +5344,8 @@ def shadow_capture(wf):
 
 def render_shadow_comparison(store, st):
     with st.expander("Shadow Model Comparison", expanded=False):
+        if not st.checkbox("Load shadow model comparison", key="results_load_shadow_comparison"):
+            return
         try:
             checkpoint,pairs,target = shadow_checkpoint(store)
             skips = [v for _,v in store.items("shadow_hybrid_skips") if v.get("version")==SHADOW_VERSION]
@@ -12466,6 +12468,7 @@ def render_app_pages():
         cache = getattr(workflow.store, "_read_cache", None)
         if isinstance(cache, dict):
             cache.clear()
+        st.session_state.pop('_ui_board_poll_stamp', None)
         for cache_key in ('_ui_saved_quote_rows', '_ui_quote_revision', 'calculated_board',
                           '_prepared_full_backup', '_prepared_history_cache_backup', 'deep_history'):
             st.session_state.pop(cache_key, None)
@@ -12580,8 +12583,8 @@ def poll_saved_board_updates():
     publication=changed and run.get('stage')=='finished'
     if publication or initial_progress:
         if isinstance(cache,dict):
-            namespaces={'board','coverage','health','combo_suggestions','automation',
-                        'board_run','board_download','preparation','grade','audit_error','grade_run'}
+            namespaces={'board','coverage','health','combo_suggestions','combo_model','automation',
+                        'board_run','board_download','preparation'}
             for key in list(cache):
                 if key[1] in namespaces or (key[1]=='forecast' and key[0] in
                         ('compact_forecast','coverage_forecast','research_forecast')):
