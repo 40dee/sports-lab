@@ -4978,13 +4978,8 @@ def render_combo_hit_rates(store, st, date='All dates', research=False):
         versions={'Proven Edges':'proven-edges-v1','Eligibility & diversity':'eligibility-diversity-v1','Original gap ranking':'original-gap-v1','Learned adjustment':'reliability-blend-v1','Learned adjustment (neutral base)':'reliability-blend-v2-neutral-base'}
         ranking=st.selectbox('Ranking version',list(versions),index=0,key='results_combo_ranking_v2') if research else 'Proven Edges'
         version=versions[ranking]
-        scope=st.selectbox('Combo sample',['All saved combos','First 3 per day'],key='results_combo_sample_'+str(research))
-        all_saved=scope=='All saved combos'
-        rows=combo_tier_result_rows(combos,combo_grades,tier,policy,version,all_saved=all_saved)
-        if all_saved:
-            st.caption('All unique saved combo IDs matching the selected tier, policy and ranking version, including later rebuilds. Not an independent or frozen performance sample; unsaved candidates are not included.')
-        else:
-            st.caption('First available three saved options per day, player count and playable line type for this policy and ranking version. All Playable combines those tier samples. Later rebuilds excluded; older missing tiers are not reconstructed.')
+        rows=combo_tier_result_rows(combos,combo_grades,tier,policy,version,all_saved=True)
+        st.caption('All unique eligible saved combo IDs matching the selected date, tier, policy and ranking version. Includes later rebuilds; unsaved candidates are not included.')
     else:
         marks={v['combo_id'] for _,v in store.items('combo_played') if v.get('active')}
         marks.update(v['combo_id'] for _,v in store.items('combo_actual'))
