@@ -12551,8 +12551,7 @@ def render_app_pages():
             loading.empty()
             render_model_comparison(workflow,st,shadow_renderer=render_shadow_comparison)
 
-        if app_page == 'Plays':
-            render_news_ticker()
+        # Injury news remains available to model and eligibility checks; no live UI ticker.
 
         # ---------------- RESULTS AND PLAYER LINES ----------------
         board_allowed,board_note=combo_board_ready(workflow.store) if app_page in ('Plays','Combos') else (True,'')
