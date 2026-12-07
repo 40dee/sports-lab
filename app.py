@@ -254,7 +254,7 @@ class Store:
                 self._read_cache.pop(next((k for k in self._read_cache if k[0] == "get"), next(iter(self._read_cache))))
 
     def _cached_read(self, kind, namespace, key, loader):
-        large_namespaces = {'combo_grade', 'source', 'grade_run'}
+        large_namespaces = {'source', 'grade_run'}
         if (self._read_cache is None or
                 (kind == 'items' and namespace in large_namespaces) or
                 False):
@@ -1649,11 +1649,6 @@ def combo_played_button(store, combo, st, context):
 
 
 def render_combos(wf, st):
-    cache=getattr(wf.store,'_read_cache',None)
-    if isinstance(cache,dict):
-        for key in list(cache):
-            if key[1] in ('combo_suggestions','health','combo_model'):
-                cache.pop(key,None)
     st.subheader('Combos')
     st.caption('Proven Edges: 3PM or Fantasy MORE, with calibrated confidence below 50% or aligned saved consensus (53.5%+, two books). No same-game repeated stat groups.')
     st.markdown(ui_html("""<style>
@@ -12478,7 +12473,7 @@ def render_app_pages():
         st.session_state['sports_lab_page_buttons']='Plays'
         st.session_state['sports_lab_page']='Plays'
     app_page = (st.segmented_control("Navigation", ["Plays", "Combos", "Results", "Compare", "Settings"], default=st.session_state.get("sports_lab_page", "Plays"), key="sports_lab_page_buttons", label_visibility="collapsed", width="stretch") or "Plays")
-    if app_page not in ("Settings","Compare"):render_live_board_status(workflow.store,st,detailed=False)
+    if app_page in ("Plays","Combos"):render_live_board_status(workflow.store,st,detailed=False)
     st.session_state["sports_lab_page"] = app_page
     if st.session_state.get("last_ui_page") != app_page:
         st.session_state.pop("selected_prop_card", None)
@@ -12550,7 +12545,17 @@ def render_app_pages():
 
 @st.fragment(run_every=15)
 def poll_saved_board_updates():
-    """Poll small status records; never periodically rerender finished pages."""
+    """Poll live tabs only; throttle completed-board database checks."""
+    if st.session_state.get('sports_lab_page','Plays') not in ('Plays','Combos'):
+        return
+    day=slate_day()
+    previous_poll=st.session_state.get('_ui_board_poll_stamp')
+    previous_token=st.session_state.get('_ui_polled_board_token')
+    stamp=time.monotonic()
+    if (previous_poll and previous_poll[0]==day and previous_token
+            and previous_token[1]=='finished' and stamp-previous_poll[1]<300):
+        return
+    st.session_state['_ui_board_poll_stamp']=(day,stamp)
     store=workflow.store
     cache=getattr(store,'_read_cache',None)
     day=slate_day()
