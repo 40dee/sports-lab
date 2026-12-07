@@ -12539,6 +12539,7 @@ def render_app_pages():
             with st.expander("Combo research history", expanded=False):
                 if st.checkbox("Load combo research history", key="settings_load_combo_history"):
                     render_combo_research_history(workflow, st)
+                    render_combo_hit_rates(workflow.store, st, research=True)
             with st.expander("Grading audits", expanded=False):
                 if st.checkbox("Load grading audits", key="settings_load_grading_audits"):
                     render_results_dashboard(workflow, st, audit_mode=True)
