@@ -6,7 +6,10 @@ on:
         type: boolean
         default: false
   schedule:
-    - cron: '8,38 * * * *'
+    - cron: '8,38 12-23 * * *'
+      timezone: 'America/Los_Angeles'
+    - cron: '0 6 * * *'
+      timezone: 'America/Los_Angeles'
 permissions:
   contents: read
 concurrency:
