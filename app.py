@@ -12463,6 +12463,7 @@ def render_app_pages():
         if isinstance(cache, dict):
             cache.clear()
         st.session_state.pop('_ui_board_poll_stamp', None)
+        st.session_state.pop('_compare_saved_results_v3', None)
         for cache_key in ('_ui_saved_quote_rows', '_ui_quote_revision', 'calculated_board',
                           '_prepared_full_backup', '_prepared_history_cache_backup', 'deep_history'):
             st.session_state.pop(cache_key, None)
