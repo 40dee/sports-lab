@@ -1,5 +1,7 @@
 name: Isolated MC V2 shadow launcher
 on:
+  repository_dispatch:
+    types: [nba-board-wake]
   workflow_dispatch:
     inputs:
       dry_run:
@@ -42,7 +44,7 @@ jobs:
           previous = get("maintenance", "mc_v2_board_revision") or {}
           stamp = pd.to_datetime(revision, utc=True, errors="coerce")
           current = pd.Timestamp.now(tz="UTC")
-          due = pd.notna(stamp) and stamp.tz_convert("America/Los_Angeles").date() == current.tz_convert("America/Los_Angeles").date() and revision != previous.get("revision")
+          due = pd.notna(stamp) and stamp.tz_convert("America/Los_Angeles").date() == current.tz_convert("America/Los_Angeles").date()
           with open(os.environ["GITHUB_OUTPUT"], "a") as f:
               f.write("due=" + str(bool(due)).lower() + "\n")
               f.write("revision=" + revision + "\n")
