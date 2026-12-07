@@ -4913,7 +4913,18 @@ def render_combo_hit_rates(store, st, date='All dates'):
             rows.append({'Combo ID':key,'Day':combo['day'],'Size':combo['size'],'Result':grade['state']})
         st.caption('Unique marked/recorded played combos of this line type. Duplicate marks count once. Directional results; no platform payouts assumed.')
     if date!='All dates':rows=[r for r in rows if r['Day']==date]
-    st.dataframe(pd.DataFrame(combo_hit_rate_summary(rows)),hide_index=True,width='stretch')
+    summaries = [m for m in combo_hit_rate_summary(rows) if m['Days'] or m['Settled combos'] or m['Pending'] or m['Tie / DNP review']]
+    if summaries:
+        html = '<div class="sl-results-kpi" style="display:block;margin:8px 0 14px">'
+        for i, m in enumerate(summaries):
+            hits, misses = m['Full combo hits'], m['Misses']
+            html += '<div style="' + ('border-top:1px solid #334155;margin-top:10px;padding-top:10px' if i else '') + '">'
+            html += '<div style="display:flex;justify-content:space-between;align-items:center"><span>'+ui_text(m['Players'])+' players</span><strong style="font-size:1.1rem">'+ui_text(m['Hit rate'])+'</strong></div>'
+            if m['Settled combos']:
+                html += result_win_loss_bar(hits, misses)
+            html += '<div style="display:flex;justify-content:space-between"><span style="color:#22c55e">'+ui_text(hits)+' full hits</span><span style="color:#ef4444">'+ui_text(misses)+' misses</span></div>'
+            html += '<span>Settled: '+ui_text(m['Settled combos'])+' · Pending: '+ui_text(m['Pending'])+' · Tie / DNP review: '+ui_text(m['Tie / DNP review'])+' · Days: '+ui_text(m['Days'])+'</span></div>'
+        st.markdown(ui_html(html+'</div>'),unsafe_allow_html=True)
     if not rows:st.caption('No saved combos match these filters yet. No hit rate is invented.')
     st.caption('Standard/Goblin/Demon means every leg has that tier; Mixed means multiple tiers. Hit rate = full combo hits ÷ (full hits + misses). Pending and tie/DNP reviews are separate. Overlapping combos are not independent. Game-date filter applies; singles platform/result filters do not.')
 
