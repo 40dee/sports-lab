@@ -263,7 +263,7 @@ class Store:
         cache_key = (kind, namespace, key)
         cached = self._read_cache.get(cache_key)
         stamp = time.monotonic()
-        if cached is not None and stamp - cached[0] < (300 if kind in ('items', 'compact_forecast', 'research_forecast') else 120):
+        if cached is not None and stamp - cached[0] < (1800 if kind in ('items', 'compact_forecast', 'research_forecast') else 120):
             return copy.deepcopy(cached[1])
         result = loader()
         self._read_cache[cache_key] = (stamp, copy.deepcopy(result))
@@ -12441,6 +12441,13 @@ def render_native_kalshi_refresh():
 # trailing blocks. Only the lightweight status poll is a timed fragment.
 def render_app_pages():
     st.markdown("## ▥ SPORTS :green[LAB]")
+    if st.button("Refresh", key="dashboard_hard_refresh", help="Reload saved dashboard data without paid odds requests."):
+        cache = getattr(workflow.store, "_read_cache", None)
+        if isinstance(cache, dict):
+            cache.clear()
+        for cache_key in ('_ui_saved_quote_rows', '_ui_quote_revision', 'calculated_board',
+                          '_prepared_full_backup', '_prepared_history_cache_backup', 'deep_history'):
+            st.session_state.pop(cache_key, None)
     if st.session_state.get('sports_lab_page_buttons') in ('Saved','Fantasy') or st.session_state.get('sports_lab_page') in ('Saved','Fantasy'):
         st.session_state['sports_lab_page_buttons']='Plays'
         st.session_state['sports_lab_page']='Plays'
