@@ -4964,33 +4964,17 @@ def combo_tier_result_rows(combos, grades, tier, policy, ranking_version, all_sa
 
 def render_combo_hit_rates(store, st, date='All dates', research=False):
     st.markdown('**Combo hit rates · 2–6 players**')
-    source=st.segmented_control('Combo results',['Model combos','Played combos'],
-        default='Model combos',key='results_combo_source_'+str(research)) or 'Model combos'
     tier=st.selectbox('Combo line type',['All Playable','Standard','Goblin','Mixed'],key='results_combo_tier_playable_'+str(research))
     audit_reader=getattr(store,'combo_audit_items',None)
-    if source=='Model combos':
-        if callable(audit_reader):
-            audit=audit_reader(day=None if date=='All dates' else date)
-            combos={k:c for k,c,g in audit}; combo_grades={k:g for k,c,g in audit}
-        else:
-            combos=dict(store.items('combo'));combo_grades=dict(store.items('combo_grade'))
-        policy=st.selectbox('Ranking policy',['balanced-v1','diverse-v1'],key='results_combo_policy') if research else 'balanced-v1'
-        versions={'Proven Edges':'proven-edges-v1','Eligibility & diversity':'eligibility-diversity-v1','Original gap ranking':'original-gap-v1','Learned adjustment':'reliability-blend-v1','Learned adjustment (neutral base)':'reliability-blend-v2-neutral-base'}
-        ranking=st.selectbox('Ranking version',list(versions),index=0,key='results_combo_ranking_v2') if research else 'Proven Edges'
-        version=versions[ranking]
-        rows=combo_tier_result_rows(combos,combo_grades,tier,policy,version,all_saved=True)
-        st.caption('All unique eligible saved combo IDs matching the selected date, tier, policy and ranking version. Includes later rebuilds; unsaved candidates are not included.')
+    if callable(audit_reader):
+        audit=audit_reader(day=None if date=='All dates' else date)
+        combos={k:c for k,c,g in audit}; combo_grades={k:g for k,c,g in audit}
     else:
-        marks={v['combo_id'] for _,v in store.items('combo_played') if v.get('active')}
-        marks.update(v['combo_id'] for _,v in store.items('combo_actual'))
-        rows=[]
-        for key in marks:
-            combo=store.get('combo',key)
-            grades={leg['forecast_id']:store.get('grade',leg['forecast_id']) or {} for leg in (combo or {}).get('legs',[])}
-            if not combo or not combo_playable_result_tier(combo,tier):continue
-            grade=combo_directional_grade(combo,grades)
-            rows.append({'Combo ID':key,'Day':combo['day'],'Size':combo['size'],'Result':grade['state']})
-        st.caption('Unique marked/recorded played combos of this line type. Duplicate marks count once. Directional results; no platform payouts assumed.')
+        combos=dict(store.items('combo'));combo_grades=dict(store.items('combo_grade'))
+    rows=[{'Combo ID':key,'Day':combo['day'],'Size':combo['size'],
+           'Result':(combo_grades.get(key) or {}).get('state','PENDING')}
+          for key,combo in combos.items() if combo_playable_result_tier(combo,tier)]
+    st.caption('All unique eligible saved combo IDs across ranking policies and versions. Includes later rebuilds; unsaved candidates are not included. Overlapping combinations are not independent.')
     if date!='All dates':rows=[r for r in rows if r['Day']==date]
     summaries = [m for m in combo_hit_rate_summary(rows) if m['Days'] or m['Settled combos'] or m['Pending'] or m['Tie / DNP review']]
     if summaries:
