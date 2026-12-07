@@ -197,12 +197,17 @@ def render(wf,st):
     st.markdown("#### Performance by stat")
     if frame.empty:st.info("Waiting for eligible saved predictions in this cohort.")
     for stat,group in frame.groupby("Stat"):
-        st.markdown("##### "+str(stat))
-        items=[]
+        html='<div class="sl-results-kpi" style="display:block;margin:0 0 12px;padding:14px;">'
+        html+=f'<strong style="font-size:1.15rem">{escape(str(stat))}</strong>'
         for model in models:
             m=summarize(group[group.Model.eq(model)])
-            items.append((model,fmt(m["Accuracy"],"pct"),f'{m["Wins"]}W–{m["Losses"]}L · Brier {fmt(m["Brier"],"brier")} · {m["Pending"]} pending'))
-        cards(items)
+            win_pct=100*m["Wins"]/m["Settled"] if m["Settled"] else 0
+            loss_pct=100-win_pct if m["Settled"] else 0
+            html+='<div style="border-top:1px solid #334155;margin-top:10px;padding-top:10px">'
+            html+=f'<div style="display:flex;justify-content:space-between;gap:8px;align-items:center"><span>{escape(model)}</span><strong style="font-size:1.1rem">{fmt(m["Accuracy"],"pct")}</strong></div>'
+            html+=f'<div role="img" aria-label="{m["Wins"]} wins, {m["Losses"]} losses" style="display:flex;height:6px;border-radius:8px;overflow:hidden;background:#334155;margin:6px 0"><div style="width:{win_pct:.6f}%;background:#22c55e"></div><div style="width:{loss_pct:.6f}%;background:#ef4444"></div></div>'
+            html+=f'<div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap"><span><span style="color:#22c55e;display:inline">{m["Wins"]}W</span>–<span style="color:#ef4444;display:inline">{m["Losses"]}L</span></span><span>Brier {fmt(m["Brier"],"brier")} · {m["Pending"]} pending</span></div></div>'
+        st.markdown(html+'</div>',unsafe_allow_html=True)
     st.caption(f"Historical forecasts outside the prospective cohort: {historical}. Invalid or mismatched records: {invalid}. Pushes and DNPs are not wins or losses.")
     with st.expander("Prediction audit"):
         st.download_button("Download prediction audit (CSV)",frame.to_csv(index=False),"model_comparison.csv","text/csv",key="compare_audit_csv")
