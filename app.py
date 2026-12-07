@@ -1872,21 +1872,33 @@ def render_combos(wf, st):
         entries=wf.store.items('combo_actual')
         if not marked and not entries:st.info('Nothing marked as played yet. Tap I played this on a suggestion or a saved combo in Settings → Combo research history.')
         if marked:
-            st.caption('Your played combos · Self-reported selections. No entry ID or payout details required. Marking does not place a bet.')
-            for entry in marked:
-                combo=wf.store.get('combo',entry['combo_id'])
-                if not combo:continue
-                grade=combo_directional_grade(combo,dict(wf.store.items('grade')))
+            st.caption('Self-reported played combos. Payout not assumed; marks after tipoff are a personal log, not a pregame test record.')
+            saved = [(entry, wf.store.get('combo',entry['combo_id'])) for entry in marked]
+            saved = [(entry,combo) for entry,combo in saved if combo]
+            dates = sorted({combo['day'] for _,combo in saved},reverse=True)
+            selected_day = st.selectbox('Played game date',['All dates']+dates,key='played_combo_date')
+            saved = [(entry,combo) for entry,combo in saved if selected_day=='All dates' or combo['day']==selected_day]
+            grades = dict(wf.store.items('grade')) if saved else {}
+            for entry,combo in saved:
+                grade=combo_directional_grade(combo,grades)
                 outcomes={leg['forecast_id']:leg for leg in grade['legs']}
+                status={'ALL_HIT':('All hit','#22c55e'),'MISSED':('Missed','#ef4444'),'PENDING':('Pending','#9db1c0'),'VOID_REVIEW':('Tie / DNP review','#9db1c0')}.get(grade['state'],('Review','#9db1c0'))
                 with st.container(border=True,key='played_combo_'+combo['id']):
-                    st.markdown(f"**{combo['day']} · {combo['size']} players · Played**")
-                    st.caption(f"{grade['wins']} green · {grade['losses']} red · {grade['pending']} pending · {grade['voids']} tie/DNP")
-                    st.dataframe(pd.DataFrame([{'Player':ui_name(leg['card']['Player']),
-                        'Stat':ui_stat(leg['card']),'Line':leg['card']['Line'],'Pick':leg['direction'],
-                        'Actual':outcomes[leg['forecast_id']].get('actual'),'Result':outcomes[leg['forecast_id']]['outcome']}
-                        for leg in combo['legs']]),hide_index=True,use_container_width=True)
+                    html=f'<div style="display:flex;justify-content:space-between;gap:8px"><strong>{combo["size"]}-player entry</strong><strong style="color:{status[1]}">{status[0]}</strong></div>'
+                    html+=f'<div style="color:#9db1c0;font-size:12px;margin:5px 0">{ui_text(combo["day"])} · {grade["wins"]}/{combo["size"]} hit · {grade["pending"]} pending · {grade["voids"]} tie/DNP</div>'
+                    html+='<div style="display:flex;height:6px;border-radius:6px;overflow:hidden;margin:10px 0">'
+                    for count,color in ((grade['wins'],'#22c55e'),(grade['losses'],'#ef4444'),(grade['pending'],'#64748b'),(grade['voids'],'#94a3b8')):
+                        if count:html+=f'<div style="flex:{count};background:{color}"></div>'
+                    html+='</div>'
+                    for leg in combo['legs']:
+                        outcome=outcomes[leg['forecast_id']]
+                        result=outcome['outcome']
+                        color={'WIN':'#22c55e','LOSS':'#ef4444'}.get(result,'#9db1c0')
+                        actual=outcome.get('actual')
+                        actual='—' if actual is None else str(actual)
+                        html+=f'<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;border-top:1px solid #263b4b;padding:10px 0"><div><strong>{ui_text(ui_name(leg["card"]["Player"]))}</strong><div style="font-size:12px;color:#9db1c0">{ui_text(ui_stat(leg["card"]))} · {ui_text(leg["direction"])} {ui_text(str(leg["card"]["Line"]))}</div></div><div style="text-align:right;color:{color}"><strong>{ui_text(actual)}</strong><div style="font-size:11px">{ui_text(result)} · Actual</div></div></div>'
+                    st.markdown(ui_html(html),unsafe_allow_html=True)
                     combo_played_button(wf.store,combo,st,'played')
-                    st.caption('Payout not assumed. Marks made after tipoff are a personal log, not a pregame test record.')
         if entries:st.markdown('**Entries with stake and payout details**')
         for key,entry in entries:
             combo=wf.store.get('combo',entry['combo_id'])
