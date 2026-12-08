@@ -1,14 +1,10 @@
 name: Isolated MC V2 shadow launcher
 on:
-  repository_dispatch:
-    types: [nba-board-wake]
   workflow_dispatch:
     inputs:
       dry_run:
         type: boolean
         default: true
-  schedule:
-    - cron: '7,22,37,52 * * * *'
 permissions:
   contents: read
 concurrency:
