@@ -68,9 +68,10 @@ jobs:
           print('SHARP_INVENTORY',json.dumps({d:len(v) for d,v in by_day.items()}),flush=True)
           for day, snapshots in sorted(by_day.items()):
               captured,key,n,complete=max(snapshots)
-              cutoff=stamp(captured)
               rows=[json.loads(p) for p, in pages("""SELECT j.value FROM sports_records s,
                   json_each(s.payload,'$.rows') j WHERE s.namespace='source' AND s.key=? ORDER BY j.key""",(key,))]
+              scan_times=[stamp(c.get('Provider fetched at') or c.get('Odds checked (UTC)')) for c in rows]
+              cutoff=max([stamp(captured)]+[t for t in scan_times if t and t.astimezone(pt).date().isoformat()==day])
               if len(rows)!=n: raise RuntimeError('inconsistent snapshot size')
               quote_index=defaultdict(list)
               for card in rows:
@@ -79,7 +80,7 @@ jobs:
               # A saved per-game quote is eligible only if it existed at capture.
               for ev, fetched in pages("""SELECT json_extract(payload,'$.event'),json_extract(payload,'$.fetched_at')
                   FROM sports_records WHERE namespace='source' AND key LIKE ?
-                  ORDER BY key""",('the_odds_api_game_v2:'+day+':%',),size=10):
+                  ORDER BY key""",('the_odds_api_game_v2:'+key.split(':',1)[1].rsplit(':',1)[0]+':%',),size=10):
                   at=stamp(fetched)
                   if not ev or not at or at>cutoff: continue
                   event=json.loads(ev)
@@ -111,7 +112,26 @@ jobs:
                   standard.setdefault(sig(card),card)
               counts['deduplicated_standard']=len(standard)
               counts['duplicates']=counts['standard_raw']-len(standard)-sum(counts[k] for k in ('invalid_start','off_slate','already_started','unsupported'))
-              for card in standard.values():
+              frozen={}
+              cards_by_id={env['identity'](card):card for card in standard.values()}
+              keys=list(cards_by_id)
+              for i in range(0,len(keys),100):
+                  batch=keys[i:i+100]
+                  for fid,created,direction,market in pages(
+                      "SELECT key,json_extract(payload,'$.created_at'),json_extract(payload,'$.result.direction'),"
+                      "json_extract(payload,'$.result.market') FROM sports_records WHERE namespace='forecast' "
+                      "AND key IN ("+','.join('?' for _ in batch)+") ORDER BY key",batch,100):
+                      start=stamp(cards_by_id[fid].get('Start (UTC)'))
+                      if stamp(created) and stamp(created)<start:
+                          frozen[fid]={'direction':direction,'market':json.loads(market) if market else None}
+              for fid,card in cards_by_id.items():
+                  result=frozen.get(fid) or {}
+                  ready=result.get('direction') in ('MORE','LESS')
+                  counts['prepared_direction']+=ready
+                  if ready:
+                      label=env['consensus_edge_info'](card,result,quote_index[player(card)])
+                      counts['prepared_exact_sharp']+=bool(label['sharp_ev'])
+                      counts['prepared_sharp_filter']+=bool(label['sharp_ev'] or label['line_edge'])
                   info=env['consensus_edge_info'](card,{},quote_index[player(card)])
                   market=info.get('market') or {}
                   edge=info.get('line_edge') or {}
@@ -125,5 +145,5 @@ jobs:
                   counts['all_exact_sharp_54']+=bool(info['sharp_ev'])
                   counts['moved_line_only_sharp']+=bool(edge and not info['sharp_ev'])
                   counts['any_sharp_filter']+=bool(info['sharp_ev'] or edge)
-              print('SHARP_FUNNEL',json.dumps(dict(day=day,captured_at=captured,complete=complete,captures=len(snapshots),**counts)),flush=True)
+              print('SHARP_FUNNEL',json.dumps(dict(day=day,captured_at=captured,quote_cutoff=cutoff.isoformat(),complete=complete,captures=len(snapshots),**counts)),flush=True)
           PY
