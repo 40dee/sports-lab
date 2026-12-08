@@ -1,6 +1,7 @@
 """Cross-provider sportsbook comparison using exact semantic market identity."""
 from datetime import datetime
 from sportsbook_capture import BOOKS
+from power_devig import power_devig
 import math
 
 BOOK_WEIGHTS = {
@@ -77,9 +78,16 @@ def compare_no_vig(card, rows, normalize_player, team_key, columns, fantasy_weig
     for pair_key,sides in pairs.items():
         if set(sides)!={"MORE","LESS"} or any(len(v)!=1 for v in sides.values()):continue
         over,under=next(iter(sides["MORE"])),next(iter(sides["LESS"]))
-        total=over[1]+under[1]
+        if pair_key[0] == "pinnacle":
+            try:
+                more, less = power_devig(over[0], under[0])
+            except ValueError:
+                continue
+        else:
+            total = over[1] + under[1]
+            more, less = over[1] / total, under[1] / total
         valid.setdefault(pair_key[0],{})[(over[0],under[0])]={"book":pair_key[0],"over_price":over[0],"under_price":under[0],
-            "more":over[1]/total,"less":under[1]/total,"observed_at":pair_key[3] or None,"captured_at":pair_key[4] or None,"match_method":"teams-time-player-stat-period-line"}
+            "more":more,"less":less,"observed_at":pair_key[3] or None,"captured_at":pair_key[4] or None,"match_method":"teams-time-player-stat-period-line"}
     books=[next(iter(values.values())) for values in valid.values() if len(values)==1]
     if not books:return None
     if len(books)==1:

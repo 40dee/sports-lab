@@ -1,5 +1,6 @@
 import copy,unittest
 from market_compare import compare_no_vig
+from power_devig import power_devig
 from result_scopes import standard_playable_rows
 import pick_reliability
 class SemanticMarketTests(unittest.TestCase):
@@ -13,6 +14,21 @@ class SemanticMarketTests(unittest.TestCase):
   result=self.compare()
   self.assertIsNotNone(result)
   self.assertAlmostEqual(result["more"]+result["less"],1)
+ def test_pinnacle_prices_use_shared_power_devig(self):
+  for over_odds, under_odds in ((-110, -110), (-150, 130)):
+   with self.subTest(over=over_odds, under=under_odds):
+    rows = [dict(row, Platform="pinnacle", Odds=odds)
+            for row, odds in zip(self.rows, (over_odds, under_odds))]
+    original = copy.deepcopy(rows)
+    result = self.compare(rows)
+    self.assertEqual(result["book"], "pinnacle")
+    fair = (result["more"], result["less"])
+    self.assertEqual(fair, power_devig(over_odds, under_odds))
+    self.assertAlmostEqual(sum(fair), 1.0, places=12)
+    if over_odds == under_odds:
+     self.assertAlmostEqual(fair[0], 0.5, places=12)
+     self.assertAlmostEqual(fair[1], 0.5, places=12)
+    self.assertEqual(rows, original)
  def test_exact_line_stat_period_and_fixture_are_required(self):
   for change in ({"Line":21.5},{"Stat Key":["REB"]},{"Period":"1h"},{"Game":"Team A vs Team C"},{"Start (UTC)":"2026-11-18T23:00Z"}):
    with self.subTest(change=change):

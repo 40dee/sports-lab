@@ -12,6 +12,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+      - run: python -m pip install scipy
       - name: Read saved Turso evidence only
         env:
           TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
@@ -23,6 +24,7 @@ jobs:
           from datetime import datetime, timezone
           from zoneinfo import ZoneInfo
           from collections import Counter, defaultdict
+          from power_devig import power_devig
           url=urlparse(os.environ['TURSO_DATABASE_URL'].replace('libsql://','https://',1))
           assert url.scheme=='https' and url.hostname and url.hostname.endswith('.turso.io')
           token=os.environ['TURSO_AUTH_TOKEN']
@@ -85,7 +87,7 @@ jobs:
           for (eid,player,market,line),sides in sorted(pairs.items()):
               if set(sides)!= {'Over','Under'}: continue
               complete+=1
-              p=implied(sides['Over'])/(implied(sides['Over'])+implied(sides['Under']))
+              p,_=power_devig(sides['Over'],sides['Under'])
               exact=all(('theodds:'+eid,name(player),'theodds:'+market,line,d) in attached for d in ('MORE','LESS'))
               if exact:
                   matched+=1; above535+=max(p,1-p)>=.535; above54+=max(p,1-p)>=.54
@@ -129,8 +131,13 @@ jobs:
               if not pin: continue
               checked['production Pinnacle matched cards']+=1
               for b in books:
-                  expected=implied(b['over_price'])/(implied(b['over_price'])+implied(b['under_price']))
-                  assert abs(expected-b['more'])<1e-10 and abs(1-expected-b['less'])<1e-10, 'No-vig mismatch'
+                  over,under=implied(b['over_price']),implied(b['under_price'])
+                  assert abs(b['more']+b['less']-1)<1e-10, 'No-vig probabilities must sum to one'
+                  if b['book']=='pinnacle':
+                      assert math.isclose(math.log(b['more'])/math.log(over),
+                                          math.log(b['less'])/math.log(under), abs_tol=1e-10), 'Power devig mismatch'
+                  else:
+                      assert abs(over/(over+under)-b['more'])<1e-10, 'Proportional devig mismatch'
               weights={'pinnacle':3,'fanduel':1.5,'draftkings':1.5,'betmgm':1,'bovada':1}
               expected=sum(b['more']*weights[b['book']] for b in books)/sum(weights[b['book']] for b in books)
               assert abs(expected-market['more'])<1e-10,'Consensus mismatch'
