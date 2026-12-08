@@ -23,6 +23,7 @@ jobs:
           python - <<'PY'
           import json, os
           from collections import Counter
+          from concurrent.futures import ThreadPoolExecutor
           from scripts.monte_carlo import query
           print("SECRET_PRESENCE",json.dumps({k:bool(os.getenv(k,"").strip()) for k in ("ODDSPAPI_KEY","ODDS_API_KEY")}),flush=True)
           scope = """
@@ -34,6 +35,7 @@ jobs:
                OR (key LIKE 'the_odds_api_daily_v2:%' AND substr(key,-10) BETWEEN '2026-11-11' AND '2026-11-17'))
           """
           grouped=Counter()
+          candidate_keys=[]
           for kind in ("odds_cache","source_game","source_daily"):
               where = {"odds_cache":"namespace='odds_cache'",
                        "source_game":"namespace='source' AND key LIKE 'the_odds_api_game_v2:%'",
@@ -47,39 +49,35 @@ jobs:
               for key,path,fetch_day,event_day,count in listing:
                   day=event_day if kind=="source_game" else key[-10:] if kind=="source_daily" else fetch_day
                   grouped[kind, day, "records"] += 1
+                  candidate_keys.append((kind,day,key))
                   if kind=="source_daily":
                       grouped[kind, day, "rows"]+=int(count or 0)
 
-          for capture, event, book, count in query(f"""
-              WITH scoped AS ({scope}) SELECT
-                date(json_extract(s.payload,'$.fetched_at'),'-8 hours'),
-                date(json_extract(s.payload,'$.event.commence_time'),'-8 hours'),
-                json_extract(b.value,'$.key'), count(o.value)
-              FROM scoped s JOIN json_each(s.payload,'$.event.bookmakers') b
-              LEFT JOIN json_each(b.value,'$.markets') m
-              LEFT JOIN json_each(m.value,'$.outcomes') o
-              WHERE s.namespace='source' AND s.key LIKE 'the_odds_api_game_v2:%'
-              GROUP BY 1,2,3 ORDER BY 1,2,3
-          """):
-              grouped["source_game",event or capture,"raw_"+str(book)+"_outcomes"]+=int(count)
-          for day,count in query(f"""
-              WITH scoped AS ({scope}) SELECT substr(s.key,-10),count(q.value)
-              FROM scoped s JOIN json_each(s.payload,'$.rows') r
-              JOIN json_each(r.value,'$."Sportsbook Quotes"') q
-              WHERE s.namespace='source' AND s.key LIKE 'the_odds_api_daily_v2:%'
-                AND lower(json_extract(q.value,'$.Platform'))='pinnacle'
-              GROUP BY 1
-          """):
-              grouped["source_daily",day,"attached_pinnacle_quote_rows"]+=int(count)
-          # OddsPapi's generic cache may contain fixture payloads or lists;
-          # count American-price leaves beneath any Pinnacle object.
-          for day,count in query(f"""
-              WITH scoped AS ({scope}) SELECT date(json_extract(s.payload,'$.fetched_at'),'-8 hours'),count(*)
-              FROM scoped s JOIN json_tree(s.payload,'$.payload') j
-              WHERE s.namespace='odds_cache' AND lower(j.path) LIKE '%pinnacle%'
-                AND j.key='priceAmerican' AND j.atom IS NOT NULL GROUP BY 1
-          """):
-              grouped["odds_cache",day,"pinnacle_american_price_rows"]+=int(count)
+          def count_key(item):
+              kind,day,key=item
+              if kind=="source_game":
+                  sql="""SELECT json_extract(b.value,'$.key'),count(o.value)
+                         FROM sports_records s JOIN json_each(s.payload,'$.event.bookmakers') b
+                         LEFT JOIN json_each(b.value,'$.markets') m
+                         LEFT JOIN json_each(m.value,'$.outcomes') o
+                         WHERE s.namespace='source' AND s.key=? GROUP BY 1"""
+                  return [(kind,day,"raw_"+str(book)+"_outcomes",int(n)) for book,n in query(sql,(key,))]
+              if kind=="source_daily":
+                  sql="""SELECT count(q.value) FROM sports_records s
+                         JOIN json_each(s.payload,'$.rows') r
+                         JOIN json_each(r.value,'$."Sportsbook Quotes"') q
+                         WHERE s.namespace='source' AND s.key=?
+                           AND lower(json_extract(q.value,'$.Platform'))='pinnacle'"""
+                  return [(kind,day,"attached_pinnacle_quote_rows",int(query(sql,(key,))[0][0]))]
+              sql="""SELECT count(*) FROM sports_records s JOIN json_tree(s.payload,'$.payload') j
+                     WHERE s.namespace='odds_cache' AND s.key=?
+                       AND lower(j.path) LIKE '%pinnacle%' AND j.key='priceAmerican' AND j.atom IS NOT NULL"""
+              return [(kind,day,"pinnacle_american_price_rows",int(query(sql,(key,))[0][0]))]
+          print("CACHE_RECORD_COUNTS",json.dumps([[*k,v] for k,v in grouped.items()]),flush=True)
+          with ThreadPoolExecutor(max_workers=4) as pool:
+              for results in pool.map(count_key,candidate_keys):
+                  for kind,day,metric,count in results:
+                      grouped[kind,day,metric]+=count
           print("HISTORICAL_CACHE_COUNTS",json.dumps([{"namespace":k[0],"day":k[1],"metric":k[2],"count":n}
                 for k,n in sorted(grouped.items(),key=lambda v:str(v[0]))]),flush=True)
           PY
