@@ -1,4 +1,4 @@
-name: One-time NBA board pull and Pinnacle comparison
+name: December 8 anchor comparison only
 on:
   push:
     branches: [ops/dec08-manual-anchor-pull]
@@ -30,18 +30,9 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install -r requirements.txt
-      - name: Force one guarded board capture
-        id: capture
-        run: |
-          if [[ "$(TZ=America/Los_Angeles date +%F)" != 2026-12-08 ]]; then
-            echo "This one-time pull is restricted to the December 8 slate."
-            exit 1
-          fi
-          python app.py --auto-board --refresh
       - name: Verify saved board and compare Pinnacle odds
         env:
-          ODDSPAPI_KEY: ${{ secrets.ODDS_API_KEY }}
-          NEW_BOARD: ${{ steps.capture.outputs.new_board }}
+          ODDSPAPI_KEY: ${{ secrets.ODDSPAPI_KEY }}
         run: |
           python - <<'PY'
           from datetime import datetime, timedelta, timezone
@@ -64,7 +55,7 @@ jobs:
                   record=json.loads(payload)
                   print(ns, {k:record[k] for k in ('state','stage','reason','error','note','odds_requests','feed_requests') if k in record}, flush=True)
               raise SystemExit("BOARD_NOT_SAVED: Turso contains no board scan for today's Pacific slate.")
-          print(f"BOARD_VERIFIED scan={scan.isoformat()} saved_rows={saved[0][1]} new_board={os.environ['NEW_BOARD']}", flush=True)
+          print(f"BOARD_VERIFIED scan={scan.isoformat()} saved_rows={saved[0][1]}", flush=True)
           rows = query("""
           SELECT json_extract(c.value,'$.Player'), json_extract(c.value,'$.Game'),
                  json_extract(c.value,'$."Start (UTC)"'), json_extract(c.value,'$.Stat'),
@@ -94,9 +85,11 @@ jobs:
               subprocess.run([sys.executable,"-m",module,*args],check=True,**kwargs)
           opts=["--date",day]
           run("scripts.export_cached_oddsapi_anchors",opts+["--",*players])
+          with open("cached_oddsapi_anchors.json") as data:
+              print("CACHED_ANCHORS", json.dumps(json.load(data)["quotes"], ensure_ascii=False), flush=True)
           key=os.environ.get("ODDSPAPI_KEY")
           if not key:
-              raise SystemExit("ODDSPAPI_KEY missing from runner")
+              raise SystemExit("No dedicated ODDSPAPI_KEY secret available; the existing ODDS_API_KEY returned HTTP 401 on the first run.")
 
           # Match only the selected games so the live odds requests are bounded.
           fixtures=fetch(key,"/fixtures",sportId=11,statusId=0,
