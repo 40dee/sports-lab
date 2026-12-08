@@ -1,0 +1,129 @@
+name: One-time NBA board pull and Pinnacle comparison
+on:
+  push:
+    branches: [ops/dec08-manual-anchor-pull]
+    paths: [.github/workflows/dec08-manual-anchor-pull.yml]
+permissions:
+  contents: read
+concurrency:
+  group: sports-lab-worker
+  cancel-in-progress: false
+jobs:
+  board:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+      TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
+      THE_ODDS_API_KEY: ${{ secrets.THE_ODDS_API_KEY }}
+      PRIZEPICKS_API_KEY: ${{ secrets.PRIZEPICKS_API_KEY }}
+      ODDSPAPI_DAILY_REQUEST_CAP: ${{ vars.ODDSPAPI_DAILY_REQUEST_CAP || '34' }}
+      ODDSPAPI_MONTHLY_REQUEST_CAP: ${{ vars.ODDSPAPI_MONTHLY_REQUEST_CAP || '' }}
+      PRIZEPICKS_DAILY_REQUEST_CAP: ${{ vars.PRIZEPICKS_DAILY_REQUEST_CAP || '10' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt
+      - name: Force one guarded board capture
+        id: capture
+        run: |
+          if [[ "$(TZ=America/Los_Angeles date +%F)" != 2026-12-08 ]]; then
+            echo "This one-time pull is restricted to the December 8 slate."
+            exit 1
+          fi
+          python app.py --auto-board --refresh
+      - name: Verify saved board and compare Pinnacle odds
+        env:
+          ODDSPAPI_KEY: ${{ secrets.ODDS_API_KEY }}
+          NEW_BOARD: ${{ steps.capture.outputs.new_board }}
+        run: |
+          python - <<'PY'
+          from datetime import datetime, timedelta, timezone
+          import json, os, subprocess, sys
+          from scripts.monte_carlo import query
+          from scripts.compare_anchor_sources import PACIFIC, player_key, number, timestamp
+          from scripts.export_oddspapi_anchors import fetch
+
+          now = datetime.now(timezone.utc)
+          day = now.astimezone(PACIFIC).date().isoformat()
+          stats = """
+          SELECT json_extract(payload, '$.v4_scan_at'),json_array_length(payload,'$.v4_rows')
+          FROM sports_records WHERE namespace='board' AND key='board'
+          """
+          saved = query(stats)
+          scan = timestamp(saved[0][0]) if saved else None
+          if not scan or scan.astimezone(PACIFIC).date().isoformat() != day:
+              details = query("SELECT namespace,payload FROM sports_records WHERE namespace IN ('automation','board_run') AND key=?", (day,))
+              for ns, payload in details:
+                  record=json.loads(payload)
+                  print(ns, {k:record[k] for k in ('state','stage','reason','error','note','odds_requests','feed_requests') if k in record}, flush=True)
+              raise SystemExit("BOARD_NOT_SAVED: Turso contains no board scan for today's Pacific slate.")
+          print(f"BOARD_VERIFIED scan={scan.isoformat()} saved_rows={saved[0][1]} new_board={os.environ['NEW_BOARD']}", flush=True)
+          rows = query("""
+          SELECT json_extract(c.value,'$.Player'), json_extract(c.value,'$.Game'),
+                 json_extract(c.value,'$."Start (UTC)"'), json_extract(c.value,'$.Stat'),
+                 json_extract(c.value,'$.Line')
+          FROM sports_records b,json_each(b.payload,'$.v4_rows') c
+          WHERE b.namespace='board' AND b.key='board'
+            AND lower(json_extract(c.value,'$.Platform'))='prizepicks'
+            AND lower(json_extract(c.value,'$."Line Type"')) IN ('standard','regular')
+            AND datetime(json_extract(c.value,'$."Start (UTC)"'))>datetime('now')
+          """)
+          stars = "Nikola Jokic|LeBron James|Luka Doncic|Jayson Tatum|Anthony Edwards|Shai Gilgeous-Alexander|Giannis Antetokounmpo|Victor Wembanyama|Stephen Curry|Kevin Durant|Jalen Brunson|Devin Booker|Donovan Mitchell|Jalen Williams|Trae Young|Tyrese Haliburton|Paolo Banchero|Jaylen Brown|Kawhi Leonard|James Harden|Joel Embiid|Anthony Davis|Cade Cunningham|Ja Morant|Tyrese Maxey|De'Aaron Fox|Jamal Murray|Karl-Anthony Towns|Domantas Sabonis|Bam Adebayo".split('|')
+          priority={player_key(name): rank for rank,name in enumerate(stars)}
+          active={}
+          for name, game, start_raw, stat, line in rows:
+              start=timestamp(start_raw)
+              if not name or not game or not start or start.astimezone(PACIFIC).date().isoformat()!=day:
+                  continue
+              entry=active.setdefault(player_key(name), [name,game,start,0])
+              if str(stat).lower() in ('points','pts'):
+                  entry[3]=max(entry[3],number(line) or 0)
+          chosen=sorted(active.items(), key=lambda item:(priority.get(item[0],len(stars)),-item[1][3],item[0]))[:5]
+          if len(chosen)!=5:
+              raise SystemExit(f"BOARD_TOO_SMALL: only {len(chosen)} eligible pregame Standard players found")
+          players=[item[1][0] for item in chosen]
+          print("PLAYERS_SELECTED",json.dumps(players,ensure_ascii=False),flush=True)
+          def run(module,args,**kwargs):
+              subprocess.run([sys.executable,"-m",module,*args],check=True,**kwargs)
+          opts=["--date",day]
+          run("scripts.export_cached_oddsapi_anchors",opts+["--",*players])
+          key=os.environ.get("ODDSPAPI_KEY")
+          if not key:
+              raise SystemExit("ODDSPAPI_KEY missing from runner")
+
+          # Match only the selected games so the live odds requests are bounded.
+          fixtures=fetch(key,"/fixtures",sportId=11,statusId=0,
+                         **{"from":(min(x[1][2] for x in chosen)-timedelta(minutes=15)).isoformat(),
+                            "to":(max(x[1][2] for x in chosen)+timedelta(minutes=15)).isoformat()})
+          def teams(names):
+              return sorted(player_key(name).replace("losangeles","la") for name in names)
+          fixture_ids=[]
+          for _,(name,game,start,_) in chosen:
+              matches=[]
+              for f in fixtures:
+                  other=timestamp(f.get("startTime"))
+                  if (f.get("tournamentSlug")=="nba" and other and abs((other-start).total_seconds())<=900
+                      and teams(game.split(" vs "))==teams((f.get("participant1Name"),f.get("participant2Name")))):
+                      matches.append(str(f["fixtureId"]))
+              if len(set(matches))!=1:
+                  raise SystemExit(f"ODDSPAPI_FIXTURE_MATCH: {name}, {game}, {start.isoformat()}, matches={len(set(matches))}")
+              fixture_ids.extend(matches)
+          for fid in dict.fromkeys(fixture_ids):
+              opts.extend(["--fixture-id",fid])
+          run("scripts.export_oddspapi_anchors",opts+["--",*players])
+          result=subprocess.check_output([sys.executable,"-m","scripts.compare_anchor_sources",
+                                          "oddspapi_anchors.json","cached_oddsapi_anchors.json"],text=True)
+          print("ANCHOR_COMPARISON_START",flush=True)
+          print(result,flush=True)
+          print("ANCHOR_COMPARISON_END",flush=True)
+          with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as out:
+              out.write("## Pinnacle quote comparison\n\n")
+              out.writelines(f"    {line}\n" for line in result.splitlines())
+          PY
