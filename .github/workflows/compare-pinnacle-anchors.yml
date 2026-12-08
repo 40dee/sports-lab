@@ -1,0 +1,73 @@
+name: Compare Pinnacle anchors
+
+on:
+  workflow_dispatch:
+    inputs:
+      slate_date:
+        description: Pacific slate date (YYYY-MM-DD)
+        required: true
+        type: string
+      player_1:
+        description: Player 1 (full name)
+        required: true
+        type: string
+      player_2:
+        description: Player 2 (full name)
+        required: true
+        type: string
+      player_3:
+        description: Player 3 (full name)
+        required: true
+        type: string
+      player_4:
+        description: Player 4 (full name)
+        required: true
+        type: string
+      player_5:
+        description: Player 5 (full name)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      SLATE_DATE: ${{ inputs.slate_date }}
+      PLAYER_1: ${{ inputs.player_1 }}
+      PLAYER_2: ${{ inputs.player_2 }}
+      PLAYER_3: ${{ inputs.player_3 }}
+      PLAYER_4: ${{ inputs.player_4 }}
+      PLAYER_5: ${{ inputs.player_5 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Export cached Pinnacle quotes
+        env:
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+        run: |
+          python -m scripts.export_cached_oddsapi_anchors --date "$SLATE_DATE" -- \
+            "$PLAYER_1" "$PLAYER_2" "$PLAYER_3" "$PLAYER_4" "$PLAYER_5"
+      - name: Export Pinnacle quotes directly from OddsPapi
+        env:
+          ODDSPAPI_KEY: ${{ secrets.ODDS_API_KEY }}
+        run: |
+          python -m scripts.export_oddspapi_anchors --date "$SLATE_DATE" -- \
+            "$PLAYER_1" "$PLAYER_2" "$PLAYER_3" "$PLAYER_4" "$PLAYER_5"
+      - name: Compare quotes and publish run summary
+        shell: bash
+        run: |
+          python -m scripts.compare_anchor_sources oddspapi_anchors.json cached_oddsapi_anchors.json \
+            | tee anchor_comparison.txt
+          {
+            printf '## Pinnacle quote comparison\n\n'
+            sed 's/^/    /' anchor_comparison.txt
+          } >> "$GITHUB_STEP_SUMMARY"
