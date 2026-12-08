@@ -87,7 +87,7 @@ def inference(dry_run=False):
             v=simulate_synthetic_pinnacle_fantasy(None,cutoff,a,float(c["Line"]),side,int(hashlib.sha256(key.encode()).hexdigest()[:16],16),history_override=h)
             calculated=now()
             if calculated>=start:raise ValueError("game started during simulation")
-            common=dict(forecast_id=key,player_id=pid,stat_type=c["Stat"],line=float(c["Line"]),direction=side,calculated_at=calculated.isoformat(),start=start.isoformat(),day=day,forecast_created=cutoff.isoformat(),anchors=a,analytical=float(m["analytical_calibrated"]),mc_v1=float(m["simulated_probability"]),history_games=30,history_provenance="prospective ESPN fetch",model_version="mc-v2-shadow-v1")
+            common=dict(forecast_id=key,player_id=pid,stat_type=c["Stat"],line=float(c["Line"]),direction=side,calculated_at=calculated.isoformat(),start=start.isoformat(),day=day,forecast_created=cutoff.isoformat(),anchors=a,devig_method="power",analytical=float(m["analytical_calibrated"]),mc_v1=float(m["simulated_probability"]),history_games=30,history_provenance="prospective ESPN fetch",model_version="mc-v2-shadow-v1")
             args=[]
             for variant in ("A","B"):
                 engine="V2-"+variant

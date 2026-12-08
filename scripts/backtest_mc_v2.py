@@ -6,7 +6,7 @@ from collections import Counter
 import numpy as np
 import pandas as pd
 from scripts.monte_carlo import query
-from scripts.monte_carlo_v2 import simulate_synthetic_pinnacle_fantasy
+from scripts.monte_carlo_v2 import power_devig, simulate_synthetic_pinnacle_fantasy
 from sportsbook_capture import capture_quotes
 from odds_fallback import MARKETS
 from market_compare import compare_no_vig
@@ -78,7 +78,8 @@ def anchors(card, quotes, cutoff, funnel=None, forecast_names=None):
             c=dict(card,Line=line,**{"Stat Key":[stat]})
             p=compare_no_vig(c,rows,base_name,norm,cols,lambda c:{})
             if p and p.get("book")=="pinnacle":
-                candidates.append((line,p["more"]))
+                more, _ = power_devig(p["over_price"], p["under_price"])
+                candidates.append((line,more))
         if len(candidates)!=1:
             raise ValueError("missing or ambiguous "+stat+" anchor")
         out[stat]=candidates[0]

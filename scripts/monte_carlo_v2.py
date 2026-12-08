@@ -4,6 +4,8 @@ import pandas as pd
 from scipy.optimize import brentq
 from scipy.stats import poisson
 
+from power_devig import power_devig
+
 STATS = ["PTS","REB","AST","STL","BLK","TOV"]
 WEIGHTS = np.array([1,1.2,1.5,3,3,-1])
 RUNS = 10000
