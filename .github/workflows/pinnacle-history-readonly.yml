@@ -1,0 +1,85 @@
+name: Historical Pinnacle cache read-only
+on:
+  push:
+    branches: [audit/pinnacle-history-nov11-17]
+    paths: [.github/workflows/pinnacle-history-readonly.yml]
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Count saved sportsbook payloads without refreshing
+        env:
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+          ODDSPAPI_KEY: ${{ secrets.ODDSPAPI_KEY }}
+          ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
+        run: |
+          python - <<'PY'
+          import json, os
+          from collections import Counter
+          from scripts.monte_carlo import query
+          print("SECRET_PRESENCE",json.dumps({k:bool(os.getenv(k,"").strip()) for k in ("ODDSPAPI_KEY","ODDS_API_KEY")}),flush=True)
+          scope = """
+          SELECT namespace,key,payload,updated FROM sports_records
+          WHERE (namespace='odds_cache' OR
+                (namespace='source' AND (key LIKE 'the_odds_api_game_v2:%' OR key LIKE 'the_odds_api_daily_v2:%')))
+          AND (date(json_extract(payload,'$.fetched_at'),'-8 hours') BETWEEN '2026-11-11' AND '2026-11-17'
+               OR date(json_extract(payload,'$.event.commence_time'),'-8 hours') BETWEEN '2026-11-11' AND '2026-11-17'
+               OR (key LIKE 'the_odds_api_daily_v2:%' AND substr(key,-10) BETWEEN '2026-11-11' AND '2026-11-17'))
+          """
+          grouped=Counter()
+          for kind in ("odds_cache","source_game","source_daily"):
+              where = {"odds_cache":"namespace='odds_cache'",
+                       "source_game":"namespace='source' AND key LIKE 'the_odds_api_game_v2:%'",
+                       "source_daily":"namespace='source' AND key LIKE 'the_odds_api_daily_v2:%'"}[kind]
+              base = f"WITH scoped AS ({scope}) SELECT key,json_extract(payload,'$.path')," + """
+                  date(json_extract(payload,'$.fetched_at'),'-8 hours'),
+                  date(json_extract(payload,'$.event.commence_time'),'-8 hours'),
+                  json_array_length(payload,'$.rows')
+                  FROM scoped WHERE """ + where
+              listing = query(base+" ORDER BY key")
+              for key,path,fetch_day,event_day,count in listing:
+                  day=event_day if kind=="source_game" else key[-10:] if kind=="source_daily" else fetch_day
+                  grouped[kind, day, "records"] += 1
+                  if kind=="source_daily":
+                      grouped[kind, day, "rows"]+=int(count or 0)
+
+          for capture, event, book, count in query(f"""
+              WITH scoped AS ({scope}) SELECT
+                date(json_extract(s.payload,'$.fetched_at'),'-8 hours'),
+                date(json_extract(s.payload,'$.event.commence_time'),'-8 hours'),
+                json_extract(b.value,'$.key'), count(o.value)
+              FROM scoped s JOIN json_each(s.payload,'$.event.bookmakers') b
+              LEFT JOIN json_each(b.value,'$.markets') m
+              LEFT JOIN json_each(m.value,'$.outcomes') o
+              WHERE s.namespace='source' AND s.key LIKE 'the_odds_api_game_v2:%'
+              GROUP BY 1,2,3 ORDER BY 1,2,3
+          """):
+              grouped["source_game",event or capture,"raw_"+str(book)+"_outcomes"]+=int(count)
+          for day,count in query(f"""
+              WITH scoped AS ({scope}) SELECT substr(s.key,-10),count(q.value)
+              FROM scoped s JOIN json_each(s.payload,'$.rows') r
+              JOIN json_each(r.value,'$."Sportsbook Quotes"') q
+              WHERE s.namespace='source' AND s.key LIKE 'the_odds_api_daily_v2:%'
+                AND lower(json_extract(q.value,'$.Platform'))='pinnacle'
+              GROUP BY 1
+          """):
+              grouped["source_daily",day,"attached_pinnacle_quote_rows"]+=int(count)
+          # OddsPapi's generic cache may contain fixture payloads or lists;
+          # count American-price leaves beneath any Pinnacle object.
+          for day,count in query(f"""
+              WITH scoped AS ({scope}) SELECT date(json_extract(s.payload,'$.fetched_at'),'-8 hours'),count(*)
+              FROM scoped s JOIN json_tree(s.payload,'$.payload') j
+              WHERE s.namespace='odds_cache' AND lower(j.path) LIKE '%pinnacle%'
+                AND j.key='priceAmerican' AND j.atom IS NOT NULL GROUP BY 1
+          """):
+              grouped["odds_cache",day,"pinnacle_american_price_rows"]+=int(count)
+          print("HISTORICAL_CACHE_COUNTS",json.dumps([{"namespace":k[0],"day":k[1],"metric":k[2],"count":n}
+                for k,n in sorted(grouped.items(),key=lambda v:str(v[0]))]),flush=True)
+          PY
