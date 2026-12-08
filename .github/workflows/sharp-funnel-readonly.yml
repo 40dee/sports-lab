@@ -17,7 +17,7 @@ jobs:
         with:
           persist-credentials: false
       - run: pip install pandas scipy requests
-      - name: Reconstruct saved slate funnel with SELECT queries only
+      - name: Measure saved slate funnel with SELECT queries only
         run: |
           python - <<'PY'
           import ast, hashlib, json, math, re, unicodedata
