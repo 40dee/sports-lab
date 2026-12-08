@@ -32,21 +32,31 @@ class PlayedTests(unittest.TestCase):
         self.assertFalse(store.get('combo_played',combo['id'])['active'])
         with self.assertRaises(ValueError):env['mark_combo_played'](store,'missing')
 
-    def test_played_history_shows_exact_legs_and_undo_without_payout_form(self):
-        store,combo=populated()
-        env['mark_combo_played'](store,combo['id'])
-        store.put('board_run',fixtures.env['slate_day'](),{'stage':'finished','import_complete':True,'board_scan_at':None})
-        app=AppTest.from_file(str(Path(__file__).resolve().parents[1]/'app.py'),default_timeout=60).run()
-        app.session_state['_sports_lab_offline_records_v1']=store.records
-        app.session_state['v4_rows']=store.get('board','board')['v4_rows']
-        app.session_state['sports_lab_page_buttons']='Combos'
-        app.session_state['combo_mode']='Played entries'
-        app.run()
-        self.assertFalse(app.exception,list(app.exception))
-        self.assertTrue(any('players · Played' in x.value for x in app.markdown),[x.value for x in app.info])
-        frames=[x.value for x in app.dataframe]
-        self.assertTrue(any('Player 0' in frame.get('Player',[]).tolist() for frame in frames if 'Player' in frame))
-        self.assertFalse(any(b.label=='Confirm platform return' for b in app.button))
-        app.button(key='quick_played_played_'+combo['id']).click().run()
-        self.assertFalse(app.exception,list(app.exception))
-        self.assertTrue(any('Nothing marked as played yet' in x.value for x in app.info))
+    def test_played_history_shows_frozen_legs_and_outcomes_without_undo_or_payout_form(self):
+        store, combo = populated()
+        env['mark_combo_played'](store, combo['id'])
+        for leg, should_win in zip(combo['legs'], (True, False)):
+            line = leg['card']['Line']
+            above = (leg['direction'] == 'MORE') == should_win
+            actual = line + 1 if above else line - 1
+            store.put('grade', leg['forecast_id'], {
+                'status': 'FINAL', 'outcome': 'WIN' if should_win else 'LOSS', 'actual': actual,
+            })
+
+        app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / 'app.py'), default_timeout=60).run()
+        app.session_state['_sports_lab_offline_records_v1'].update(store.records)
+        app.button_group(key='sports_lab_page_buttons').set_value('Combos').run()
+        app.button_group(key='combo_mode').set_value('Played entries').run()
+
+        self.assertFalse(app.exception, list(app.exception))
+        entry = next(x.value for x in app.markdown if '<strong>2-player entry</strong>' in x.value)
+        self.assertIn('1/2 hit', entry)
+        self.assertIn('>Missed</strong>', entry)
+        for leg, mark in zip(combo['legs'], ('✓', '✕')):
+            with self.subTest(player=leg['card']['Player']):
+                player_row = entry.split(f"<strong>{leg['card']['Player']}</strong>", 1)[1].split('</span>', 1)[0]
+                self.assertIn(f"{leg['direction']} {leg['card']['Line']}", player_row)
+                self.assertIn(mark, player_row)
+        self.assertFalse(any(b.label == 'Confirm platform return' for b in app.button))
+        self.assertFalse(any((b.key or '').startswith('quick_played_played_') or 'undo' in b.label.lower()
+                             for b in app.button))

@@ -27,12 +27,12 @@ class ComboHitRateTests(unittest.TestCase):
 class TierRateTests(unittest.TestCase):
     def setUp(self):
         self.env={}
-        for name in ('combo_line_type','combo_tier_result_rows'):
+        for name in ('combo_line_type','combo_playable_result_tier','combo_tier_result_rows'):
             node=next(n for n in fixtures.tree.body if isinstance(n,ast.FunctionDef) and n.name==name)
             exec(compile(ast.Module(body=[node],type_ignores=[]),str(fixtures.SOURCE),'exec'),self.env)
     def combo(self,tiers,created='2026-11-16T18:00Z',version='original-gap-v1'):
         return {'day':'2026-11-16','size':len(tiers),'policy':'balanced-v1','created_at':created,
-            'ranking_model':{'version':version},'legs':[{'card':{'Line Type':t}} for t in tiers]}
+            'ranking_model':{'version':version},'legs':[{'card':{'Line Type':t},'direction':'MORE'} for t in tiers]}
     def test_classifies_actual_legs_not_builder_mode(self):
         classify=self.env['combo_line_type']
         self.assertEqual(classify(self.combo(['Goblin','Goblin'])),'Goblin')

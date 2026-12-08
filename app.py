@@ -1770,7 +1770,7 @@ def render_combos(wf, st):
     .combo-projection{text-align:right;}.combo-projection span{display:block;font-size:10px;color:#9db1c0;}.combo-projection strong{display:block;margin-top:3px;font-size:18px;color:#23e689;}
     @media(max-width:600px){.combo-leg{grid-template-columns:minmax(0,1fr) 66px 68px;gap:7px;padding:11px 9px;}.combo-player strong{font-size:12px;}.combo-player span{font-size:10px;}[class*="st-key-combo_option_"]{padding:12px!important;}}
     </style>"""),unsafe_allow_html=True)
-    st.markdown("""<style>[class*="st-key-played_combo_"]{padding:8px!important;gap:4px!important;}[class*="st-key-played_combo_"] button{min-height:28px!important;padding:2px 8px!important;font-size:12px!important;}</style>""",unsafe_allow_html=True)
+    st.markdown(ui_html("""<style>[class*="st-key-played_combo_"]{padding:8px!important;gap:4px!important;}[class*="st-key-played_combo_"] button{min-height:28px!important;padding:2px 8px!important;font-size:12px!important;}</style>"""),unsafe_allow_html=True)
     if st.session_state.get('combo_mode') not in (None, 'Suggestions', 'Played entries', 'Hit rates'):
         st.session_state.pop('combo_mode', None)
     mode=st.segmented_control('Combo view',['Suggestions','Played entries','Hit rates'],default='Suggestions',key='combo_mode') or 'Suggestions'

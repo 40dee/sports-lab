@@ -85,7 +85,7 @@ class SmoothReadTests(unittest.TestCase):
   if verified:state['_ui_verified_board_day']='day'
   st=SimpleNamespace(session_state=state,rerun=Mock())
   node=copy.deepcopy(next(n for n in TREE.body if isinstance(n,ast.FunctionDef) and n.name=='poll_saved_board_updates'));node.decorator_list=[]
-  e={'st':st,'workflow':SimpleNamespace(store=store),'slate_day':lambda:'day'}
+  e={'st':st,'workflow':SimpleNamespace(store=store),'slate_day':lambda:'day','time':time}
   exec(compile(ast.Module(body=[node],type_ignores=[]),'app.py','exec'),e);e['poll_saved_board_updates']()
   return st,store
  def test_background_progress_does_not_interrupt_verified_page(self):

@@ -68,6 +68,7 @@ class ResultsDisplayTests(unittest.TestCase):
         key = fixtures.env['identity'](frozen['card'])
         frozen['id'] = key
         # Legacy forecasts have no selection_allowed key; verified Standard sides still count.
+        frozen['result'].pop('forecast_model', None)
         frozen['result'].update(estimated_hit_probability=.6, market={'book':'pinnacle','more':.44,'less':.56,'match_method':'teams-time-player-stat-period-line'})
         store.put('forecast', key, frozen)
         store.put('grade', key, {'status': 'FINAL', 'outcome': 'LOSS', 'actual': 18})
@@ -81,30 +82,43 @@ class ResultsDisplayTests(unittest.TestCase):
         store.put('grade', later_key, {'status': 'FINAL', 'outcome': 'WIN', 'actual': 18})
 
         app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / 'app.py'), default_timeout=60).run()
-        app.session_state['_sports_lab_offline_records_v1'] = store.records
-        app.session_state['sports_lab_page_buttons'] = 'Results'
-        app.run()
+        app.session_state['_sports_lab_offline_records_v1'].update(store.records)
+        app.button_group(key='sports_lab_page_buttons').set_value('Results').run()
+
         self.assertFalse(app.exception, list(app.exception))
-        grid=next(m.value for m in app.markdown if '<div class="sl-results-kpis">' in m.value)
-        self.assertIn('<span>Settled picks</span><strong>1</strong>',grid)
-        self.assertEqual(grid.count('class="sl-results-kpi"'),5)
-        direction = next(m.value for m in app.markdown if '<span>MORE</span>' in m.value and '<span>LESS</span>' in m.value)
-        self.assertIn('0W–1L · 1 settled', direction)
-        self.assertIn('<span>Brier score</span>', grid)
-        self.assertIn('0.292', grid)
+        summary = next(m.value for m in app.markdown if '<span>Settled picks</span>' in m.value)
+        self.assertIn('<span>Settled picks</span><strong style="font-size:1.15rem">1</strong>', summary)
+        self.assertIn('<span>Brier score</span><strong>0.292</strong>', summary)
+        direction = next(m.value for m in app.markdown if '<span>MORE</span>' in m.value)
+        self.assertIn('aria-label="0 wins, 1 losses"', direction)
+        self.assertIn('1 settled', direction)
+
         app.button_group(key='results_view_tabs').set_value('Sharp +EV').run()
         self.assertFalse(app.exception, list(app.exception))
-        sharp = next(m.value for m in app.markdown if '🔥 Sharp +EV (54%+' in m.value and 'sl-results-kpi' in m.value)
-        self.assertIn('100.0%', sharp)
-        self.assertIn('1W–0L · 1 settled', sharp)
+        sharp = next(m.value for m in app.markdown if 'Sharp Market Performance' in m.value)
+        strong_side = sharp.split('✓ Sharp aligned', 1)[0]
+        self.assertIn('100.0%', strong_side)
+        self.assertIn('aria-label="1 wins, 0 losses"', strong_side)
+        self.assertIn('1 settled', strong_side)
+
         app.button_group(key='results_view_tabs').set_value('Overview').run()
-        app.selectbox(key='results_scope').select('All research (raw)').run()
-        self.assertFalse(app.exception, list(app.exception))
-        grid=next(m.value for m in app.markdown if '<div class="sl-results-kpis">' in m.value)
-        self.assertIn('<span>Settled picks</span><strong>2</strong>',grid)
+        app.checkbox(key='load_individual_pick_log').check().run()
+        pick_log = next(m.value for m in app.markdown if '<table class="sl-results">' in m.value)
+        self.assertIn('✕ LOSS', pick_log)
+        self.assertNotIn('✓ WIN', pick_log)
         app.selectbox(key='results_outcome').select('WIN').run()
-        direction = next(m.value for m in app.markdown if '<span>MORE</span>' in m.value and '<span>LESS</span>' in m.value)
-        self.assertIn('1W–0L · 1 settled', direction)
+        self.assertFalse(app.exception, list(app.exception))
+        self.assertTrue(any(m.value == 'No results match these filters.' for m in app.info))
+
+        app.button_group(key='sports_lab_page_buttons').set_value('Settings').run()
+        app.checkbox(key='settings_load_grading_audits').check().run()
+        self.assertFalse(app.exception, list(app.exception))
+        self.assertEqual(app.selectbox(key='audit_results_scope').value, 'All research (raw)')
+        self.assertTrue(any('Filtered/Deduplicated UI Records: 2' in m.value for m in app.caption))
+        app.selectbox(key='audit_results_scope').select('Standard playable (1 per stat)').run()
+        self.assertFalse(app.exception, list(app.exception))
+        self.assertTrue(any('Filtered/Deduplicated UI Records: 1' in m.value for m in app.caption))
+
 
 
 class SharpMarketTests(unittest.TestCase):
