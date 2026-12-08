@@ -364,7 +364,7 @@ class Store:
                     return ('jsonb_build_object' if postgres else 'json_object')+'('+','.join(pairs)+')'
                 fields=projection(('id','created_at','event_id'))
                 card=projection(card_fields,'card')
-                result=projection(('direction','projection','selection_allowed','tie','estimated_hit_probability','raw_p_more','raw_p_less','calibrated_probability','market'),'result')
+                result=projection(('direction','projection','selection_allowed','tie','estimated_hit_probability','raw_p_more','raw_p_less','calibrated_probability','market','forecast_model','analytical_forecast'),'result')
                 if postgres:
                     expression="("+fields+" || jsonb_build_object('card',"+card+",'result',"+result+"))::text"
                 else:
@@ -983,25 +983,18 @@ def ui_number(value, default=None):
 
 
 def combo_edge_evidence(card, result):
-    from probability_calibration import display_probability
-    from market_compare import sharp_weighted_market
-    side = result.get('direction')
-    group = 'fantasy' if fantasy_weights(card) else '3pm' if set(market_columns(card)) == {'FG3M'} else None
-    if side not in ('MORE','LESS') or not group or (group == 'fantasy' and side != 'MORE'):
+    from live_mc_v1 import VERSION, stat_group
+
+    group = stat_group(card, market_columns(card), fantasy_weights(card))
+    tier = str(card.get('Line Type', '')).strip().lower()
+    if (not group or tier not in ('standard', 'regular', 'goblin')
+            or result.get('forecast_model') != VERSION or not pick_is_selectable(card, result)
+            or (tier == 'goblin' and result['direction'] != 'MORE')):
         return None
-    p = display_probability(result)
-    if p is None:
+    p = ui_number(result.get('estimated_hit_probability'))
+    if p is None or not .5 <= p <= 1:
         return None
-    market = sharp_weighted_market(result.get('market') or {})
-    more, less = ui_number(market.get('more')), ui_number(market.get('less'))
-    count = ui_number(market.get('book_count')) or len(market.get('books') or [])
-    sharp = (more is not None and less is not None and 0 <= more <= 1 and 0 <= less <= 1
-             and abs(more+less-1)<.001 and count>=2
-             and (more if side=='MORE' else less)>=.535)
-    if not (p < .50 or sharp):
-        return None
-    return {'group':group,'calibrated_probability':p,'sharp_aligned':bool(sharp),
-            'reason':'Low confidence + sharp aligned' if p<.50 and sharp else 'Low confidence' if p<.50 else 'Sharp aligned'}
+    return {'group': group, 'probability': p, 'model': VERSION}
 
 
 def combo_edge_pair_allowed(a,b):
@@ -1015,13 +1008,7 @@ def combo_pool(store, reference=None, tier_mode="mixed", quote_mode="verified"):
     health = (store.get('health', slate_day(current)) or {}).get('players') or {}
     index = forecast_index(saved_forecast_records(store,current))
     line_checks=dict(store.items('odds_refresh'))
-    from combo_reliability import context as ranking_context_for, adjust as adjust_rank
-    ranking_mode=store.get('combo_ranking','mode','original')
-    reliability_model=store.get('pick_reliability_model','latest') or {}
-    ranking_context=ranking_context_for(reliability_model,slate_day(current),ranking_mode)
-    ranking_context=(dict(ranking_context,version='reliability-blend-v2-neutral-base',base_version='eligibility-diversity-v1')
-                     if ranking_context else {'version':'eligibility-diversity-v1','experimental':True,'basis':'eligibility and diversification; gap is diagnostic only'})
-    ranking_context={'version':'proven-edges-v1','basis':'calibrated confidence and diversification'}
+    ranking_context={'version':combo_rules_version(),'basis':'MC V1 probability and diversification'}
     from injury_news import read_posts, status_for
     news_posts = read_posts(store)
     pool, excluded, seen = [], {}, set()
@@ -1052,8 +1039,8 @@ def combo_pool(store, reference=None, tier_mode="mixed", quote_mode="verified"):
             reject('Line source missing or stale'); continue
         if not pick_is_selectable(card, result):
             reject('Direction unavailable or unverified'); continue
-        if str(card.get('Line Type', '')).lower() not in ('standard','regular','goblin','demon'):
-            reject('Line tier unverified'); continue
+        if str(card.get('Line Type', '')).strip().lower() not in ('standard','regular','goblin'):
+            reject('Excluded or unverified line tier'); continue
         h = health.get(player_health_key(card)) or {}
         checked = utc_timestamp(h.get('checked_at'))
         if (pd.isna(checked) or not 0 <= (current-checked).total_seconds() <= 3600
@@ -1077,13 +1064,13 @@ def combo_pool(store, reference=None, tier_mode="mixed", quote_mode="verified"):
         if edge is None:
             reject('Outside Proven Edges combo criteria'); continue
         raw_score=score
-        score,rank_adjustment=edge['calibrated_probability'],0.0
+        score,rank_adjustment=edge['probability'],0.0
         seen.add(signature)
         pool.append({'forecast_id': frozen['id'], 'card': dict(card),
             'player_id': str(h['player_id']), 'team_id': str(h['team_id']),
             'event_id': str(frozen['event_id']), 'direction': result['direction'],
             'projection': projection, 'score': score, 'projected_gap_score':raw_score,
-            'proven_edge':edge, 'calibrated_probability':edge['calibrated_probability'],
+            'proven_edge':edge, 'model_probability':edge['probability'],
             'reliability_adjustment':rank_adjustment,'ranking_model':ranking_context, 'games': games,
             'stat_group': result.get('stat_group') or str(card.get('Stat Key')),
             'health_checked_at': h['checked_at'], 'forecast_created_at': frozen['created_at']})
@@ -1131,7 +1118,7 @@ def combo_pair_correlation(leg_a, leg_b, policy):
 
 
 def combo_same_game_note(combo):
-    if combo.get('rules_version') not in ('distinct-teams-exposure-v5','proven-edges-v1'):
+    if combo.get('rules_version') not in ('distinct-teams-exposure-v5','proven-edges-v1',combo_rules_version()):
         return 'Historical combo: same-game adjustments follow its original saved rules.'
     contexts=set()
     legs=combo.get('legs') or []
@@ -1172,19 +1159,13 @@ def combo_player_exposure(store, tier_mode, quote_mode, size, reference=None):
 def combo_candidates(pool, size, policy, exposure=None, *, tier_mode="mixed"):
     import heapq
     # Enforce the requested tier again at the actual combination boundary.
-    allowed_tiers = {'standard': {'standard', 'regular'},
-                     'goblin': {'goblin'}, 'demon': {'demon'},
-                     'mixed': {'standard', 'regular', 'goblin', 'demon'}}
+    allowed_tiers = {'standard': {'standard', 'regular'}, 'goblin': {'goblin'},
+                     'demon': set(), 'mixed': {'standard', 'regular', 'goblin'}}
     if tier_mode not in allowed_tiers:
         raise ValueError('Unknown combo tier mode')
     pool = [leg for leg in pool
-            if str(leg.get('card', {}).get('Line Type', '')).strip().lower()
-            in allowed_tiers[tier_mode] and leg.get('proven_edge') and
-            leg['proven_edge'].get('group') in ('3pm','fantasy') and
-            (leg['proven_edge']['group']!='fantasy' or leg.get('direction')=='MORE') and
-            leg.get('direction') in ('MORE','LESS') and
-            leg.get('calibrated_probability') is not None and
-            (0 <= leg['calibrated_probability'] < .50 or leg['proven_edge'].get('sharp_aligned'))]
+            if str(leg['card'].get('Line Type', '')).strip().lower() in allowed_tiers[tier_mode]
+            and leg.get('proven_edge')]
     # Re-run a bounded beam for each option so new players are not discarded
     # before alternatives can account for the players already selected.
     game_limit=1 if len({leg['event_id'] for leg in pool})>=size else 2
@@ -1242,6 +1223,10 @@ def combo_candidates(pool, size, policy, exposure=None, *, tier_mode="mixed"):
     return [[pool[j] for j in indexes] for indexes in selected]
 
 
+def combo_rules_version():
+    return 'proven-edges-v2'
+
+
 def combo_snapshot(legs, policy, reference=None):
     stamp = combo_clock(reference)
     if not 2 <= len(legs) <= 6 or len({x['player_id'] for x in legs}) != len(legs):
@@ -1257,14 +1242,14 @@ def combo_snapshot(legs, policy, reference=None):
     if any(not leg.get('proven_edge') for leg in legs) or any(not combo_edge_pair_allowed(a,b) for i,a in enumerate(legs) for b in legs[i+1:]):
         raise ValueError('Proven Edges eligibility or same-game stat group conflict.')
     ranking_context=next((leg.get('ranking_model') for leg in legs if leg.get('ranking_model')),None)
-    key_data=[slate_day(stamp),policy,'proven-edges-v1',
+    key_data=[slate_day(stamp),policy,combo_rules_version(),
         sorted([x['forecast_id'],identity(x['card']),x['direction']] for x in legs)]
     if ranking_context:key_data.append(ranking_context)
     key=hashlib.sha256(encode(key_data).encode()).hexdigest()
     return {'id': key, 'created_at': stamp.isoformat(), 'day': slate_day(stamp),
         'size': len(legs), 'policy':policy, 'platform':'prizepicks', 'kind':'paper',
         'legs':json_safe(legs), 'ranking_score':combo_rank(legs,policy),
-        'rules_version':'proven-edges-v1', 'ranking_model':ranking_context or {'version':'eligibility-diversity-v1'}, 'payout_terms':None,
+        'rules_version':combo_rules_version(), 'ranking_model':ranking_context or {'version':'eligibility-diversity-v1'}, 'payout_terms':None,
         'note':'Directional paper result. No entry submitted. No multiplied hit probabilities.'}
 
 
@@ -1292,7 +1277,7 @@ def combo_inputs_version(store, reference=None):
     board=store.get('board','board') or {}
     health=store.get('health',slate_day(current)) or {}
     prep=store.get('preparation','last') or {}
-    return ['proven-edges-v1',store.get('combo_ranking','mode','original'),(store.get('pick_reliability_evaluation','latest') or {}).get('input_digest'),board.get('v4_scan_at'),health.get('checked_at'),prep.get('updated_at') or prep.get('run_at'),
+    return [combo_rules_version(),store.get('combo_ranking','mode','original'),(store.get('pick_reliability_evaluation','latest') or {}).get('input_digest'),board.get('v4_scan_at'),health.get('checked_at'),prep.get('updated_at') or prep.get('run_at'),
             prep.get('ready'),int(current.timestamp()//300),board.get('_side_metadata_revision'),'eligibility-diversity-v1']
 
 
@@ -1338,6 +1323,8 @@ def combo_research_suggestions(store, tier_mode, size, reference=None):
 
 
 def combo_live_check(store, combo, reference=None):
+    if combo.get('rules_version') != combo_rules_version():
+        return False, 'Rebuild needed under the current MC V1 combo rules.'
     allowed,note=combo_board_ready(store,reference)
     if not allowed:return False,note
     current = combo_clock(reference)
@@ -1601,7 +1588,7 @@ def update_combos(store, generate=False, reference=None, quote_mode="verified"):
         allowed,held_reason=combo_board_ready(store,current)
         generate=allowed
     if generate:
-        for tier_mode in ('mixed','standard','goblin','demon'):
+        for tier_mode in ('mixed','standard','goblin'):
             pool, excluded=combo_pool(store,current,tier_mode=tier_mode,quote_mode=quote_mode)
             suggestions={'created_at':current.isoformat(),'day':slate_day(current),
                          'eligible_players':len(pool),'excluded':excluded,'sizes':{},'tier_mode':tier_mode,'quote_mode':quote_mode,
@@ -1654,7 +1641,12 @@ def combo_legs_html(legs, forecasts=None):
     for leg in legs:
         card=leg['card'];side=leg['direction']
         edge=leg.get('proven_edge') or {}
-        edge_tag=('<span class="sl-badge">Proven Edges · '+text(edge.get('reason'))+' · '+format(edge['calibrated_probability'],'.1%')+'</span>') if edge else ''
+        edge_tag = ''
+        if edge and edge.get('probability') is not None:
+            edge_tag = f'<span class="sl-badge">MC V1 · {edge["probability"]:.1%}</span>'
+        elif edge and edge.get('calibrated_probability') is not None:
+            edge_tag = ('<span class="sl-badge">Proven Edges · '+text(edge.get('reason'))
+                        +' · '+format(edge['calibrated_probability'],'.1%')+'</span>')
         evidence=((forecasts or {}).get(leg.get('forecast_id')) or {}).get('result') or leg.get('result') or {}
         direction_class='more' if side=='MORE' else 'less'
         rows.append('<div class="combo-leg"><div class="combo-player"><strong>'+text(ui_name(card['Player']))+' '+ui_tier_marker(card)+
@@ -1765,7 +1757,7 @@ def render_combo_research_history(wf, st):
 
 def render_combos(wf, st):
     st.subheader('Combos')
-    st.caption('Proven Edges: 3PM or Fantasy MORE, with calibrated confidence below 50% or aligned saved consensus (53.5%+, two books). No same-game repeated stat groups.')
+    st.caption('MC V1 picks for Fantasy Score, Assists, 3-Pointers, and PRA. No repeated stat groups within a game.')
     st.markdown(ui_html("""<style>
     [class*="st-key-combo_option_"]{background:radial-gradient(ellipse at 100% 0%,#8b5cf614,transparent 65%),#0d1822;border:1px solid #1d3242!important;border-radius:16px!important;padding:18px!important;box-shadow:0 8px 24px #00000024;}
     [class*="st-key-combo_option_"] [data-testid="stExpander"] details{background:#0d1822!important;border:1px solid #1d3242!important;border-radius:10px!important;overflow:hidden;}
@@ -1795,8 +1787,10 @@ def render_combos(wf, st):
             st.caption('Saved combo history is preserved. New suggestions wait for the complete board; no extra odds requests are made.')
             return
         size=st.segmented_control('Players',[2,3,4,5,6],default=2,key='combo_size') or 2
-        tier_choice=st.segmented_control('Line types',['Standard only','Goblin only','Demon only','Mixed tiers'],default='Standard only',key='combo_tier_mode') or 'Standard only'
-        tier_mode={'Standard only':'standard','Goblin only':'goblin','Demon only':'demon','Mixed tiers':'mixed'}[tier_choice]
+        if st.session_state.get('combo_tier_mode') == 'Demon only':
+            st.session_state.pop('combo_tier_mode')
+        tier_choice=st.segmented_control('Line types',['Standard only','Goblin only','Mixed tiers'],default='Standard only',key='combo_tier_mode') or 'Standard only'
+        tier_mode={'Standard only':'standard','Goblin only':'goblin','Mixed tiers':'mixed'}[tier_choice]
         with st.expander('Builder tools & exclusions', expanded=False):
             basis=st.segmented_control('Combo inputs',['Saved projections','Verified current lines'],default='Saved projections',key='combo_quote_basis') or 'Saved projections'
             quote_mode='research' if basis=='Saved projections' else 'verified'
@@ -1804,7 +1798,7 @@ def render_combos(wf, st):
                 st.warning('Saved-projection paper combos: quoted lines may be stale. Verify each live line, tier and offered side before using an entry. Injury, history, player identity and model direction checks still apply.')
             snapshot=wf.store.get('combo_suggestions',slate_day()+(':'+tier_mode if tier_mode!='mixed' else '')+(':research' if quote_mode=='research' else '')) or {}
             st.caption('Alternatives reduce player reuse across combo sizes when qualifying entries rank within 0.10 points. Limited pools can still require overlap; diversification does not establish a higher hit rate.')
-            st.caption('Standard only uses regular lines. Mixed tiers can include Goblins and Demons. Exact offered directions are required in both views.')
+            st.caption('Standard only uses regular lines. Mixed tiers can include Goblins. Exact offered directions are required in both views.')
             st.caption('Suggestions prioritize eligibility and diversification. Gap size is diagnostic, not validated confidence or expected return. Special tiers can lower payouts; check the actual PrizePicks entry. Browsing makes no odds requests.')
             if st.button('Build from saved board',key='combo_build'):
                 try:
@@ -1876,7 +1870,7 @@ def render_combos(wf, st):
             st.caption('A larger combo needs additional eligible players and games. Stale lines cannot be made current by rebuilding. Current lines can be confirmed in Settings → Enter current PrizePicks lines without API credits.')
         for number,key in enumerate(keys,1):
             combo=wf.store.get('combo',key)
-            if not combo or combo.get('rules_version')!='proven-edges-v1':continue
+            if not combo or combo.get('rules_version')!=combo_rules_version():continue
             allowed_tiers={'standard':{'standard','regular'},'goblin':{'goblin'},'demon':{'demon'}}
             if tier_mode!='mixed' and any(str(leg['card'].get('Line Type','')).lower() not in allowed_tiers[tier_mode] for leg in combo['legs']):
                 st.warning('Saved suggestion has a different line type and is hidden. Rebuild from the completed board.')
@@ -2610,9 +2604,20 @@ class Workflow:
                     'original':{k:(existing.get('card') or {}).get(k) for k in ('Game','Player','Start (UTC)','Stat','Line','Platform')}}),flush=True)
             return existing
 
+        from live_mc_v1 import promote, stat_group
+        weights = self.e.get("fantasy_weights", lambda _: None)(card)
+        columns = self.e["market_columns"](card)
+        group = stat_group(card, columns, weights)
+        if group:
+            result = promote(result, card, season, str(event["id"]), columns, weights, self.store)
+            result["selection_allowed"] = pick_is_selectable(card, result)
+
+        created_at = now()
+        if pd.to_datetime(created_at, utc=True) >= start:
+            raise ValueError("Fixture started before the forecast could be saved.")
         value = {
             "id": key,
-            "created_at": now(),
+            "created_at": created_at,
             "card": dict(card),
             "season": season,
             "result": result,
@@ -2917,6 +2922,7 @@ class Workflow:
                     counts["pending"] += 1
                     continue
                 event_id = str(frozen["event_id"])
+                # The immutable forecast direction is authoritative for both engines.
                 direction = direction_for(result)
                 if direction == "PASS":
                     self.store.put("grade", key, {"status": "EXCLUDED", "outcome": "PASS",
@@ -3038,7 +3044,7 @@ class Workflow:
                         correct = (difference > 0) == (direction == "MORE")
                         outcome = "WIN" if correct else "LOSS"
                 grade = dict(actual, outcome=outcome, graded_at=now(),
-                             event_id=event_id, resolved_player_id=player_id,
+                             event_id=event_id, direction=direction, resolved_player_id=player_id,
                              identity_verification=verification,
                              note="Directional research grade; platform settlement and priced paper ROI are separate.")
                 self.store.put("grade", key, grade, immutable=True)
@@ -3683,6 +3689,8 @@ class Workflow:
                 "Stat": card["Stat"],
                 "Line": card["Line"],
                 "Pick": result["direction"],
+                "Forecast model": result.get("forecast_model"),
+                "Analytical forecast": result.get("analytical_forecast"),
                 "Projection": result["projection"],
                 "Estimated hit probability": __import__("probability_calibration").display_probability(result),
                 "Raw hit probability": __import__("probability_calibration").raw_probability(result),
@@ -4359,6 +4367,8 @@ def calculation_failure_details(error):
         "This market's scoring is not mapped yet.",
         'A verified positive prop line is required.',
         'At least 3 current-season appearances are needed.',
+        'MC V1 requires complete pregame history and a valid pace.',
+        'Fixture started before the forecast could be saved.',
         'No regular-season appearances returned for these two seasons.',
         'ESPN game-log fields are missing. No averages were substituted.',
         'ESPN returned a game without matchup metadata.',
@@ -5349,6 +5359,8 @@ def shadow_capture(wf):
             key = frozen["id"]
             fc = frozen["card"]
             result = frozen["result"]
+            analytical = result.get("analytical_forecast")
+            analytical_side = analytical["direction"] if analytical else result["direction"]
             board_start = start
             start = utc_timestamp(fc["Start (UTC)"])
             created = utc_timestamp(frozen["created_at"])
@@ -5356,7 +5368,7 @@ def shadow_capture(wf):
             if pd.isna(start) or pd.isna(created) or start < SHADOW_START or not created < start or start <= pd.Timestamp.now(tz="UTC"):
                 raise ValueError(reason)
             reason = "analytical_not_selectable"
-            if not pick_is_selectable(card,result) or result["direction"] not in ("MORE","LESS"):
+            if not pick_is_selectable(card, {"direction": analytical_side}):
                 raise ValueError(reason)
             reason = "not_two_sided"
             if set(pick_offered_sides(card) or []) != {"MORE","LESS"}:
@@ -5365,7 +5377,7 @@ def shadow_capture(wf):
             if float(fc["Line"]) != line:
                 raise ValueError(reason)
             reason = "invalid_analytical_probability"
-            ap = float(display_probability(result))
+            ap = float(analytical["probability"] if analytical else display_probability(result))
             if not math.isfinite(ap) or not 0<=ap<=1:
                 raise ValueError(reason)
             reason = "missing_history"
@@ -5396,7 +5408,7 @@ def shadow_capture(wf):
             shadow_require_pregame(board_start,stamp)
             record = dict(version=SHADOW_VERSION,candidate_id=candidate,forecast_id=key,stat="AST",line=line,
                           start=start.isoformat(),frozen_at=stamp,analytical_created_at=frozen["created_at"],
-                          analytical_direction=result["direction"],analytical_probability=ap,
+                          analytical_direction=analytical_side,analytical_probability=ap,
                           hybrid_direction=direction,hybrid_probability=hp,hybrid_raw_probability=float(raw),
                           method=method,runs=10000,exact_more=exact,mc_more=int(draws[0]),mc_less=int(draws[1]),
                           mc_push=int(draws[2]),anchor="target_line",history_games=15)
@@ -8747,10 +8759,11 @@ def render_calculated_pick(history, card, season):
             result, history, card, athlete, event["id"],
             result["game_context"], availability
         )
-        workflow.freeze(
+        frozen = workflow.freeze(
             card, result, season,
             {"roster": athlete, "roster_fetched_at": roster_time}
         )
+        result = frozen["result"]
         saved = True
 
     except Exception as error:
@@ -10060,7 +10073,7 @@ def compact_fantasy_card_html(item, status=None):
     return f'''<div class="fc-card">
       <div class="fc-name">{text(ui_name(card.get('Player','')))} {text(marker)}</div>
       <div class="fc-game">{text(card.get('Game',''))}</div>
-      <div class="fc-meta">PP · Fantasy · {text(tier)} <span>{text(phase)}</span></div>
+      <div class="fc-meta">PP · Fantasy · {text(tier)} · Model: {ui_forecast_model(card, result)} <span>{text(phase)}</span></div>
       <div class="fc-line"><b class="{side_class}">{text(side)}</b><span>Line <b>{float(card['Line']):g}</b></span></div>
       <div class="fc-values"><span>Projection <b>{item['projection']:.2f}</b></span><span>Actual <b>{actual}</b></span><span class="{outcome_class}">{text(label)}</span></div>
       {note}</div>'''
@@ -11545,7 +11558,15 @@ def ui_fantasy_contributions(card, result):
                     '</tbody></table>',unsafe_allow_html=True)
         projection=ui_number(result.get('projection'))
         st.markdown('**Projected fantasy score · '+(f'{projection:.2f}' if projection is not None else '—')+'**')
-        st.caption('Saved component contributions precede any learned blend; the final projection may differ. Missing inputs are shown as —.')
+        st.caption('These are analytical component estimates. The saved projection uses the model shown on the pick.')
+
+
+def ui_forecast_model(card, result):
+    from live_mc_v1 import VERSION, stat_group
+
+    if result:
+        return 'MC V1' if result.get('forecast_model') == VERSION else 'Analytical'
+    return 'MC V1' if stat_group(card, market_columns(card), fantasy_weights(card)) else 'Analytical'
 
 
 def ui_card(card, frozen):
@@ -11601,7 +11622,8 @@ def ui_card(card, frozen):
       <div class="sl-side {direction_class}">{ui_text(direction_text)}</div></div>
       <div class="sl-pickline"><div class="sl-proj"><small>Projection</small><b>{proj_text}</b></div>
       <div class="sl-proj"><small>{prob_label}</small><b>{prob_text}</b></div>
-      <span class="sl-badge">{ui_text(tier_label)}</span></div>
+      <span class="sl-badge">{ui_text(tier_label)}</span>
+      <span class="sl-badge">Model: {ui_forecast_model(card, result)}</span></div>
       <div class="sl-badges">{ui_card_badges(dict(result,market=sharp_info.get("market") or {}),direction)}{ui_sharp_side_badge(sharp_info,direction)}{ui_line_edge_badge(sharp_info.get("line_edge"))}</div>
       {ui_sparkline(result.get("recent_values"),line,direction)}
       <div class="sl-footer">{ui_text(' · '.join(footer))}</div></div>'''), unsafe_allow_html=True)
@@ -11927,7 +11949,7 @@ def ui_detail(card, forecasts, selection_key='selected_prop_card', back_label='�
         probability = ui_number(__import__('probability_calibration').display_probability(result))
         if not pick_is_selectable(card, result): probability = None
         st.markdown(ui_html(f'''<div class="sl-hero"><div class="sl-side {side_class}">{ui_text(side)} {line_text}</div>
-        <div class="sl-proj"><small>Model projection</small><b>{f'{projection:.2f}' if projection is not None else '—'}</b></div>
+        <div class="sl-proj"><small>Model: {ui_forecast_model(card, result)}</small><b>{f'{projection:.2f}' if projection is not None else '—'}</b></div>
         <div class="sl-proj"><small>Estimated hit</small><b>{f'{probability:.0%}' if probability is not None else '—'}</b></div></div>'''), unsafe_allow_html=True)
         st.caption(line_freshness(card,refresh_checks=dict(workflow_store.items('odds_refresh')),allow_daily_capture=True)[1]+' · Frozen pregame forecast · Experimental probability estimate')
         if not pick_is_selectable(card, result):

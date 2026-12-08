@@ -41,7 +41,7 @@ def populated(count=18, *, legacy_points=False):
   k=env['identity'](c)
   f={'id':k,'card':copy.deepcopy(c),'created_at':'2026-11-09T16:00:00Z',
      'event_id':str(i//2),'result':{'player_id':str(i),'projection':24.,'direction':'MORE',
-     'ranking_games':8,'standardized_gap':.9-i*.01,'stat_group':('PTS' if legacy_points else 'FG3M' if i%2==0 else 'PrizePicks Fantasy'),'estimated_hit_probability':.54,'calibrated_probability':.486}}
+     'ranking_games':8,'standardized_gap':.9-i*.01,'stat_group':('PTS' if legacy_points else 'FG3M' if i%2==0 else 'PrizePicks Fantasy'),'estimated_hit_probability':.54,'forecast_model':'player-game-mc-v1'}}
   store.put('forecast',k,f)
   health[env['player_health_key'](c)]={'checked_at':REF,'injuries_available':True,
               'player_id':str(i),'team_id':str(i),'statuses':[],'blocked':False}
@@ -59,9 +59,9 @@ class ComboTests(unittest.TestCase):
   before=copy.deepcopy(store.records)
   pool,reasons=env['combo_pool'](store,REF)
   self.assertEqual(len(pool),2)
-  self.assertTrue(all(abs(p['score']-.486)<1e-9 for p in pool))
+  self.assertTrue(all(abs(p['score']-.54)<1e-9 for p in pool))
   self.assertEqual({p['projected_gap_score'] for p in pool},{.05,1.2})
-  self.assertTrue(all(p['ranking_model']['version']=='proven-edges-v1' for p in pool))
+  self.assertTrue(all(p['ranking_model']['version']=='proven-edges-v2' for p in pool))
   self.assertEqual(before,store.records)
  def test_generator_all_sizes_distinct_players_two_teams_and_bounded_exposure(self):
   store=populated(); report=env['update_combos'](store,True,REF)
@@ -186,7 +186,7 @@ class StandardTierTests(unittest.TestCase):
   store.put('board','board',board)
   mixed,_=env['combo_pool'](store,REF)
   standard,_=env['combo_pool'](store,REF,tier_mode='standard')
-  self.assertTrue(all(abs(x['score']-.486)<1e-9 for x in mixed))
+  self.assertTrue(all(abs(x['score']-.54)<1e-9 for x in mixed))
   self.assertEqual(len(standard),8)
   self.assertTrue(all(x['card']['Line Type']=='Standard' for x in standard))
   env['update_combos'](store,True,REF)
@@ -203,7 +203,7 @@ class StandardTierTests(unittest.TestCase):
   saved=store.get('combo_suggestions','2026-11-09:standard')
   self.assertEqual(saved['eligible_players'],0)
   self.assertTrue(all(not keys for keys in saved['sizes'].values()))
- def test_goblin_and_demon_views_keep_exact_tiers(self):
+ def test_goblin_view_keeps_exact_tier_and_demons_are_excluded(self):
   store=populated(8);board=store.get('board','board')
   for card in list(board['v4_rows']):
    original=store.get('forecast',env['identity'](card))
@@ -214,12 +214,13 @@ class StandardTierTests(unittest.TestCase):
     store.put('forecast',forecast['id'],forecast);board['v4_rows'].append(special)
   store.put('board','board',board)
   env['update_combos'](store,True,REF)
-  for mode in ('goblin','demon'):
-   saved=store.get('combo_suggestions','2026-11-09:'+mode)
-   self.assertEqual(saved['eligible_players'],8)
-   for keys in saved['sizes'].values():
-    for key in keys:
-     self.assertTrue(all(l['card']['Line Type'].lower()==mode for l in store.get('combo',key)['legs']))
+  saved=store.get('combo_suggestions','2026-11-09:goblin')
+  self.assertEqual(saved['eligible_players'],8)
+  for keys in saved['sizes'].values():
+   for key in keys:
+    self.assertTrue(all(l['card']['Line Type']=='Goblin' for l in store.get('combo',key)['legs']))
+  self.assertIsNone(store.get('combo_suggestions','2026-11-09:demon'))
+  self.assertEqual(env['combo_pool'](store,REF,tier_mode='demon')[0],[])
 
 
 
@@ -276,13 +277,22 @@ class SlateSizeGameLimitTests(unittest.TestCase):
 
 
 class ProvenEdgesTests(unittest.TestCase):
- def test_3pm_less_low_confidence_without_sharp(self):
-  card={'Stat':'3 Point FG','Stat Key':['FG3M']}
-  edge=env['combo_edge_evidence'](card,{'direction':'LESS','estimated_hit_probability':.54})
-  self.assertIsNotNone(edge)
-  self.assertFalse(edge['sharp_aligned'])
- def test_fantasy_less_excluded(self):
-  self.assertIsNone(env['combo_edge_evidence']({'Stat':'Fantasy Score','Stat Key':['PTS']},{'direction':'LESS','estimated_hit_probability':.54}))
+ def test_mc_v1_allowlist_and_offered_sides(self):
+  for stat, keys in (
+      ('3 Point FG', ['FG3M']), ('Fantasy Score', ['PTS', 'AST', 'REB', 'STL', 'BLK', 'TOV']),
+      ('Assists', ['AST']), ('Points + Rebounds + Assists', ['PTS', 'REB', 'AST']),
+  ):
+   card = {'Stat': stat, 'Stat Key': keys, 'Period': 'result', 'Platform': 'prizepicks',
+           'Line Type': 'Standard', 'Available Sides': ['MORE', 'LESS']}
+   result = {'direction': 'LESS', 'estimated_hit_probability': .70, 'forecast_model': 'player-game-mc-v1'}
+   evidence = env['combo_edge_evidence']
+   self.assertEqual(evidence(card, result)['probability'], .70)
+   self.assertIsNone(evidence(dict(card, **{'Line Type': 'Demon'}), result))
+   self.assertIsNone(evidence(dict(card, **{'Line Type': 'Goblin'}), result))
+   self.assertIsNone(evidence(card, dict(result, forecast_model=None)))
+   self.assertIsNone(evidence(card, dict(result, direction='PASS')))
+  self.assertIsNone(evidence(dict(card, Stat='Points', **{'Stat Key': ['PTS']}), result))
+
  def test_same_game_same_stat_rejected(self):
   pool,_=env['combo_pool'](populated(4),REF)
   legs=[x for x in pool if x['proven_edge']['group']=='3pm']
@@ -293,6 +303,3 @@ class ProvenEdgesTests(unittest.TestCase):
   pool,_=env['combo_pool'](populated(2),REF)
   self.assertEqual(len(env['combo_candidates'](pool,2,'balanced-v1')),1)
   self.assertEqual(env['combo_candidates'](pool,3,'balanced-v1'),[])
- def test_high_confidence_without_sharp_and_other_stats_excluded(self):
-  self.assertIsNone(env['combo_edge_evidence']({'Stat':'3 Point FG','Stat Key':['FG3M']},{'direction':'MORE','estimated_hit_probability':.65}))
-  self.assertIsNone(env['combo_edge_evidence']({'Stat':'Points','Stat Key':['PTS']},{'direction':'MORE','estimated_hit_probability':.54}))

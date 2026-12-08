@@ -32,8 +32,8 @@ class PreparationSpeedTests(unittest.TestCase):
         store=f.Memory()
         wf=SimpleNamespace(store=store,_preparation_event_index={},record_paper_forecast=Mock(),
             event_for=lambda _c:({'id':'event'},{'status':{'type':{'state':'pre'}}}),
-            e={'st':SimpleNamespace(session_state={})})
-        card=f.populated(1).get('board','board')['v4_rows'][0]
+            e={'st':SimpleNamespace(session_state={}), 'market_columns': lambda c: c['Stat Key']})
+        card=f.populated(1,legacy_points=True).get('board','board')['v4_rows'][0]
         card['Start (UTC)']='2030-11-10T02:00:00Z'
         for line in range(1,41):
             c=dict(card,Line=float(line))

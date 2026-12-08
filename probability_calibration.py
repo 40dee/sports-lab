@@ -15,4 +15,7 @@ def raw_probability(result):
     return raw if raw is not None else result.get("estimated_hit_probability")
 
 def display_probability(result):
-    return calibrated_probability(raw_probability(result))
+    raw = raw_probability(result)
+    if result.get("forecast_model") == "player-game-mc-v1":
+        return raw
+    return calibrated_probability(raw)

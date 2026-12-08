@@ -58,6 +58,6 @@ class PairCorrelationTests(unittest.TestCase):
         before=copy.deepcopy(store.records)
         pool,_=env['combo_pool'](store,fixtures.REF)
         snapshot=env['combo_snapshot'](pool[:2],'balanced-v1',fixtures.REF)
-        self.assertEqual(snapshot['rules_version'],'proven-edges-v1')
-        self.assertEqual(env['combo_inputs_version'](store,fixtures.REF)[0],'proven-edges-v1')
+        self.assertEqual(snapshot['rules_version'],'proven-edges-v2')
+        self.assertEqual(env['combo_inputs_version'](store,fixtures.REF)[0],'proven-edges-v2')
         self.assertEqual(store.records,before)

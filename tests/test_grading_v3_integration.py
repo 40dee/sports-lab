@@ -120,3 +120,46 @@ def test_missing_player_insufficient_evidence():
     populated_final(summary)
     e["grade"](w)
     assert s.get("grade",key)["outcome"]=="EXCLUDED_INSUFFICIENT_EVIDENCE"
+
+
+def test_frozen_mc_v1_direction_is_displayed_and_graded():
+    from live_mc_v1 import VERSION
+    from probability_calibration import display_probability
+
+    e, store, wf, summary, _, _ = setup()
+    cls = next(node for node in f.tree.body if isinstance(node, ast.ClassDef) and node.name == "Workflow")
+    freeze = next(node for node in cls.body if isinstance(node, ast.FunctionDef) and node.name == "freeze")
+    model_label = next(node for node in f.tree.body if isinstance(node, ast.FunctionDef) and node.name == "ui_forecast_model")
+    exec(compile(ast.Module(body=[freeze, model_label], type_ignores=[]), "app.py", "exec"), e)
+    e["validate_forecast_numbers"] = lambda *_: None
+    e["now"] = lambda: f.pd.Timestamp.now(tz="UTC").isoformat()
+    wf.e["st"] = SimpleNamespace(session_state={})
+    wf.event_for = lambda _: ({"id": "0"}, {"status": {"type": {"state": "pre"}}})
+    wf.record_paper_forecast = Mock()
+    card = dict(store.items("forecast")[0][1]["card"], Stat="Assists", Line=12.5,
+                **{"Start (UTC)": "2100-01-01T00:00:00Z", "Period": "result", "Stat Key": ["AST"]})
+    history = [
+        {"GAME_ID": str(i), "GAME_DATE": f"2026-01-0{i+1}", "SEASON": "2025-26",
+         "MIN": 30, "PTS": 15, "REB": 5, "AST": 1, "FG3M": 1, "STL": 1, "BLK": 0, "TOV": 1}
+        for i in range(5)
+    ]
+    analytical = {"direction": "MORE", "projection": 15, "estimated_hit_probability": .65,
+                  "games": history, "player_id": "0", "components": [{"Pace factor": 1}]}
+    frozen = e["freeze"](wf, card, analytical, "2025-26")
+    result = frozen["result"]
+    assert result["forecast_model"] == VERSION
+    assert result["direction"] == "LESS"
+    assert result["analytical_forecast"]["direction"] == "MORE"
+    assert display_probability(result) == result["estimated_hit_probability"] > .90
+    assert e["ui_forecast_model"](card, result) == "MC V1"
+    assert e["ui_forecast_model"](card, analytical) == "Analytical"
+    assert e["freeze"](wf, card, analytical, "2025-26") == frozen
+
+    # Advance the fixture in the grading input while keeping the saved model result.
+    due = dict(frozen, created_at="2026-01-09T00:00:00Z",
+               card=dict(card, **{"Start (UTC)": "2026-01-10T00:00:00Z"}))
+    summary["boxscore"] = {"players": [{"statistics": [{"labels": ["MIN", "AST"],
+        "athletes": [{"athlete": {"id": "0"}, "stats": ["30", "4"]}]}]}]}
+    assert e["grade"](wf, selected_records=[(frozen["id"], due)])["graded"] == 1
+    assert store.get("grade", frozen["id"])["outcome"] == "WIN"
+    assert store.get("forecast", frozen["id"]) == frozen

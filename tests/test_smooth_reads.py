@@ -43,7 +43,7 @@ class SmoothReadTests(unittest.TestCase):
   compact=self.store.research_forecast_items()
   self.assertLess(len(json.dumps(compact)),len(json.dumps(self.frozen))/50)
   self.assertEqual(compact[0][1]['result'],{'direction':'MORE','projection':14.5,
-   'selection_allowed':None,'tie':None,'estimated_hit_probability':.61,'raw_p_more':None,'raw_p_less':None,'calibrated_probability':None,'market':None})
+   'selection_allowed':None,'tie':None,'estimated_hit_probability':.61,'raw_p_more':None,'raw_p_less':None,'calibrated_probability':None,'market':None,'forecast_model':None,'analytical_forecast':None})
   self.assertEqual(self.store.get('forecast','first'),self.frozen)
   engine={'market_columns':lambda card:[card['Stat']]}
   actual=env['research_rows'](SimpleNamespace(store=self.store,e=engine))

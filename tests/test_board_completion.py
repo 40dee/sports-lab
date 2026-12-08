@@ -97,7 +97,7 @@ class BoardCompletionTests(unittest.TestCase):
         self.assertIn('Projections 5m 0s',st.caption.call_args_list[0].args[0])
         st.info.assert_not_called()
 
-    def test_all_four_tier_buckets_stay_separate(self):
+    def test_supported_tier_buckets_stay_separate(self):
         store=fixture.populated(6);board=store.get('board','board')
         for card in list(board['v4_rows']):
             original=store.get('forecast',fixture.env['identity'](card))
@@ -107,7 +107,8 @@ class BoardCompletionTests(unittest.TestCase):
                 store.put('forecast',f['id'],f);board['v4_rows'].append(c)
         store.put('board','board',board)
         fixture.env['update_combos'](store,True,fixture.REF)
-        for mode in ('standard','goblin','demon','mixed'):
+        self.assertIsNone(store.get('combo_suggestions','2026-11-09:demon'))
+        for mode in ('standard','goblin','mixed'):
             snapshot=store.get('combo_suggestions','2026-11-09'+(':'+mode if mode!='mixed' else ''))
             self.assertEqual(snapshot['tier_mode'],mode)
             self.assertTrue(snapshot['sizes']['2'])

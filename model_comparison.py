@@ -57,12 +57,27 @@ def collect(rows, grades, mc, ghost, v2=None):
             historical+=1;continue
         fid=row["ID"]
         grade=grades.get(fid)
+        analytical = row.get("Analytical forecast") or {
+            "direction": row["Pick"], "probability": row["Estimated hit probability"],
+            "raw": row["Raw hit probability"],
+        }
+        live_mc = row.get("Forecast model") == "player-game-mc-v1"
         try:
-            a=entry(row,MODELS[0],row["Pick"],row["Estimated hit probability"],row["Raw hit probability"],row["Created (UTC)"],grade)
-        except (KeyError,ValueError,TypeError,OverflowError):
-            invalid+=1;continue
-        records.append(a)
+            records.append(entry(row, MODELS[0], analytical["direction"], analytical["probability"],
+                                 analytical["raw"], row["Created (UTC)"], grade))
+        except (KeyError, ValueError, TypeError, OverflowError):
+            invalid += 1
+            if not live_mc:
+                continue
+        if live_mc:
+            try:
+                records.append(entry(row, MODELS[1], row["Pick"], row["Estimated hit probability"],
+                                     row["Raw hit probability"], row["Created (UTC)"], grade))
+            except (KeyError, ValueError, TypeError, OverflowError):
+                invalid += 1
         for model,source,version in ((MODELS[1],mc,"player-game-mc-v1"),(MODELS[2],ghost,"hybrid-proxy-v2")):
+            if live_mc and model == MODELS[1]:
+                continue
             v=source.get(version+":"+fid)
             if not v:continue
             try:
@@ -79,7 +94,7 @@ def collect(rows, grades, mc, ghost, v2=None):
                     # V1 has no independently validated calibration; report raw.
                     records.append(entry(row,model,side,raw,raw,v["generated_at"],grade))
                 else:
-                    if v["stat"]!="AST" or v["analytical_direction"]!=row["Pick"]:
+                    if v["stat"]!="AST" or v["analytical_direction"]!=analytical["direction"]:
                         raise ValueError("Invalid shadow identity")
                     if isinstance(row.get("Available sides"),(list,tuple)) and v["hybrid_direction"] not in row["Available sides"]:
                         raise ValueError("Unavailable side")
