@@ -1,0 +1,129 @@
+name: Sharp funnel read-only
+on:
+  push:
+    branches: [audit/sharp-discovery-dec08]
+    paths: [.github/workflows/sharp-funnel-readonly.yml]
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+      TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: pip install pandas scipy requests
+      - name: Reconstruct saved slate funnel with SELECT queries only
+        run: |
+          python - <<'PY'
+          import ast, hashlib, json, math, re, unicodedata
+          from collections import Counter, defaultdict
+          from datetime import timedelta
+          from decimal import Decimal
+          from pathlib import Path
+          from zoneinfo import ZoneInfo
+          import pandas as pd
+          from scripts.monte_carlo import query
+          from line_edges import stamp
+          from sportsbook_capture import capture_quotes
+          from odds_fallback import MARKETS
+
+          tree = ast.parse(Path('app.py').read_text())
+          env = dict(globals(), encode=lambda v: json.dumps(v, separators=(',', ':')))
+          def load(node):
+              exec(compile(ast.Module(body=[node], type_ignores=[]), 'app.py', 'exec'), env)
+          names = {'identity','market_signature','utc_timestamp','normalize_player','engine_team_key',
+                   'fantasy_weights','engine_no_vig','pick_offered_sides','ui_name','ui_number',
+                   'consensus_edge_info','line_edge_info','_has_pinnacle'}
+          cols = [n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='market_columns']
+          load(cols[0])
+          env['_base_market_columns'] = env['market_columns']
+          load(cols[-1])
+          for n in tree.body:
+              if isinstance(n,ast.FunctionDef) and n.name in names:
+                  load(n)
+          sig = env['market_signature']
+          player = lambda row: env['normalize_player'](env['ui_name'](row.get('Player','')))
+          pt = ZoneInfo('America/Los_Angeles')
+          def pages(sql,args=(),size=30):
+              offset=0
+              assert sql.lstrip().upper().startswith('SELECT ')
+              while True:
+                  rows=query(sql+' LIMIT '+str(size)+' OFFSET '+str(offset),args)
+                  yield from rows
+                  if len(rows)<size: return
+                  offset+=size
+
+          snapshot_keys = list(pages("""SELECT key,json_extract(payload,'$.report.captured_at'),
+              json_array_length(payload,'$.rows'),json_extract(payload,'$.complete')
+              FROM sports_records WHERE namespace='source' AND key LIKE 'the_odds_api_daily_v2:%'
+              AND substr(key,-10)>='2026-11-10' ORDER BY key""",size=100))
+          by_day = defaultdict(list)
+          for key, captured, n, complete in snapshot_keys:
+              if captured and int(n or 0): by_day[key[-10:]].append((captured,key,int(n),complete))
+          print('SHARP_INVENTORY',json.dumps({d:len(v) for d,v in by_day.items()}),flush=True)
+          for day, snapshots in sorted(by_day.items()):
+              captured,key,n,complete=max(snapshots)
+              cutoff=stamp(captured)
+              rows=[json.loads(p) for p, in pages("""SELECT j.value FROM sports_records s,
+                  json_each(s.payload,'$.rows') j WHERE s.namespace='source' AND s.key=? ORDER BY j.key""",(key,))]
+              if len(rows)!=n: raise RuntimeError('inconsistent snapshot size')
+              quote_index=defaultdict(list)
+              for card in rows:
+                  for q in card.get('Sportsbook Quotes') or []:
+                      quote_index[player(q)].append(q)
+              # A saved per-game quote is eligible only if it existed at capture.
+              for ev, fetched in pages("""SELECT json_extract(payload,'$.event'),json_extract(payload,'$.fetched_at')
+                  FROM sports_records WHERE namespace='source' AND key LIKE ?
+                  ORDER BY key""",('the_odds_api_game_v2:'+day+':%',),size=10):
+                  at=stamp(fetched)
+                  if not ev or not at or at>cutoff: continue
+                  event=json.loads(ev)
+                  if not all(event.get(k) for k in ('home_team','away_team','commence_time','id')): continue
+                  for q in capture_quotes(event,fetched,at,MARKETS): quote_index[player(q)].append(q)
+              counts=Counter(raw_rows=n)
+              standard={}
+              for card in rows:
+                  if str(card.get('Platform','')).lower()!='prizepicks':
+                      counts['other_platform']+=1
+                      continue
+                  if str(card.get('Line Type','')).lower() not in ('standard','regular'):
+                      counts['nonstandard']+=1
+                      continue
+                  counts['standard_raw']+=1
+                  start=stamp(card.get('Start (UTC)'))
+                  if not start:
+                      counts['invalid_start']+=1
+                      continue
+                  if start.astimezone(pt).date().isoformat()!=day:
+                      counts['off_slate']+=1
+                      continue
+                  if start<=cutoff:
+                      counts['already_started']+=1
+                      continue
+                  if not card.get('Decoded') or not env['market_columns'](card):
+                      counts['unsupported']+=1
+                      continue
+                  standard.setdefault(sig(card),card)
+              counts['deduplicated_standard']=len(standard)
+              counts['duplicates']=counts['standard_raw']-len(standard)-sum(counts[k] for k in ('invalid_start','off_slate','already_started','unsupported'))
+              for card in standard.values():
+                  info=env['consensus_edge_info'](card,{},quote_index[player(card)])
+                  market=info.get('market') or {}
+                  edge=info.get('line_edge') or {}
+                  pin_exact=env['_has_pinnacle'](market.get('books'),market.get('book'))
+                  counts['any_exact_market']+=bool(market)
+                  counts['pinnacle_exact']+=pin_exact
+                  counts['pinnacle_missing_exact']+=not pin_exact
+                  counts['pinnacle_below_54']+=bool(pin_exact and info['best_probability'] is not None and not info['sharp_ev'])
+                  counts['pinnacle_no_offered_side']+=bool(pin_exact and info['best_probability'] is None)
+                  counts['pinnacle_sharp_54']+=bool(pin_exact and info['sharp_ev'])
+                  counts['all_exact_sharp_54']+=bool(info['sharp_ev'])
+                  counts['moved_line_only_sharp']+=bool(edge and not info['sharp_ev'])
+                  counts['any_sharp_filter']+=bool(info['sharp_ev'] or edge)
+              print('SHARP_FUNNEL',json.dumps(dict(day=day,captured_at=captured,complete=complete,captures=len(snapshots),**counts)),flush=True)
+          PY
