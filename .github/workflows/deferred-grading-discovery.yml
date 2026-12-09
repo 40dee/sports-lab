@@ -33,6 +33,18 @@ jobs:
                   raise RuntimeError('Turso rejected read-only query')
               return [[cell.get('value') for cell in row] for row in item['response']['result']['rows']]
           print('READ_AT', query("SELECT datetime('now')"), flush=True)
+          print('TARGET_INCIDENT', json.dumps(query("""
+              SELECT j.value, json_extract(f.payload,'$.card.Player'), json_extract(f.payload,'$.card.Stat'),
+                     json_extract(f.payload,'$.card.Line'), json_extract(f.payload,'$.event_id'),
+                     json_extract(f.payload,'$.result.player_id'), json_extract(a.payload,'$.reason'),
+                     json_extract(a.payload,'$.deferred_permanently'), g.payload
+              FROM sports_records i JOIN json_each(i.payload,'$.forecast_ids') j
+              LEFT JOIN sports_records f ON f.namespace='forecast' AND f.key=j.value
+              LEFT JOIN sports_records a ON a.namespace='audit_error' AND a.key=j.value
+              LEFT JOIN sports_records g ON g.namespace='grade' AND g.key=j.value
+              WHERE i.namespace='player_grade_error' AND i.key='401909324:3064440'
+              ORDER BY j.value
+          """)), flush=True)
           rows = query("""
               SELECT a.key, json_extract(f.payload,'$.card.Player'), json_extract(f.payload,'$.card.Stat'),
                      json_extract(f.payload,'$.card.Line'), json_extract(f.payload,'$.card."Start (UTC)"'),
