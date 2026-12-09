@@ -57,8 +57,6 @@ def pinnacle_rows(payload, fixture, catalog, fetched_at, expected_players=()):
             definition = catalog.get(market_id)
             if not definition:
                 reason = "Market catalog ID missing"
-            elif market.get("marketActive") is not True:
-                reason = "Market inactive"
             elif definition.get("playerProp") is not True:
                 reason = "Market playerProp flag rejected"
             elif norm(definition.get("period")) not in {"result", "fullgame", "game", "full", "match"}:
@@ -68,7 +66,9 @@ def pinnacle_rows(payload, fixture, catalog, fetched_at, expected_players=()):
             for name in raw_names:
                 raw_reasons[name, reason] += 1
         definition = catalog.get(market_id, {})
-        if market.get("marketActive") is not True or definition.get("playerProp") is not True:
+        # The market flag can be inactive while individual pregame quotes
+        # remain valid. The quote and shared two-sided matcher still gate use.
+        if definition.get("playerProp") is not True:
             continue
         if norm(definition.get("period")) not in {"result", "fullgame", "game", "full", "match"}:
             continue

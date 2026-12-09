@@ -56,6 +56,13 @@ class OddsPapiAnchorsTests(unittest.TestCase):
             self.assertEqual(call.args, (-150.0, 130.0))
         self.assertEqual(result, dict.fromkeys(("PTS", "REB", "AST"), (10.5, power_devig(-150, 130)[0])))
 
+    def test_market_inactive_flag_allows_valid_two_sided_quotes(self):
+        for market in self.markets.values():
+            market["marketActive"] = False
+        result, source = self.select(self.quotes, Mock())
+        self.assertEqual(source, "oddspapi")
+        self.assertEqual(set(result), {"PTS", "REB", "AST"})
+
     def test_conflicting_provider_timestamp_falls_back_for_complete_set(self):
         cached_rows = [dict(row, Line=11.5) for row in self.quotes()]
         quote = self.markets["0"]["outcomes"]["2"]["players"]["7"]
