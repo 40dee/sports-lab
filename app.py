@@ -5002,6 +5002,9 @@ def render_combo_hit_rates(store, st, date='All dates', research=False):
         combos={k:c for k,c,g in audit}; combo_grades={k:g for k,c,g in audit}
     else:
         combos=dict(store.items('combo'));combo_grades=dict(store.items('combo_grade'))
+    if date == 'All dates':
+        dates = ['All dates'] + sorted({str(c['day']) for c in combos.values() if c.get('day')}, reverse=True)
+        date = st.selectbox('Game date (Pacific)', dates, key='combo_hit_rates_date_'+str(research))
     rows=[{'Combo ID':key,'Day':combo['day'],'Size':combo['size'],
            'Result':(combo_grades.get(key) or {}).get('state','PENDING')}
           for key,combo in combos.items() if combo_playable_result_tier(combo,tier)]
