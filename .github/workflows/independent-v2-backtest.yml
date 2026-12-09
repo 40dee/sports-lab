@@ -1,0 +1,42 @@
+name: Independent V2 historical replay
+on:
+  push:
+    branches: ['research/mc-v2']
+    paths: ['.github/workflows/independent-v2-backtest.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+      TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - name: Retrieve original pinned cohort
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/${{ github.repository }}/actions/artifacts/15658470849/zip > phase-a.zip
+          gh api repos/${{ github.repository }}/actions/artifacts/15658594854/zip > phase-b.zip
+      - run: python -m scripts.backtest_mc_v2
+        env:
+          PHASE_A_ZIP: phase-a.zip
+          PHASE_B_ZIP: phase-b.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: five-engine-research
+          path: |
+            mc_v2_*.csv
+            mc_v2_report.json
+            research_outputs/five_engine_results.json
+          if-no-files-found: error

@@ -1,0 +1,32 @@
+name: Three-season five-model proxy replay
+on:
+  push:
+    branches: ['research/mc-v2']
+    paths: ['.github/workflows/five-proxy-backtest.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install numpy pandas requests scipy
+      - uses: actions/cache@v4
+        with:
+          path: .cache/nba_backtest
+          key: nba-public-boxscores-2022-2025-v2
+      - run: python -m scripts.backtest_proxy_five
+      - uses: actions/upload-artifact@v4
+        with:
+          name: five-proxy-research
+          path: |
+            five_proxy_rows.csv
+            five_proxy_results.json
+          if-no-files-found: error
