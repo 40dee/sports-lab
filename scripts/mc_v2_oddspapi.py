@@ -5,11 +5,13 @@ import os
 import re
 import time
 from collections import Counter
+from functools import lru_cache
 
 import pandas as pd
 import requests
 
-from scripts.backtest_mc_v2 import base_name, game_match, norm, stamp
+from market_compare import fuzzy_name_match
+from scripts.backtest_mc_v2 import game_match, norm, stamp
 
 BASE = "https://api.oddspapi.io/v4"
 STAT_KEYS = {"points": "PTS", "rebounds": "REB", "assists": "AST"}
@@ -28,7 +30,12 @@ def fixture_fields(fixture):
 
 
 def pinnacle_rows(payload, fixture, catalog, fetched_at, expected_players=()):
-    expected = {base_name(name): name for name in expected_players}
+    expected = set(expected_players)
+
+    @lru_cache(maxsize=None)
+    def requested_names(raw):
+        return {name for name in expected if fuzzy_name_match(name, raw)}
+
     fixture_id = fixture["Fixture ID"]
     book = payload.get("bookmakerOdds", {}).get("pinnacle", {})
     if book.get("bookmakerIsActive") is not True or book.get("suspended") is not False:
@@ -49,9 +56,9 @@ def pinnacle_rows(payload, fixture, catalog, fetched_at, expected_players=()):
     raw_players = set()
     raw_reasons = Counter()
     for market_id, market in book.get("markets", {}).items():
-        raw_names = {base_name(p.get("playerName"))
-                     for outcome in market.get("outcomes", {}).values()
-                     for p in outcome.get("players", {}).values()} & expected.keys()
+        raw_names = {name for outcome in market.get("outcomes", {}).values()
+                     for player in outcome.get("players", {}).values()
+                     for name in requested_names(str(player.get("playerName") or ""))}
         raw_players.update(raw_names)
         if raw_names:
             definition = catalog.get(market_id)
@@ -92,10 +99,9 @@ def pinnacle_rows(payload, fixture, catalog, fetched_at, expected_players=()):
                 continue
             for player_id, player in outcome.get("players", {}).items():
                 name = player.get("playerName")
-                player_name = base_name(name)
-                seen_players.add(player_name)
-                seen_markets.add((player_name, stat))
-                targeted = player_name in expected
+                targeted = requested_names(str(name or ""))
+                seen_players.update(targeted)
+                seen_markets.update((player, stat) for player in targeted)
                 try:
                     price = float(player.get("priceAmerican"))
                 except (TypeError, ValueError):
@@ -125,15 +131,15 @@ def pinnacle_rows(payload, fixture, catalog, fetched_at, expected_players=()):
                 }))
     log_rejection("Fixture quote inventory", fixture_id=fixture_id, markets=len(book.get("markets", {})),
                   requested_players=len(expected), raw_requested_players=len(raw_players))
-    for (key, reason), count in sorted(raw_reasons.items()):
-        log_rejection(reason, fixture_id=fixture_id, player=expected[key], markets=count)
-    for player_name, name in sorted(expected.items()):
-        if player_name not in seen_players:
-            log_rejection("Player missing" if player_name not in raw_players else "No supported player market",
+    for (name, reason), count in sorted(raw_reasons.items()):
+        log_rejection(reason, fixture_id=fixture_id, player=name, markets=count)
+    for name in sorted(expected):
+        if name not in seen_players:
+            log_rejection("Player missing" if name not in raw_players else "No supported player market",
                           fixture_id=fixture_id, player=name, stats=list(STAT_KEYS.values()))
         else:
             for stat in STAT_KEYS.values():
-                if (player_name, stat) not in seen_markets:
+                if (name, stat) not in seen_markets:
                     log_rejection("Market missing", fixture_id=fixture_id, player=name, stat=stat)
     return rows
 

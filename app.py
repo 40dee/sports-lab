@@ -2120,8 +2120,11 @@ class Workflow:
         return events[0]
 
     def player(self, card):
+        from market_compare import normalize_player_name
+
         team_key = self.e["engine_team_key"]
-        normalize = self.e["normalize_player"]
+        def normalize(name):
+            return normalize_player_name(name, strip_suffix=False)
 
         names = {
             team_key(name)
@@ -7052,13 +7055,8 @@ def load_nba_player_logs(season):
 # ---------------- DEEP PLAYER HISTORY ----------------
 
 def normalize_player(name):
-    name = str(name)
-    if "," in name:
-        last, first = name.split(",", 1)
-        name = first.strip() + " " + last.strip()
-    name = unicodedata.normalize("NFKD", name)
-    name = "".join(c for c in name if not unicodedata.combining(c))
-    return re.sub(r"[^a-z0-9]", "", name.lower())
+    from market_compare import normalize_player_name
+    return normalize_player_name(name)
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -11485,12 +11483,20 @@ def consensus_edge_info(card, result, board_rows=None):
 
 def line_edge_info(card, result, board_rows=None):
     from line_edges import detect
+    from market_compare import fuzzy_name_match, matchup_key
+
     rows=list(st.session_state.get('v4_rows',[]) if board_rows is None else board_rows)
     rows+=card.get('Sportsbook Quotes') or []
     rows+=st.session_state.get('_ui_saved_quote_rows',[]) if board_rows is None else []
-    player_key=normalize_player(ui_name(card.get('Player','')))
-    rows=[r for r in rows if normalize_player(ui_name(r.get('Player','')))==player_key]
-    edge=detect(card,result,rows,lambda c,r:engine_no_vig(c,r),pick_offered_sides(card) or (),market_columns(card),bool(fantasy_weights(card)))
+    game = matchup_key(card.get('Game'), engine_team_key)
+    if not game:
+        return None
+    rows = [row for row in rows if matchup_key(row.get('Game'), engine_team_key) == game]
+    candidates = [row for row in rows if fuzzy_name_match(card.get('Player'), row.get('Player'))]
+    # The line search can use only candidate prices, while the comparison
+    # still needs the other PrizePicks names to recognize ambiguous aliases.
+    edge = detect(card, result, candidates, lambda candidate, _: engine_no_vig(candidate, rows),
+                  pick_offered_sides(card) or (), market_columns(card), bool(fantasy_weights(card)))
     # Keep the display guard here too: a warm Streamlit process may retain
     # an older imported detector while rerunning this entrypoint after deploy.
     if edge:
@@ -12249,12 +12255,15 @@ def ui_board(page):
         records = [card for card in records if matches_proven_edges(card)]
     sharp_infos={}
     if page=='Plays' and (market_filter!='All' or sharp_sort=='Highest sharp %'):
-        # Narrow candidate rows once; exact semantic matching still happens in engine_no_vig.
-        board_by_player={}
-        for row in rows+st.session_state.get('_ui_saved_quote_rows',[]):
-            board_by_player.setdefault(normalize_player(ui_name(row.get('Player',''))),[]).append(row)
+        from market_compare import matchup_key
+
+        # Keep provider aliases and other PrizePicks players in the matchup for identity checks.
+        board_by_game = {}
+        for row in rows + st.session_state.get('_ui_saved_quote_rows', []):
+            game = matchup_key(row.get('Game'), engine_team_key)
+            board_by_game.setdefault(game, []).append(row)
         sharp_infos={identity(c):consensus_edge_info(c,(saved_prediction(forecasts,c) or {}).get('result') or {},
-            board_by_player.get(normalize_player(ui_name(c.get('Player',''))),[])) for c in records}
+            board_by_game.get(matchup_key(c.get('Game'), engine_team_key),[])) for c in records}
         records=[c for c in records if consensus_matches_filter(sharp_infos[identity(c)],market_filter)]
     if view == 'Top plays':
         calculated = [c for c in records if identity(c) in forecasts

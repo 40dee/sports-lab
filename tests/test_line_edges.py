@@ -73,7 +73,7 @@ class LineEdgeTests(unittest.TestCase):
   from pathlib import Path
   from types import SimpleNamespace
   tree=ast.parse(Path('app.py').read_text())
-  env={'st':SimpleNamespace(session_state={}), 'normalize_player':lambda v:v.lower(), 'ui_name':lambda v:v,
+  env={'st':SimpleNamespace(session_state={}), 'engine_team_key':lambda v:v.lower(),
        'engine_no_vig':self.compare,'market_columns':lambda c:[c['Stat Key']],'fantasy_weights':lambda c:None}
   for name in ('pick_offered_sides','line_edge_info','consensus_matches_filter'):
    node=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name==name)
@@ -86,12 +86,15 @@ class LineEdgeTests(unittest.TestCase):
   self.assertFalse(env['consensus_matches_filter']({'line_edge':edge},'✓ Sharp aligned (53.5%+)'))
   card.pop('Available Sides')
   self.assertIsNone(env['line_edge_info'](card,{},self.rows()))
+  card.update(Player='Herbert Jones', **{'Line Type':'Standard'})
+  alias_rows = [dict(row, Player='Herb Jones') for row in self.rows()]
+  self.assertIsNotNone(env['line_edge_info'](card, {}, alias_rows))
  def test_integer_push_neighbors_do_not_enter_sharp_filter(self):
   import ast
   from pathlib import Path
   from types import SimpleNamespace
   tree=ast.parse(Path('app.py').read_text())
-  env={'st':SimpleNamespace(session_state={}), 'normalize_player':lambda v:v.lower(), 'ui_name':lambda v:v,
+  env={'st':SimpleNamespace(session_state={}), 'engine_team_key':lambda v:v.lower(),
        'engine_no_vig':self.compare,'market_columns':lambda c:[c['Stat Key']],'fantasy_weights':lambda c:None}
   for name in ('pick_offered_sides','line_edge_info','consensus_matches_filter'):
    node=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name==name)
@@ -123,7 +126,7 @@ class LineEdgeTests(unittest.TestCase):
   from types import SimpleNamespace
   from unittest.mock import patch
   tree=ast.parse(Path('app.py').read_text())
-  env={'st':SimpleNamespace(session_state={}), 'normalize_player':lambda v:v.lower(), 'ui_name':lambda v:v,
+  env={'st':SimpleNamespace(session_state={}), 'engine_team_key':lambda v:v.lower(),
        'engine_no_vig':self.compare,'market_columns':lambda c:[c['Stat Key']],'fantasy_weights':lambda c:None}
   for name in ('pick_offered_sides','line_edge_info','consensus_matches_filter'):
    node=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name==name)

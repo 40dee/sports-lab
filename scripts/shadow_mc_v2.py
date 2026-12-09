@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 import requests
 from scripts.game_monte_carlo import get, signature, stamp, query
-from scripts.backtest_mc_v2 import anchors, teams, base_name, full_name, history_count
+from scripts.backtest_mc_v2 import anchors, teams, base_name, history_count
 from scripts.history_refetch_probe import history_functions
 from scripts import monte_carlo_v2
 from scripts.mc_v2_oddspapi import fetch_pinnacle_quotes
@@ -77,7 +77,7 @@ def inference(dry_run=False):
             f=json.loads(payload);c=f.get("card") or {}
             try:sig=signature(c)
             except (ValueError,TypeError,KeyError):continue
-            identities.setdefault((teams(c["Game"]),c["Start (UTC)"]),{}).setdefault(base_name(c["Player"]),set()).add(full_name(c["Player"]))
+            identities.setdefault((teams(c["Game"]),c["Start (UTC)"]),{}).setdefault(base_name(c["Player"]),set()).add(c["Player"])
             created=stamp(f.get("created_at"))
             if sig in cards and pd.notna(created) and created<current and (sig not in forecasts or created<stamp(forecasts[sig][1]["created_at"])):
                 forecasts[sig]=(key,f)

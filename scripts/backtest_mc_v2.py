@@ -9,7 +9,7 @@ from scripts.monte_carlo import query
 from scripts.monte_carlo_v2 import simulate_synthetic_pinnacle_fantasy
 from sportsbook_capture import capture_quotes
 from odds_fallback import MARKETS
-from market_compare import compare_no_vig
+from market_compare import compare_no_vig, fuzzy_name_match, normalize_player_name
 from line_edges import stamp
 import re
 import unicodedata
@@ -23,18 +23,10 @@ def cols(c):
     return tuple(STAT_KEY_MAP.get(str(s).lower(),str(s).upper()) for s in (v.split("+") if isinstance(v,str) else v or []))
 
 def full_name(s):
-    s=str(s or "")
-    if "," in s:
-        last,first=s.split(",",1)
-        s=first+" "+last
-    return norm(s)
+    return normalize_player_name(s, strip_suffix=False)
 
 def base_name(s):
-    s=str(s or "")
-    if "," in s:
-        last,first=s.split(",",1)
-        s=first+" "+last
-    return norm(re.sub(r"\s+(jr\.?|sr\.?|ii|iii|iv|v)$","",s.strip(),flags=re.I))
+    return normalize_player_name(s)
 
 def teams(s):
     return tuple(sorted(norm(t) for t in str(s).split(" vs ")))
@@ -48,16 +40,26 @@ def fresh_quote(q,cutoff,start):
     return bool(captured and observed and max(observed,captured)<=cutoff<start and 0<=(cutoff-captured).total_seconds()<=1800 and -5<=(captured-observed).total_seconds()<=1800 and "_alternate" not in q["Market ID"])
 
 def identity_rows(card,rows,forecast_names):
-    base=base_name(card["Player"])
-    same=[q for q in rows if base_name(q["Player"])==base]
-    game=[q for q in same if game_match(card,q)]
-    names={full_name(q["Player"]) for q in game}
-    own=full_name(card["Player"])
-    if len(names)>1 or len(forecast_names.get(base,set()))>1:
+    player = card["Player"]
+    base = base_name(player)
+    # Keep conflicting suffix spellings visible to the ambiguity check.
+    same = [row for row in rows
+            if base_name(row["Player"]) == base or fuzzy_name_match(player, row["Player"])]
+    game = [row for row in same if game_match(card, row)]
+    names = {full_name(row["Player"]) for row in game}
+    own = full_name(player)
+    if len(names) > 1 or len({full_name(name) for name in forecast_names.get(base, ())}) > 1:
         raise ValueError("ambiguous player identity")
-    if names and own not in names and base not in names and own!=base:
-        raise ValueError("conflicting player suffix")
-    return same,game
+    if game:
+        quote_name = game[0]["Player"]
+        if not fuzzy_name_match(player, quote_name):
+            raise ValueError("conflicting player suffix")
+        if names != {own} and any(
+            full_name(other) != own and fuzzy_name_match(other, quote_name)
+            for group in forecast_names.values() for other in group
+        ):
+            raise ValueError("ambiguous player identity")
+    return same, game
 
 def anchors(card, quotes, cutoff, funnel=None, forecast_names=None):
     funnel=funnel if funnel is not None else Counter()
@@ -106,7 +108,7 @@ def diagnostic(f, quotes, number, reason):
     def teams(s):
         return tuple(sorted(norm(t) for t in str(s).split(" vs ")))
     pin=[q for q in quotes if q["Platform"]=="pinnacle"]
-    same=[q for q in pin if base_name(q["Player"])==base_name(card["Player"])]
+    same=[q for q in pin if fuzzy_name_match(card["Player"], q["Player"])]
     game=[q for q in same if teams(q["Game"])==teams(card["Game"]) and start and stamp(q["Start (UTC)"]) and abs((stamp(q["Start (UTC)"])-start).total_seconds())<=900]
     pts=[q for q in game if cols(q)==("PTS",)]
     standard=[q for q in pts if "_alternate" not in q["Market ID"]]
@@ -176,7 +178,7 @@ def main():
     rows=[]; eligible=[]; funnel=Counter({k:0 for k in ("player_match","game_match","timestamp","PTS_anchor","REB_anchor","AST_anchor","history_15","history_30")}); skipped=Counter(); last=""; total=0; diagnosed=0
     identities={}
     for game, start, name in read_only("SELECT DISTINCT json_extract(payload,'$.card.Game'),json_extract(payload,'$.card.Start (UTC)'),json_extract(payload,'$.card.Player') FROM sports_records WHERE namespace='forecast'",()):
-        identities.setdefault((teams(game),start),{}).setdefault(base_name(name),set()).add(full_name(name))
+        identities.setdefault((teams(game),start),{}).setdefault(base_name(name),set()).add(name)
     while True:
         batch=read_only("""SELECT f.key,f.payload,g.payload,m.payload FROM sports_records f
         JOIN sports_records g ON g.namespace='grade' AND g.key=f.key
