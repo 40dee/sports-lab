@@ -36,9 +36,10 @@ def choose_anchors(card, *, live_quotes, cached_quotes, shadow_cutoff, forecast_
     if source == "oddspapi":
         try:
             return oddspapi_anchors(card, live_quotes(), shadow_cutoff(), forecast_names), "oddspapi"
-        except ValueError:
+        except ValueError as error:
             # Require one complete, unambiguous set from a single provider.
-            pass
+            emit("MC_V2_ODDSPAPI_FALLBACK", player=card.get("Player"), game=card.get("Game"),
+                 reason=str(error))
     elif source != "the_odds_api":
         raise ValueError("unknown MC_V2_ANCHOR_SOURCE")
     return anchors(card, cached_quotes(), forecast_cutoff, forecast_names=forecast_names), "the_odds_api"
@@ -89,7 +90,9 @@ def inference(dry_run=False):
         if live is None:
             try:
                 live = fetch_pinnacle_quotes((cards[sig] for sig in forecasts), day)
-            except (ValueError, TypeError, KeyError):
+            except (ValueError, TypeError, KeyError) as error:
+                emit("MC_V2_ODDSPAPI_FETCH_FAILED", error=type(error).__name__,
+                     reason=str(error) if isinstance(error, ValueError) else type(error).__name__)
                 live = []
         return live
 

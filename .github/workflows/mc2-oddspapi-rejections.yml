@@ -1,0 +1,28 @@
+name: MC V2 OddsPapi rejection diagnostics
+on:
+  push:
+    branches: [audit/mc2-oddspapi-rejections]
+    paths: [.github/workflows/mc2-oddspapi-rejections.yml]
+permissions:
+  contents: read
+concurrency:
+  group: mc-v2-shadow-manual
+  cancel-in-progress: false
+jobs:
+  shadow:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - name: Run shadow inference on the saved board without writes
+        env:
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+          ODDSPAPI_KEY: ${{ secrets.ODDSPAPI_KEY }}
+        run: python -m scripts.shadow_mc_v2 --dry-run --strict
