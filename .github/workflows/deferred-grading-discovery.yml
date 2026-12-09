@@ -41,19 +41,34 @@ jobs:
                      json_extract(a.payload,'$.retry_after'), json_extract(a.payload,'$.deferred_permanently'),
                      json_extract(a.payload,'$.category'), json_extract(a.payload,'$.reason'),
                      json_extract(g.payload,'$.status'), json_extract(g.payload,'$.outcome'),
-                     json_extract(a.payload,'$.resolved'), a.updated
+                     json_extract(a.payload,'$.resolved'), a.updated, json_extract(a.payload,'$.incident_key')
               FROM sports_records a
               JOIN sports_records f ON f.namespace='forecast' AND f.key=a.key
               LEFT JOIN sports_records g ON g.namespace='grade' AND g.key=a.key
               WHERE a.namespace='audit_error'
                 AND COALESCE(json_extract(a.payload,'$.legacy_retired'),0)=0
-                AND COALESCE(json_extract(a.payload,'$.resolved'),0)=0
                 AND (g.key IS NULL OR UPPER(COALESCE(json_extract(g.payload,'$.status'),'')) IN ('DEFERRED','PENDING','RETRY'))
               ORDER BY a.key
           """)
           print('OPEN_AUDIT_COUNT', len(rows), flush=True)
           for row in rows:
               print('OPEN_AUDIT_ROW', json.dumps(row), flush=True)
+          print('IDENTITY_INCIDENTS', json.dumps(query("""
+              SELECT key, json_extract(payload,'$.state'), json_extract(payload,'$.reason'),
+                     json_extract(payload,'$.affected_count'), json_extract(payload,'$.forecast_ids'), updated
+              FROM sports_records WHERE namespace='player_grade_error'
+              AND json_extract(payload,'$.state')='identity_review'
+          """)), flush=True)
+          print('DEFERRED_GROUPS', json.dumps(query("""
+              SELECT coalesce(json_extract(a.payload,'$.resolved'),0),
+                     coalesce(json_extract(a.payload,'$.legacy_retired'),0),
+                     coalesce(json_extract(a.payload,'$.deferred_permanently'),0),
+                     f.key IS NOT NULL, g.key IS NOT NULL, count(*)
+              FROM sports_records a LEFT JOIN sports_records f ON f.namespace='forecast' AND f.key=a.key
+              LEFT JOIN sports_records g ON g.namespace='grade' AND g.key=a.key
+              WHERE a.namespace='audit_error'
+              GROUP BY 1,2,3,4,5
+          """)), flush=True)
           print('GRADE_RETRY_ROWS', json.dumps(query("""
               SELECT key, json_extract(payload,'$.status'), json_extract(payload,'$.outcome'),
                      json_extract(payload,'$.retry_after'), updated
