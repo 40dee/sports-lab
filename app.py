@@ -1452,13 +1452,26 @@ def render_live_board_status(store, st, detailed=True):
                 cache.pop(key,None)
 
 
+NO_NBA_GAMES = 'No NBA games scheduled today.'
+
+def empty_nba_slate(store, day):
+    schedule = store.get('nba_schedule_status', day) or {}
+    if schedule.get('day') == day and schedule.get('verified') is True:
+        return schedule.get('games_total') == 0
+    run = store.get('board_run', day) or {}
+    download = store.get('board_download', day) or {}
+    return (run.get('stage') == 'finished' and run.get('import_complete') is True
+            and download.get('day') == day and download.get('games_total') == 0
+            and download.get('state') in ('received', 'saved snapshot', 'complete'))
+
 def render_board_status_pill(store, st):
     """Read-only summary; worker completion never certifies pick eligibility."""
     from html import escape
     run=store.get('board_run',slate_day()) or {}
     stage=run.get('stage')
     coverage=store.get('coverage',slate_day()) or {}
-    if stage=='importing':
+    if empty_nba_slate(store, slate_day()):label=NO_NBA_GAMES
+    elif stage=='importing':
         progress=store.get('board_download',slate_day()) or {}
         total=progress.get('games_total')
         label='Importing board'+(f" · {progress.get('games_done',0)}/{total} games" if total else '')
@@ -1503,6 +1516,8 @@ def board_run_stage(store, stage, import_complete=None):
 def combo_board_ready(store, reference=None):
     """Release frozen rows independently; individual pick checks remain mandatory."""
     current=combo_clock(reference)
+    if empty_nba_slate(store, slate_day(current)):
+        return False, NO_NBA_GAMES
     run=store.get('board_run',slate_day(current)) or {}
     if run.get('stage') not in ('importing','preparing','finished','failed'):
         return False,'Waiting for a recorded board worker pass.'
@@ -1538,6 +1553,9 @@ def recent_board_passes(store, record):
 
 
 def render_board_run_status(store, st):
+    if empty_nba_slate(store, slate_day()):
+        st.caption(NO_NBA_GAMES)
+        return
     record=store.get('board_run',slate_day()) or {}
     if not record:
         st.caption('Board timing: awaiting the next updated worker run.')
@@ -1801,7 +1819,7 @@ def render_combos(wf, st):
             st.caption('ESPN eligibility refresh unavailable: '+type(error).__name__+'. Saved checks remain subject to expiry.')
         allowed,note=combo_board_ready(wf.store)
         if not allowed:
-            st.info('Today’s picks are waiting for the complete board. '+note)
+            st.info(note if note == NO_NBA_GAMES else 'Today’s picks are waiting for the complete board. '+note)
             st.caption('Saved combo history is preserved. New suggestions wait for the complete board; no extra odds requests are made.')
             return
         size=st.segmented_control('Players',[2,3,4,5,6],default=2,key='combo_size') or 2
@@ -10121,7 +10139,7 @@ def render_fantasy_plays(wf, st):
     if mode in ('Upcoming','Full slate'):
         allowed,note=combo_board_ready(wf.store)
         if not allowed:
-            st.info('Today’s picks are waiting for the complete board. '+note)
+            st.info(note if note == NO_NBA_GAMES else 'Today’s picks are waiting for the complete board. '+note)
             return
     st.caption('PrizePicks NBA · Original saved pregame projections')
     st.markdown('''<style>
@@ -10788,7 +10806,7 @@ def board_coverage(wf, board, reference=None):
     return report
 
 
-def scheduled_scoreboard_starts(fetch, base_url, current):
+def scheduled_scoreboard_starts(fetch, base_url, current, store=None):
     """Read free ESPN scoreboard for the Pacific slate date and next day."""
     current=utc_timestamp(current)
     today=slate_day(current)
@@ -10797,10 +10815,17 @@ def scheduled_scoreboard_starts(fetch, base_url, current):
     events=[]
     for day in dates:
         schedule=fetch(base_url+'scoreboard',{'dates':day,'limit':1000},ttl_seconds=300)
-        day_events=schedule.get('events',[])
+        day_events=schedule.get('events')
         if not isinstance(day_events,list):
             raise ValueError('ESPN scoreboard events must be a list')
         events.extend(day_events)
+    if store is not None:
+        event_times = [utc_timestamp(g.get('date')) for g in events if isinstance(g, dict)]
+        if len(event_times) != len(events) or any(pd.isna(t) for t in event_times):
+            raise ValueError('ESPN scoreboard contains invalid event dates')
+        today_games = {t.isoformat() for t in event_times if slate_day(t) == today}
+        store.put('nba_schedule_status', today, {'day': today, 'verified': True,
+            'games_total': len(today_games), 'checked_at': current.isoformat()})
     starts=sorted(utc_timestamp(g.get('date')) for g in events
         if isinstance(g,dict) and today_pregame(g.get('date'),current))
     print('SCHEDULE_SCOREBOARD','events',len(events),'upcoming_today',len(starts),'dates',','.join(dates),flush=True)
@@ -11239,7 +11264,7 @@ if '--auto-board' in sys.argv:
             current=pd.Timestamp.now(tz='UTC')
             today=slate_day(current)
             try:
-                starts=scheduled_scoreboard_starts(workflow.e['saved_fetch'],workflow.e['ESPN_BASE'],current)
+                starts=scheduled_scoreboard_starts(workflow.e['saved_fetch'],workflow.e['ESPN_BASE'],current,store=workflow_store)
             except Exception as error:
                 print('SCHEDULE_CHECK_ERROR',type(error).__name__,flush=True)
                 raise
@@ -12731,7 +12756,7 @@ def render_app_pages():
                 shown_preparation.get('ready'),shown_preparation.get('total'))
         fantasy_plays = app_page == 'Plays' and is_fantasy_plays_view()
         if not board_allowed and app_page != 'Combos' and not fantasy_plays:
-            st.info('Today’s picks are waiting for the complete board. '+board_note)
+            st.info(board_note if board_note == NO_NBA_GAMES else 'Today’s picks are waiting for the complete board. '+board_note)
             st.caption('Saved plays and results remain available. Progress updates automatically; browsing does not download provider lines.')
         elif app_page == 'Combos':
             if 'unfinished' in board_note: st.caption(board_note)
