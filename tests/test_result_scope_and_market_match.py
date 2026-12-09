@@ -5,7 +5,7 @@ from result_scopes import standard_playable_rows
 import pick_reliability
 class SemanticMarketTests(unittest.TestCase):
  def setUp(self):
-  self.card={"Player":"Player One","Game":"Team A vs Team B","Start (UTC)":"2026-11-17T23:00:00Z","Period":"fullgame","Line":20.5,"Stat Key":["PTS"],"Platform":"prizepicks","Market ID":"ppfeed:any","Line Type":"Goblin"}
+  self.card={"Player":"Player One","Game":"LAL vs BOS","Start (UTC)":"2026-11-17T23:00:00Z","Period":"fullgame","Line":20.5,"Stat Key":["PTS"],"Platform":"prizepicks","Market ID":"ppfeed:any","Line Type":"Goblin"}
   self.rows=[dict(self.card,**{"Platform":"draftkings","Fixture ID":"dk_game","Market ID":"dk_points","Line Type":"Standard","Direction":d,"Odds":p,"Start (UTC)":"2026-11-17T23:05:00Z"}) for d,p in (("MORE",-135),("LESS",105))]
  def compare(self,rows=None,card=None):
   clean=lambda x:"".join(c for c in str(x).lower() if c.isalnum())
@@ -30,7 +30,7 @@ class SemanticMarketTests(unittest.TestCase):
      self.assertAlmostEqual(fair[1], 0.5, places=12)
     self.assertEqual(rows, original)
  def test_exact_line_stat_period_and_fixture_are_required(self):
-  for change in ({"Line":21.5},{"Stat Key":["REB"]},{"Period":"1h"},{"Game":"Team A vs Team C"},{"Start (UTC)":"2026-11-18T23:00Z"}):
+  for change in ({"Line":21.5},{"Stat Key":["REB"]},{"Period":"1h"},{"Game":"LAL vs NYK"},{"Start (UTC)":"2026-11-18T23:00Z"}):
    with self.subTest(change=change):
     self.assertIsNone(self.compare(card=dict(self.card,**change)))
  def test_one_sided_and_conflicting_price_pairs_are_not_invented(self):
@@ -39,7 +39,7 @@ class SemanticMarketTests(unittest.TestCase):
   other=dict(bad[0],Odds=-150)
   self.assertIsNone(self.compare(rows=bad+[other]))
  def test_reversed_team_order_is_allowed(self):
-  self.assertIsNotNone(self.compare(card=dict(self.card,Game="Team B vs Team A")))
+  self.assertIsNotNone(self.compare(card=dict(self.card,Game="BOS vs LAL")))
 class ResultsScopeTests(unittest.TestCase):
  def row(self,identifier,line,outcome,created):
   return {"ID":identifier,"Event":"event","Player":"Player","Platform":"prizepicks","Stat columns":["PTS"],"Period":"fullgame","Line":line,"Line type":"Standard","Selectable":True,"Grade status":"FINAL","Outcome":outcome,"Created (UTC)":created,"Start (UTC)":"2026-11-17T23:00Z"}

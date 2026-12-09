@@ -10,7 +10,7 @@ class RecoveredTests(unittest.TestCase):
     def setup_data(self):
         game=capture_fixtures.CaptureTests().game()
         store=Store();store.put('source','the_odds_api_game_v2:fixture',{'event':game,'fetched_at':NOW.isoformat()})
-        card={'Player':'Player','Game':'Home vs Away','Start (UTC)':game['commence_time'],
+        card={'Player':'Player','Game':'Los Angeles Lakers vs Boston Celtics','Start (UTC)':game['commence_time'],
               'Line':10.5,'Period':'result','Stat Key':'points'}
         frame=pd.DataFrame([dict(card=card,created='2026-11-10T00:31:00Z',v1_dir='MORE',v2_dir='LESS',v1_win=1,v2_win=0)])
         clean=lambda x:''.join(c for c in str(x).lower() if c.isalnum())

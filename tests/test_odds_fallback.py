@@ -23,7 +23,7 @@ class Store:
         self.db.execute('INSERT INTO sports_records VALUES(?,?,?,?) ON CONFLICT(namespace,key) DO UPDATE SET payload=excluded.payload',(ns,key,json.dumps(value),NOW.isoformat()));self.db.commit()
 def response(body,remaining=498):return SimpleNamespace(status_code=200,headers={'x-requests-remaining':str(remaining)},json=lambda:body)
 def event():
-    return {'id':'abc123','commence_time':'2026-11-10T02:00:00Z','home_team':'Home','away_team':'Away','bookmakers':[
+    return {'id':'abc123','commence_time':'2026-11-10T02:00:00Z','home_team':'Los Angeles Lakers','away_team':'Boston Celtics','bookmakers':[
         {'key':'prizepicks','markets':[{'key':'player_points','last_update':NOW.isoformat(),'outcomes':[
             {'description':'Player','point':10.5,'name':'Over'},{'description':'Player','point':10.5,'name':'Under'}]}]}]}
 class FallbackTests(TestCase):

@@ -2086,6 +2086,9 @@ class Workflow:
             for name in str(card["Game"]).split(" vs ")
         }
 
+        if len(wanted) != 2 or not all(wanted):
+            raise ValueError("Two distinct known NBA teams are required.")
+
         events = []
 
         for event in board.get("events", []):
@@ -8027,7 +8030,8 @@ ENGINE_VERSION = "minutes-rates-matchup-v1"
 
 
 def engine_team_key(name):
-    return normalize_player(name).replace("losangeles", "la")
+    from team_normalization import normalize_team
+    return normalize_team(name)
 def engine_game_context(card):
     try:
         start = pd.to_datetime(
@@ -8042,7 +8046,7 @@ def engine_game_context(card):
             engine_team_key(name)
             for name in str(card["Game"]).split(" vs ")
         }
-        if len(names) != 2:
+        if len(names) != 2 or not all(names):
             raise ValueError(
                 "Two distinct matchup teams are required."
             )

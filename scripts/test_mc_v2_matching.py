@@ -4,7 +4,7 @@ from scripts.backtest_mc_v2 import cols,base_name,anchors,stamp
 
 class MatchingTests(unittest.TestCase):
     def setUp(self):
-        self.card={"Player":"Example Player Jr.","Game":"A vs B","Start (UTC)":"2026-12-02T02:00:00Z","Period":"fullgame"}
+        self.card={"Player":"Example Player Jr.","Game":"LAL vs BOS","Start (UTC)":"2026-12-02T02:00:00Z","Period":"fullgame"}
         self.cutoff=stamp("2026-12-02T01:00:00Z")
         self.rows=[dict(self.card,**{"Player":"Example Player","Platform":"pinnacle","Stat Key":s,"Line":10.5,"Odds":-110,"Direction":d,"Fixture ID":"fixture","Market ID":"player_"+s,"Provider fetched at":"2026-12-02T00:50:00Z","Odds checked (UTC)":"2026-12-02T00:49:00Z"}) for s in ("points","rebounds","assists") for d in ("MORE","LESS")]
     def test_points(self): self.assertEqual(cols({"Stat Key":"points"}),("PTS",))
@@ -17,7 +17,7 @@ class MatchingTests(unittest.TestCase):
     def test_player(self):
         with self.assertRaisesRegex(ValueError,"player"): anchors(dict(self.card,Player="Other Player"),self.rows,self.cutoff)
     def test_game(self):
-        with self.assertRaisesRegex(ValueError,"game"): anchors(dict(self.card,Game="A vs C"),self.rows,self.cutoff)
+        with self.assertRaisesRegex(ValueError,"game"): anchors(dict(self.card,Game="LAL vs NYK"),self.rows,self.cutoff)
     def test_future(self):
         with self.assertRaisesRegex(ValueError,"timestamp"): anchors(self.card,[dict(q,**{"Provider fetched at":"2026-12-02T01:01:00Z"}) for q in self.rows],self.cutoff)
     def test_stale(self):

@@ -18,7 +18,7 @@ CASES = (
 
 
 def market(prizepicks, pinnacle):
-    card = {"Player": prizepicks, "Platform": "prizepicks", "Game": "Team A vs Team B",
+    card = {"Player": prizepicks, "Platform": "prizepicks", "Game": "LAL vs BOS",
             "Start (UTC)": "2026-12-09T02:00:00Z", "Period": "result",
             "Line": 12.5, "Stat Key": ["PTS"], "Odds checked (UTC)": "2026-12-09T00:50:00Z"}
     quotes = [
