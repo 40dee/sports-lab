@@ -1,10 +1,6 @@
 name: Prepare NBA board now
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - .github/workflows/prepare-board-now.yml
 permissions:
   contents: read
 concurrency:
@@ -12,6 +8,8 @@ concurrency:
   cancel-in-progress: false
 jobs:
   board:
+    outputs:
+      new_board: ${{ steps.capture.outcome == 'success' && steps.capture.outputs.new_board == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     env:
@@ -35,12 +33,23 @@ jobs:
       - name: Check fallback configuration without provider requests
         run: python -c "import os; print('THE_ODDS_API_KEY configured for background worker:', bool(os.getenv('THE_ODDS_API_KEY')))"
       - name: Capture today's NBA lines once, otherwise prepare cached board
+        id: capture
         run: |
           if [ "$REFRESH" = "true" ]; then
             python app.py --auto-board --refresh
           else
             python app.py --auto-board --scheduled
-          fi
-# User requested today's split-source NBA import; daily capture lock remains enforced.
-
-# Requested manual capture: 2026-11-20. No grading recheck.
+          fi      - name: Original Monte Carlo V1 research (saved board only)
+        if: ${{ success() && steps.capture.outputs.new_board == 'true' }}
+        continue-on-error: true
+        run: python scripts/game_monte_carlo.py
+  mc-v2-shadow:
+    needs: board
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.board.outputs.new_board == 'true' }}
+    uses: ./.github/workflows/shadow-cron-launcher.yml
+    with:
+      after_board_pull: true
+    secrets:
+      TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+      TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+      ODDSPAPI_KEY: ${{ secrets.ODDSPAPI_KEY }}

@@ -1,16 +1,22 @@
 """OddsPapi Pinnacle input for MC V2 shadow research."""
+import json
 import math
 import os
 import re
 import time
+from collections import Counter
 
 import pandas as pd
 import requests
 
-from scripts.backtest_mc_v2 import game_match, norm, stamp
+from scripts.backtest_mc_v2 import base_name, game_match, norm, stamp
 
 BASE = "https://api.oddspapi.io/v4"
 STAT_KEYS = {"points": "PTS", "rebounds": "REB", "assists": "AST"}
+
+
+def log_rejection(reason, **details):
+    print("MC_V2_ODDSPAPI_REJECTION", json.dumps(dict(reason=reason, **details)), flush=True)
 
 
 def fixture_fields(fixture):
@@ -21,19 +27,48 @@ def fixture_fields(fixture):
     }
 
 
-def pinnacle_rows(payload, fixture, catalog, fetched_at):
+def pinnacle_rows(payload, fixture, catalog, fetched_at, expected_players=()):
+    expected = {base_name(name): name for name in expected_players}
+    fixture_id = fixture["Fixture ID"]
     book = payload.get("bookmakerOdds", {}).get("pinnacle", {})
     if book.get("bookmakerIsActive") is not True or book.get("suspended") is not False:
+        log_rejection("Market missing" if not book else "Pinnacle inactive or suspended", fixture_id=fixture_id)
         return []
     if payload.get("statusId") != 0 or fixture["Fixture ID"] != str(payload.get("fixtureId")):
+        log_rejection("Fixture not pregame or identity mismatch", fixture_id=fixture_id,
+                      provider_fixture=payload.get("fixtureId"), status=payload.get("statusId"))
         return []
     if stamp(payload.get("startTime")) != stamp(fixture["Start (UTC)"]):
+        log_rejection("Timestamp rejected", fixture_id=fixture_id,
+                      fixture_start=fixture["Start (UTC)"], response_start=payload.get("startTime"))
         return []
 
     rows = []
+    seen_players = set()
+    seen_markets = set()
+    raw_players = set()
+    raw_reasons = Counter()
     for market_id, market in book.get("markets", {}).items():
+        raw_names = {base_name(p.get("playerName"))
+                     for outcome in market.get("outcomes", {}).values()
+                     for p in outcome.get("players", {}).values()} & expected.keys()
+        raw_players.update(raw_names)
+        if raw_names:
+            definition = catalog.get(market_id)
+            if not definition:
+                reason = "Market catalog ID missing"
+            elif definition.get("playerProp") is not True:
+                reason = "Market playerProp flag rejected"
+            elif norm(definition.get("period")) not in {"result", "fullgame", "game", "full", "match"}:
+                reason = "Market period rejected"
+            else:
+                reason = "Market reached stat and line validation"
+            for name in raw_names:
+                raw_reasons[name, reason] += 1
         definition = catalog.get(market_id, {})
-        if market.get("marketActive") is not True or definition.get("playerProp") is not True:
+        # A pregame snapshot can retain prices while market and quote flags
+        # are inactive. Require valid prices and timestamps for both sides.
+        if definition.get("playerProp") is not True:
             continue
         if norm(definition.get("period")) not in {"result", "fullgame", "game", "full", "match"}:
             continue
@@ -56,24 +91,50 @@ def pinnacle_rows(payload, fixture, catalog, fetched_at):
             if not direction:
                 continue
             for player_id, player in outcome.get("players", {}).items():
-                if player.get("active") is not True:
-                    continue
                 name = player.get("playerName")
+                player_name = base_name(name)
+                seen_players.add(player_name)
+                seen_markets.add((player_name, stat))
+                targeted = player_name in expected
+                try:
+                    price = float(player.get("priceAmerican"))
+                except (TypeError, ValueError):
+                    price = math.nan
+                if not math.isfinite(price) or abs(price) < 100:
+                    if targeted:
+                        log_rejection("Invalid American odds", fixture_id=fixture_id, player=name,
+                                      stat=stat, line=line, side=direction)
+                    continue
                 timestamps = [player[field] for field in ("changedAt", "bookmakerChangedAt")
                               if player.get(field) is not None]
                 observed = [stamp(value) for value in timestamps]
                 if not name or not observed or any(
                     not t or not 0 <= (fetched_at - t).total_seconds() <= 1800 for t in observed
                 ):
+                    if targeted:
+                        log_rejection("Timestamp rejected", fixture_id=fixture_id, player=name, stat=stat,
+                                      line=line, side=direction, observed=timestamps, fetched_at=fetched_at.isoformat())
                     continue
                 # Each side has its own change time. Once both qualify, pair
                 # within this fixture response by market and provider player ID.
                 rows.append(dict(fixture, **{
                     "Platform": "pinnacle", "Player": name, "Stat Key": stat,
                     "Period": "result", "Line": line, "Direction": direction,
-                    "Odds": player.get("priceAmerican"), "Market ID": f"oddspapi:{market_id}:{player_id}",
+                    "Odds": price, "Market ID": f"oddspapi:{market_id}:{player_id}",
                     "Odds checked (UTC)": fetched_at.isoformat(), "Provider fetched at": fetched_at.isoformat(),
                 }))
+    log_rejection("Fixture quote inventory", fixture_id=fixture_id, markets=len(book.get("markets", {})),
+                  requested_players=len(expected), raw_requested_players=len(raw_players))
+    for (key, reason), count in sorted(raw_reasons.items()):
+        log_rejection(reason, fixture_id=fixture_id, player=expected[key], markets=count)
+    for player_name, name in sorted(expected.items()):
+        if player_name not in seen_players:
+            log_rejection("Player missing" if player_name not in raw_players else "No supported player market",
+                          fixture_id=fixture_id, player=name, stats=list(STAT_KEYS.values()))
+        else:
+            for stat in STAT_KEYS.values():
+                if (player_name, stat) not in seen_markets:
+                    log_rejection("Market missing", fixture_id=fixture_id, player=name, stat=stat)
     return rows
 
 
@@ -87,9 +148,16 @@ def fetch_pinnacle_quotes(cards, day):
             response = requests.get(BASE + path, params=dict(params, apiKey=key, language="en"), timeout=25)
             response.raise_for_status()
             return response.json()
-        except (requests.RequestException, ValueError):
-            # Request exceptions can include the credential-bearing URL.
-            raise ValueError(f"OddsPapi {path} request failed") from None
+        except requests.HTTPError as error:
+            code = error.response.status_code if error.response is not None else None
+            reason = "401 Unauthorized" if code == 401 else f"HTTP {code}"
+            log_rejection(reason, endpoint=path, fixture_id=params.get("fixtureId"))
+            raise ValueError(f"OddsPapi {path}: {reason}") from None
+        except (requests.RequestException, ValueError) as error:
+            # Exception text can contain the credential-bearing URL.
+            reason = type(error).__name__
+            log_rejection(reason, endpoint=path, fixture_id=params.get("fixtureId"))
+            raise ValueError(f"OddsPapi {path}: {reason}") from None
 
     start = pd.Timestamp(day, tz="America/Los_Angeles")
     end = start + pd.DateOffset(days=1)
@@ -98,10 +166,17 @@ def fetch_pinnacle_quotes(cards, day):
     })
     games = [fixture_fields(fixture) for fixture in fixtures if fixture.get("tournamentSlug") == "nba"]
     matched = {}
+    players_by_fixture = {}
     for card in cards:
         matches = [game for game in games if game_match(card, game)]
         if len(matches) == 1:
-            matched[matches[0]["Fixture ID"]] = matches[0]
+            fixture_id = matches[0]["Fixture ID"]
+            matched[fixture_id] = matches[0]
+            players_by_fixture.setdefault(fixture_id, set()).add(card["Player"])
+        else:
+            log_rejection("Fixture missing" if not matches else "Fixture ambiguous",
+                          player=card["Player"], game=card["Game"], start=card["Start (UTC)"],
+                          stats=list(STAT_KEYS.values()))
     if not matched:
         return []
 
@@ -117,5 +192,6 @@ def fetch_pinnacle_quotes(cards, day):
             payload = fetch("/odds", fixtureId=fixture_id, bookmakers="pinnacle", oddsFormat="american", verbosity=3)
         except ValueError:
             continue
-        rows.extend(pinnacle_rows(payload, fixture, catalog, pd.Timestamp.now(tz="UTC")))
+        rows.extend(pinnacle_rows(payload, fixture, catalog, pd.Timestamp.now(tz="UTC"),
+                                  players_by_fixture[fixture_id]))
     return rows

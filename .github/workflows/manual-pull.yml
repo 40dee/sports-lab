@@ -14,6 +14,8 @@ concurrency:
   cancel-in-progress: false
 jobs:
   board:
+    outputs:
+      new_board: ${{ steps.capture.outcome == 'success' && steps.capture.outputs.new_board == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     env:
@@ -57,5 +59,20 @@ jobs:
               print(ns, key, updated, json.dumps({k:data[k] for k in fields if k in data}))
           PY
       - name: Force guarded board capture
+        id: capture
         if: ${{ inputs.mode == 'pull' && !cancelled() }}
         run: python app.py --auto-board --refresh
+      - name: Original Monte Carlo V1 research (saved board only)
+        if: ${{ success() && steps.capture.outputs.new_board == 'true' }}
+        continue-on-error: true
+        run: python scripts/game_monte_carlo.py
+  mc-v2-shadow:
+    needs: board
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.board.outputs.new_board == 'true' }}
+    uses: ./.github/workflows/shadow-cron-launcher.yml
+    with:
+      after_board_pull: true
+    secrets:
+      TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+      TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+      ODDSPAPI_KEY: ${{ secrets.ODDSPAPI_KEY }}

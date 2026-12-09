@@ -1,5 +1,17 @@
 name: Isolated MC V2 shadow launcher
 on:
+  workflow_call:
+    inputs:
+      after_board_pull:
+        type: boolean
+        required: true
+    secrets:
+      TURSO_DATABASE_URL:
+        required: true
+      TURSO_AUTH_TOKEN:
+        required: true
+      ODDSPAPI_KEY:
+        required: false
   workflow_dispatch:
     inputs:
       dry_run:
@@ -12,16 +24,16 @@ concurrency:
   cancel-in-progress: false
 jobs:
   shadow:
+    if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
       TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
       TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
-      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+      DRY_RUN: ${{ !inputs.after_board_pull && inputs.dry_run }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: main
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -37,7 +49,6 @@ jobs:
           from scripts.game_monte_carlo import get
           board = get("board", "board") or {}
           revision = str(board.get("v4_scan_at") or "")
-          previous = get("maintenance", "mc_v2_board_revision") or {}
           stamp = pd.to_datetime(revision, utc=True, errors="coerce")
           current = pd.Timestamp.now(tz="UTC")
           due = pd.notna(stamp) and stamp.tz_convert("America/Los_Angeles").date() == current.tz_convert("America/Los_Angeles").date()
@@ -46,14 +57,13 @@ jobs:
               f.write("revision=" + revision + "\n")
           PY
       - name: Saved-board shadow only
-        if: ${{ steps.revision.outputs.due == 'true' || github.event_name == 'workflow_dispatch' }}
+        if: ${{ !inputs.after_board_pull || steps.revision.outputs.due == 'true' }}
         env:
           BOARD_REVISION: ${{ steps.revision.outputs.revision }}
           ODDSPAPI_KEY: ${{ secrets.ODDSPAPI_KEY }}
         run: |
           if [ -z "$ODDSPAPI_KEY" ]; then
-            echo "::error::ODDSPAPI_KEY is required for the manual MC V2 shadow launcher."
-            exit 1
+            echo "::warning::ODDSPAPI_KEY is missing. The shadow worker will try saved The Odds API quotes."
           fi
           if [ "$DRY_RUN" = "true" ]; then
             python -m scripts.shadow_mc_v2 --dry-run --strict
@@ -69,4 +79,5 @@ jobs:
           PY
           fi
       - name: Read-only settlement comparison
+        if: ${{ !inputs.after_board_pull }}
         run: python -m scripts.shadow_mc_v2 --settle --strict

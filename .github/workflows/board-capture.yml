@@ -17,6 +17,8 @@ concurrency:
 jobs:
   board:
     if: ${{ github.ref == 'refs/heads/main' }}
+    outputs:
+      new_board: ${{ steps.capture.outcome == 'success' && steps.capture.outputs.new_board == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     env:
@@ -54,3 +56,13 @@ jobs:
       - name: Export daily saved picks
         if: ${{ success() && steps.capture.outputs.new_board == 'true' }}
         run: python -m scripts.export_daily_picks
+  mc-v2-shadow:
+    needs: board
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.board.outputs.new_board == 'true' }}
+    uses: ./.github/workflows/shadow-cron-launcher.yml
+    with:
+      after_board_pull: true
+    secrets:
+      TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+      TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+      ODDSPAPI_KEY: ${{ secrets.ODDSPAPI_KEY }}
