@@ -71,6 +71,10 @@ board = [
 ]
 assert query(metadata) == [[updated, scan]], "The board changed during the read; rerun the audit"
 assert board, "No saved PrizePicks names found"
+scan_day = stamp(scan).astimezone(PACIFIC).date()
+board = [card for card in board if (start := stamp(card["Start (UTC)"]))
+         and start.astimezone(PACIFIC).date() == scan_day]
+assert board, "No PrizePicks games on the saved board scan date"
 days = sorted({start.astimezone(PACIFIC).date() for card in board
                if (start := stamp(card["Start (UTC)"]))})
 raw_quotes, parsed_quotes, event_rows = [], [], []
