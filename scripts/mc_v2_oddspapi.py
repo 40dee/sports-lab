@@ -66,8 +66,8 @@ def pinnacle_rows(payload, fixture, catalog, fetched_at, expected_players=()):
             for name in raw_names:
                 raw_reasons[name, reason] += 1
         definition = catalog.get(market_id, {})
-        # The market flag can be inactive while individual pregame quotes
-        # remain valid. The quote and shared two-sided matcher still gate use.
+        # A pregame snapshot can retain prices while market and quote flags
+        # are inactive. Require valid prices and timestamps for both sides.
         if definition.get("playerProp") is not True:
             continue
         if norm(definition.get("period")) not in {"result", "fullgame", "game", "full", "match"}:
@@ -96,9 +96,13 @@ def pinnacle_rows(payload, fixture, catalog, fetched_at, expected_players=()):
                 seen_players.add(player_name)
                 seen_markets.add((player_name, stat))
                 targeted = player_name in expected
-                if player.get("active") is not True:
+                try:
+                    price = float(player.get("priceAmerican"))
+                except (TypeError, ValueError):
+                    price = math.nan
+                if not math.isfinite(price) or abs(price) < 100:
                     if targeted:
-                        log_rejection("Quote inactive", fixture_id=fixture_id, player=name,
+                        log_rejection("Invalid American odds", fixture_id=fixture_id, player=name,
                                       stat=stat, line=line, side=direction)
                     continue
                 timestamps = [player[field] for field in ("changedAt", "bookmakerChangedAt")
@@ -116,7 +120,7 @@ def pinnacle_rows(payload, fixture, catalog, fetched_at, expected_players=()):
                 rows.append(dict(fixture, **{
                     "Platform": "pinnacle", "Player": name, "Stat Key": stat,
                     "Period": "result", "Line": line, "Direction": direction,
-                    "Odds": player.get("priceAmerican"), "Market ID": f"oddspapi:{market_id}:{player_id}",
+                    "Odds": price, "Market ID": f"oddspapi:{market_id}:{player_id}",
                     "Odds checked (UTC)": fetched_at.isoformat(), "Provider fetched at": fetched_at.isoformat(),
                 }))
     log_rejection("Fixture quote inventory", fixture_id=fixture_id, markets=len(book.get("markets", {})),
