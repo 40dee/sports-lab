@@ -95,6 +95,8 @@ def sharp_weighted_market(market):
     return dict(market,book='consensus',more=more,less=1-more,book_count=len(books),consensus_method='sharp-weighted-no-vig')
 
 def compare_no_vig(card, rows, normalize_player, team_key, columns, fantasy_weights):
+    from team_normalization import normalize_team
+    team_key = normalize_team
     def stamp(value):
         try:
             result=datetime.fromisoformat(str(value).replace("Z","+00:00"))
