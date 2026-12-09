@@ -41,3 +41,64 @@ class FantasyParityTests(unittest.TestCase):
         self.assertTrue(any(x.key=='fantasy_research_'+key and x.label.strip()=='Player 0' for x in app.button))
         self.assertTrue(any(x.label=='Fantasy directional hit rate' and x.value=='100.0%' for x in app.metric))
 
+
+    def test_live_fantasy_renders_exact_shadow_pick_without_primary_forecast(self):
+        from live_mc_v1 import VERSION
+
+        current = pd.Timestamp.now(tz='UTC')
+        start = (current.tz_convert('America/Los_Angeles').normalize() + pd.DateOffset(days=1)
+                 - pd.Timedelta(seconds=1)).tz_convert('UTC').isoformat()
+        card = {
+            'Decoded': True, 'Platform': 'prizepicks', 'Fixture ID': 'fantasy-game',
+            'Game': 'Spurs vs Grizzlies', 'Player': 'Fantasy Player',
+            'Stat': 'Fantasy Score', 'Stat Key': 'fantasy_score', 'Period': 'result',
+            'Line': 31.5, 'Line Type': 'Standard', 'Available Sides': ['MORE', 'LESS'],
+            'Start (UTC)': start, 'Odds checked (UTC)': current.isoformat(),
+            'Raw Handicap': 31.5, 'Direction': 'MORE', 'Line Status': 'active',
+            'Odds': None, 'Market ID': 'fantasy', 'Outcome ID': 'more', 'Player ID': '1',
+        }
+        unmatched = dict(card, Player='Wrong Line Player', Line=32.5)
+        alternate = dict(unmatched, Line=30.5)
+        key = fixtures.env['identity'](card)
+        alternate_key = fixtures.env['identity'](alternate)
+        shadow = {
+            'forecast_id': key, 'version': VERSION, 'line': 31.5, 'player': card['Player'],
+            'game': card['Game'], 'stat': 'fantasy score', 'start': start,
+            'generated_at': (current - pd.Timedelta(minutes=1)).isoformat(),
+            'direction': 'MORE', 'simulated_probability': .31,
+            'conditional_more': .31, 'conditional_less': .69,
+        }
+        app = AppTest.from_file(str(fixtures.SOURCE), default_timeout=60)
+        app.session_state['_sports_lab_offline_records_v1'] = {
+            ('board', 'board'): {
+                'v4_rows': [dict(card, **{'Line Type': 'Goblin'}), card, unmatched],
+                'v4_summary': [], 'v4_errors': [],
+                'v4_scan_at': current.isoformat(),
+            },
+            ('monte_carlo_results', f'{VERSION}:{key}'): shadow,
+            ('monte_carlo_results', f'{VERSION}:{alternate_key}'): dict(
+                shadow, forecast_id=alternate_key, line=30.5, player=alternate['Player'],
+            ),
+        }
+        app.session_state['plays_clean_stat'] = 'Fantasy'
+        app.run()
+        self.assertFalse(app.exception, list(app.exception))
+        rendered = '\n'.join(markdown.value for markdown in app.markdown)
+        self.assertIn('Fantasy Player', rendered)
+        self.assertIn('Line 31.5', rendered)
+        self.assertIn('↓ LESS', rendered)
+        self.assertIn('69%', rendered)
+        self.assertIn('Model: MC V1', rendered)
+        self.assertNotIn('Wrong Line Player', rendered)
+
+        app.button(key='detail_' + key).click().run()
+        self.assertFalse(app.exception, list(app.exception))
+        detail = '\n'.join(markdown.value for markdown in app.markdown)
+        self.assertIn('↓ LESS 31.5', detail)
+        self.assertIn('69%', detail)
+        self.assertIn('Model: MC V1', detail)
+
+        app.button(key='back_to_plays').click().run()
+        self.assertFalse(app.exception, list(app.exception))
+        self.assertEqual(app.session_state['plays_clean_stat'], 'Fantasy')
+        self.assertIn('Model: MC V1', '\n'.join(markdown.value for markdown in app.markdown))

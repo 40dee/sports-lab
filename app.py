@@ -297,6 +297,24 @@ class Store:
             return [(key, json.loads(payload)) for key, payload in rows]
         return self._cached_read("items", namespace, None, load)
 
+    def mc_v1_fantasy_items(self, keys):
+        namespace = 'monte_carlo_results'
+        keys = tuple(sorted(set(keys)))
+
+        def load():
+            records = {}
+            for offset in range(0, len(keys), 100):
+                batch = keys[offset:offset + 100]
+                placeholders = ','.join('?' for _ in batch)
+                rows = self.query(
+                    'SELECT key,payload FROM sports_records WHERE namespace=? AND key IN (' + placeholders + ')',
+                    (namespace, *batch), True,
+                )
+                records.update((key, json.loads(payload)) for key, payload in rows)
+            return records
+
+        return self._cached_read('mc_v1_fantasy', namespace, keys, load)
+
     def combo_audit_items(self, day=None, recent_limit=None):
         """UI-only joined reads; bounded HTTP pages, compact all-history summaries."""
         def load():
@@ -11373,7 +11391,7 @@ def ui_matched_forecast(card, frozen=None, forecasts=None):
     if frozen is None:
         lookup=forecasts if forecasts is not None else forecast_index(saved_forecast_records(workflow_store,card.get('Start (UTC)')))
         frozen=saved_prediction(lookup,card)
-    if frozen and frozen.get('id'):
+    if frozen and frozen.get('id') and not frozen.get('mc_v1_shadow'):
         return workflow_store.get('forecast',frozen['id']) or frozen
     return frozen or {}
 
@@ -11586,7 +11604,7 @@ def ui_card(card, frozen):
     direction_class = 'more' if is_more else 'less' if direction == 'LESS' else 'pending'
     direction_text = ('↑ MORE' if is_more else '↓ LESS' if direction == 'LESS' else (workflow_store.get('calculation_status', identity(card)) or {}).get('Status', 'Queued'))
     if result:
-        direction_text=model_direction_label(result)
+        direction_text = pick_display_label(card, result) if (frozen or {}).get('mc_v1_shadow') else model_direction_label(result)
         if result.get('tie'):direction_class='pending'
         if not pick_is_selectable(card,result):
             direction_text=pick_display_label(card,result)
@@ -11632,6 +11650,8 @@ def ui_card(card, frozen):
     with st.container(key='pick_actions_'+key):
         if st.button('View research ›', key='detail_' + key, use_container_width=True):
             st.session_state['selected_prop_card'] = dict(card)
+            if (frozen or {}).get('mc_v1_shadow'):
+                st.session_state['selected_prop_card']['mc_v1_shadow'] = True
             st.rerun()
 
 
@@ -11925,6 +11945,8 @@ def ui_frozen_sources(result):
 def ui_detail(card, forecasts, selection_key='selected_prop_card', back_label='‹  Plays'):
     if st.button('< Back', key='back_to_plays'):
         st.session_state.pop(selection_key, None)
+        if card.get('mc_v1_shadow'):
+            st.session_state['plays_clean_stat'] = 'Fantasy'
         st.rerun()
     frozen = ui_matched_forecast(card,forecasts=forecasts)
     result = (frozen or {}).get('result') or {}
@@ -11943,7 +11965,7 @@ def ui_detail(card, forecasts, selection_key='selected_prop_card', back_label='�
         direction = str(result.get('direction', '')).upper()
         side = ('↑ MORE' if direction == 'MORE' else '↓ LESS' if direction == 'LESS' else 'Not calculated')
         side_class = 'more' if direction == 'MORE' else 'less' if direction == 'LESS' else 'pending'
-        if not pick_is_selectable(card, result):
+        if not pick_is_selectable(card, result) and not frozen.get('mc_v1_shadow'):
             side = model_direction_label(result)
         projection = ui_number(result.get('projection'))
         probability = ui_number(__import__('probability_calibration').display_probability(result))
@@ -11956,6 +11978,8 @@ def ui_detail(card, forecasts, selection_key='selected_prop_card', back_label='�
             st.warning(pick_side_note(card, result))
     else:
         st.info('No frozen forecast yet. Use Calculate board in Settings; no sample projection is substituted.')
+    if frozen.get('mc_v1_shadow'):
+        return
     tab = st.segmented_control('Pick research', ['Overview', 'Matchup', 'Market', 'History'],
                                default='Overview', key='pick_sections_' + identity(card),
                                label_visibility='collapsed', width='stretch') or 'Overview'
@@ -12050,10 +12074,66 @@ def render_news_ticker():
             st.caption("News temporarily unavailable. Saved picks are unaffected.")
 
 
+def fantasy_plays_index(store, rows, forecasts, reference):
+    from live_mc_v1 import VERSION
+
+    selected = {}
+    pending = {}
+    for card in rows:
+        if (not card.get('Decoded') or str(card.get('Platform')).lower() != 'prizepicks'
+                or not fantasy_weights(card) or not today_pregame(card.get('Start (UTC)'), reference)):
+            continue
+        key = identity(card)
+        frozen = saved_prediction(forecasts, card)
+        if (frozen and (frozen.get('result') or {}).get('forecast_model') == VERSION
+                and str(frozen['card'].get('Line Type')).lower() == str(card.get('Line Type')).lower()):
+            selected[key] = dict(frozen, card=card)
+        else:
+            pending[f'{VERSION}:{key}'] = (key, card)
+    if not pending:
+        return selected
+
+    reader = getattr(store, 'mc_v1_fantasy_items', None)
+    shadow = reader(pending) if callable(reader) else {
+        key: store.get('monte_carlo_results', key) for key in pending
+    }
+    for shadow_key, (key, card) in pending.items():
+        saved = shadow.get(shadow_key) or {}
+        start = utc_timestamp(card['Start (UTC)'])
+        generated = utc_timestamp(saved.get('generated_at'))
+        if (saved.get('version') != VERSION or saved.get('forecast_id') != key
+                or saved.get('player') != card.get('Player') or saved.get('game') != card.get('Game')
+                or saved.get('stat') != str(card.get('Stat')).lower()
+                or ui_number(saved.get('line')) != ui_number(card.get('Line'))
+                or utc_timestamp(saved.get('start')) != start
+                or pd.isna(generated) or generated > reference or generated >= start):
+            continue
+
+        # The shadow writer records the primary forecast's side in "direction".
+        # Read MC V1's side from its two saved conditional simulation probabilities.
+        more = ui_number(saved.get('conditional_more'))
+        less = ui_number(saved.get('conditional_less'))
+        if more is None or less is None or not (0 <= more <= 1 and 0 <= less <= 1) or more == less:
+            continue
+        side, probability = ('MORE', more) if more > less else ('LESS', less)
+        selected[key] = dict(id=key, card=card, created_at=saved['generated_at'], mc_v1_shadow=True,
+                             result=dict(direction=side, forecast_model=VERSION,
+                                         estimated_hit_probability=probability))
+    return selected
+
+
+def is_fantasy_plays_view():
+    selected = st.session_state.get('selected_prop_card') or {}
+    return st.session_state.get('plays_clean_stat') == 'Fantasy' or selected.get('mc_v1_shadow', False)
+
+
 def ui_board(page):
     # Browsing renders saved forecasts only; worker controls live in Settings.
     rows = st.session_state.get('v4_rows', [])
-    forecasts = forecast_index(saved_forecast_records(workflow_store,combo_clock()))
+    reference = combo_clock()
+    forecasts = forecast_index(saved_forecast_records(workflow_store, reference))
+    if page == 'Plays' and is_fantasy_plays_view():
+        forecasts = fantasy_plays_index(workflow_store, rows, forecasts, reference)
     health = workflow_store.get('health', slate_day()) or {}
     coverage = workflow_store.get('coverage', slate_day()) or {}
     line_checks=dict(workflow_store.items('odds_refresh'))
@@ -12132,7 +12212,10 @@ def ui_board(page):
         if stat in required and (fantasy_weights(card) or stat_columns!=required[stat]):continue
         if search.strip() and search.strip().lower() not in ui_name(card['Player']).lower():
             continue
-        unique.setdefault(market_signature(card), card)
+        signature = market_signature(card)
+        if page == 'Plays' and kind == 'Fantasy':
+            signature = (signature, str(card.get('Line Type')).strip().lower())
+        unique.setdefault(signature, card)
     records = list(unique.values())
     if kind == 'Fantasy':
         if platform not in ('All', 'PrizePicks'):
@@ -12140,7 +12223,7 @@ def ui_board(page):
         elif not records:
             st.info('No PrizePicks Fantasy Score lines are imported for today. In Settings, rebuild the saved PrizePicks feed without API calls. The feed must contain an actual fantasy line.')
         elif view == 'Top plays' and not any(identity(c) in forecasts for c in records):
-            st.info('Fantasy lines are imported but not calculated yet. Calculate the board in Settings to create MORE or LESS forecasts.')
+            st.info('Fantasy lines are imported. Waiting for saved MC V1 picks for these lines.')
     records = [c for c in records if tier=='All' or (str(c.get('Platform','')).lower()=='prizepicks' and
                (str(c.get('Line Type','')).lower() in ('standard','regular') if tier=='Standard' else
                 str(c.get('Line Type','')).lower() not in ('standard','regular','goblin','demon') if tier=='Unverified' else
@@ -12634,7 +12717,8 @@ def render_app_pages():
             shown_preparation=workflow.store.get('preparation','last') or {}
             st.session_state['_ui_displayed_board_revision']=(shown_run.get('board_scan_at'),
                 shown_preparation.get('ready'),shown_preparation.get('total'))
-        if not board_allowed and app_page != 'Combos':
+        fantasy_plays = app_page == 'Plays' and is_fantasy_plays_view()
+        if not board_allowed and app_page != 'Combos' and not fantasy_plays:
             st.info('Today’s picks are waiting for the complete board. '+board_note)
             st.caption('Saved plays and results remain available. Progress updates automatically; browsing does not download provider lines.')
         elif app_page == 'Combos':
