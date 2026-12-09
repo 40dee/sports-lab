@@ -189,6 +189,19 @@ def trace(records):
                         dates[d]=[{"id":e.get("id"),"date":e.get("date"),"name":e.get("name"),"teams":[{"id":t.get("team",{}).get("id"),"name":t.get("team",{}).get("displayName"),"abbreviation":t.get("team",{}).get("abbreviation")} for comp in e.get("competitions",[]) for t in comp.get("competitors",[])]} for e in data.get("events",[])]
                     except Exception as exc: dates[d]={"error":type(exc).__name__}
                     print("ESPN_SCOREBOARD",json.dumps({"date":d,"events":dates[d]}),flush=True)
+
+    from collections import defaultdict
+    from zoneinfo import ZoneInfo
+    date_groups=defaultdict(list)
+    for key,g,f in records:
+        c=f.get("card") or {}
+        stamp=timestamp(c.get("Start (UTC)"))
+        day=stamp.astimezone(ZoneInfo("America/Los_Angeles")).date().isoformat() if stamp else "Unknown"
+        if key in keptids and c.get("Platform")=="prizepicks":
+            date_groups[day].append({"id":key,"player":c.get("Player"),"stat":c.get("Stat"),"line":c.get("Line")})
+        print("EXCLUSION_TIMELINE",json.dumps({"id":key,"player":c.get("Player"),"created_at":f.get("created_at"),"graded_at":g.get("graded_at"),"reason":g.get("note"),"date_pacific":day}),flush=True)
+    print("DATE_FILTER_GROUPS",json.dumps(dict(date_groups)),flush=True)
+    print("DATE_FILTER_COUNTS",json.dumps({d:len(v) for d,v in date_groups.items()}),flush=True)
     print("FILTER_SUMMARY",json.dumps(dict(counts)),flush=True)
     for event in sorted({str(f.get("event_id") or g.get("event_id") or "") for _,g,f in records}):
         if not event.isdigit(): continue
