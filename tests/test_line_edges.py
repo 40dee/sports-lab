@@ -3,7 +3,7 @@ from line_edges import detect
 from market_compare import compare_no_vig
 class LineEdgeTests(unittest.TestCase):
  def setUp(self):
-  self.card={'Platform':'prizepicks','Player':'Player','Game':'A vs B','Start (UTC)':'2026-11-18T23:00Z','Period':'result','Stat Key':'PTS','Line':23.5,'Odds checked (UTC)':'2026-11-18T18:05Z'}
+  self.card={'Platform':'prizepicks','Player':'Player','Game':'LAL vs BOS','Start (UTC)':'2026-11-18T23:00Z','Period':'result','Stat Key':'PTS','Line':23.5,'Odds checked (UTC)':'2026-11-18T18:05Z'}
  def rows(self,line=24.5):
   return [dict(self.card,Platform=book,Line=line,Direction=side,Odds=-115 if side=='MORE' else -105,**{'Odds checked (UTC)':'2026-11-18T18:00Z','Provider fetched at':'2026-11-18T18:05Z','Market ID':'points'}) for book in ('draftkings','fanduel','betmgm') for side in ('MORE','LESS')]
  def compare(self,c,rows):
@@ -57,7 +57,7 @@ class LineEdgeTests(unittest.TestCase):
   self.assertIsNone(self.run_edge(self.rows(),()))
  def test_exact_pair_identity_time_and_floors(self):
   self.assertIsNone(self.run_edge(self.rows()+self.rows(23.5)))
-  for field,value in (('Player','Other'),('Game','C vs D'),('Period','firsthalf'),('Stat Key','AST'),('Provider fetched at','2026-11-18T20:00Z')):
+  for field,value in (('Player','Other'),('Game','NYK vs MIA'),('Period','firsthalf'),('Stat Key','AST'),('Provider fetched at','2026-11-18T20:00Z')):
    self.assertIsNone(self.run_edge([dict(r,**{field:value}) for r in self.rows()]))
   original=copy.deepcopy(self.card);rows=self.rows(100)
   self.assertGreater(self.run_edge(rows)['probability'],.65)
