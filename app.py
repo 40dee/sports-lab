@@ -1470,8 +1470,7 @@ def render_board_status_pill(store, st):
     run=store.get('board_run',slate_day()) or {}
     stage=run.get('stage')
     coverage=store.get('coverage',slate_day()) or {}
-    if empty_nba_slate(store, slate_day()):label=NO_NBA_GAMES
-    elif stage=='importing':
+    if stage=='importing':
         progress=store.get('board_download',slate_day()) or {}
         total=progress.get('games_total')
         label='Importing board'+(f" · {progress.get('games_done',0)}/{total} games" if total else '')
@@ -1516,8 +1515,6 @@ def board_run_stage(store, stage, import_complete=None):
 def combo_board_ready(store, reference=None):
     """Release frozen rows independently; individual pick checks remain mandatory."""
     current=combo_clock(reference)
-    if empty_nba_slate(store, slate_day(current)):
-        return False, NO_NBA_GAMES
     run=store.get('board_run',slate_day(current)) or {}
     if run.get('stage') not in ('importing','preparing','finished','failed'):
         return False,'Waiting for a recorded board worker pass.'
@@ -1553,9 +1550,6 @@ def recent_board_passes(store, record):
 
 
 def render_board_run_status(store, st):
-    if empty_nba_slate(store, slate_day()):
-        st.caption(NO_NBA_GAMES)
-        return
     record=store.get('board_run',slate_day()) or {}
     if not record:
         st.caption('Board timing: awaiting the next updated worker run.')
@@ -12674,6 +12668,27 @@ def render_native_kalshi_refresh():
             st.error(str(error))
 
 
+@st.cache_data(ttl=3600, show_spinner=False)
+def ui_nba_schedule_empty(day):
+    """Check the Pacific slate without importing odds or writing forecasts."""
+    try:
+        begin = pd.Timestamp(day, tz=SLATE_TIMEZONE)
+        end = begin + pd.DateOffset(days=1)
+        dates = begin.strftime('%Y%m%d') + '-' + end.strftime('%Y%m%d')
+        response = requests.get(ESPN_BASE + 'scoreboard',
+                                params={'dates': dates, 'limit': 1000}, timeout=5)
+        response.raise_for_status()
+        events = response.json().get('events')
+        if not isinstance(events, list):
+            return None
+        starts = [utc_timestamp(event['date']) for event in events]
+        if any(pd.isna(start) for start in starts):
+            return None
+        return not any(begin <= start < end for start in starts)
+    except Exception:
+        return None
+
+
 # Navigation uses a normal app rerun so Streamlit removes the previous page's
 # trailing blocks. Only the lightweight status poll is a timed fragment.
 def render_app_pages():
@@ -12691,7 +12706,11 @@ def render_app_pages():
         st.session_state['sports_lab_page_buttons']='Plays'
         st.session_state['sports_lab_page']='Plays'
     app_page = (st.segmented_control("Navigation", ["Plays", "Combos", "Results", "Compare", "Settings"], default=st.session_state.get("sports_lab_page", "Plays"), key="sports_lab_page_buttons", label_visibility="collapsed", width="stretch") or "Plays")
-    if app_page in ("Plays","Combos"):render_live_board_status(workflow.store,st,detailed=False)
+    if app_page in ("Plays","Combos"):
+        if app_page == "Plays" and ui_nba_schedule_empty(slate_day()) is True:
+            st.info(NO_NBA_GAMES)
+            return
+        render_live_board_status(workflow.store,st,detailed=False)
     st.session_state["sports_lab_page"] = app_page
     if st.session_state.get("last_ui_page") != app_page:
         st.session_state.pop("selected_prop_card", None)
