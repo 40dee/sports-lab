@@ -12,7 +12,7 @@ from scripts.shadow_mc_v2 import MC_V2_ANCHOR_SOURCE, choose_anchors, oddspapi_a
 
 class OddsPapiAnchorsTests(unittest.TestCase):
     def setUp(self):
-        self.card = {"Player": "Example Player", "Game": "A vs B",
+        self.card = {"Player": "Example Player", "Game": "LAL vs BOS",
                      "Start (UTC)": "2026-12-09T02:00:00Z", "Period": "result"}
         self.snapshot = pd.Timestamp("2026-12-09T01:00:00Z")
         self.fixture = dict(self.card, **{"Fixture ID": "fixture"})
