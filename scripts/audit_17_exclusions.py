@@ -80,6 +80,7 @@ def main():
         for key, grade, forecast in page:
             records.append((key,json.loads(grade),json.loads(forecast) if forecast else {}))
             cursor = key
+    trace(records)
     print("RAW_EXCLUSION_COUNT",len(records),flush=True)
     print("SCOPE: all saved insufficient-evidence grades; no arbitrary LIMIT 17. Dashboard dedup/date filters may differ.",flush=True)
     cache = {}
@@ -103,6 +104,99 @@ def main():
         print("AUDIT_ROW",json.dumps({"forecast_id":key,"player":name,"event_id":event,"stat":card.get("Stat"),"line":card.get("Line"),"frozen_player_id":pid,"exclusion_reason":grade.get("note") or grade.get("reason"),"grade":grade,"verdict":verdict,"detail":detail,"espn_matches":matches},ensure_ascii=False),flush=True)
     print("AUDIT_SUMMARY",json.dumps(dict(counts)),flush=True)
     print("EXPECTED_COUNT_MATCH",len(records)==17,flush=True)
+
+
+def trace(records):
+    import ast, hashlib, math
+    from pathlib import Path
+    from decimal import Decimal
+    from datetime import datetime, timedelta, timezone
+    from types import SimpleNamespace
+    import pandas as pd
+    import numpy as np
+    from result_scopes import standard_playable_rows, timestamp, normalized
+    tree = ast.parse(Path("app.py").read_text())
+    env = dict(pd=pd,np=np,Decimal=Decimal,hashlib=hashlib,re=re,json=json,encode=lambda x:json.dumps(x,sort_keys=True))
+    def load(node):
+        exec(compile(ast.Module(body=[node],type_ignores=[]),"app.py","exec"),env)
+    for name in ("utc_timestamp","identity","fantasy_weights","market_signature","unique_forecasts"):
+        load(next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name==name))
+    cols=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=="market_columns"]
+    load(cols[0]); env["_base_market_columns"]=env["market_columns"]; load(cols[-1])
+    # Fetch compact metadata for ALL forecasts, not only excluded ones: a settled
+    # earlier forecast can displace an excluded forecast.
+    forecasts=[]; grades={}; cursor=""
+    for ns in ("forecast","grade"):
+        cursor=""
+        while True:
+            if ns=="forecast":
+                fields=("Fixture ID","Platform","Player","Stat Key","Period","Line","Line Type","Line type","Game","Start (UTC)","Stat","Available Sides")
+                card="json_object("+",".join("'"+k+"',json_extract(payload,'$.card.\""+k+"\"')" for k in fields)+")"
+                expr="json_object('created_at',json_extract(payload,'$.created_at'),'event_id',json_extract(payload,'$.event_id'),'card',"+card+",'result',json_object('direction',json_extract(payload,'$.result.direction'),'selection_allowed',json_extract(payload,'$.result.selection_allowed'),'tie',json_extract(payload,'$.result.tie')))"
+            else:
+                expr="json_object('status',json_extract(payload,'$.status'),'outcome',json_extract(payload,'$.outcome'))"
+            page=query("SELECT key,"+expr+" FROM sports_records WHERE namespace=? AND key>? ORDER BY key LIMIT 100",(ns,cursor))
+            if not page: break
+            for key,payload in page:
+                obj=json.loads(payload); cursor=key
+                if ns=="forecast": forecasts.append((key,obj))
+                else: grades[key]=obj
+    unique=env["unique_forecasts"](forecasts)
+    unique_ids={k for k,f in unique}
+    winners={env["market_signature"](f["card"],f.get("event_id")):k for k,f in unique}
+    rows=[]
+    for key,f in unique:
+        c=f["card"]; r=f["result"]; g=grades.get(key,{})
+        tier=c.get("Line Type") or c.get("Line type") or "Unverified"
+        sides=c.get("Available Sides")
+        # SQLite json_extract returns 0/1 for booleans; restore Python bool semantics.
+        allowed=r.get("selection_allowed")
+        selectable=allowed!=0 and r.get("direction") in ("MORE","LESS") and not r.get("tie") and (r.get("direction") in sides if isinstance(sides,list) else str(tier).lower() in ("standard","regular"))
+        rows.append({"ID":key,"Platform":c.get("Platform"),"Line type":tier,"Selectable":selectable,"Created (UTC)":f.get("created_at"),"Start (UTC)":c.get("Start (UTC)"),"Outcome":g.get("outcome","PENDING"),"Grade status":g.get("status"),"Event":f.get("event_id"),"Player":c.get("Player"),"Stat columns":env["market_columns"](c),"Period":c.get("Period") or "fullgame"})
+    kept=standard_playable_rows(rows)
+    byid={r["ID"]:r for r in rows}
+    def sig(r):
+        return (str(r["Event"]),normalized(r["Player"]),tuple(sorted(r["Stat columns"] or [])),str(r["Period"]).lower())
+    keptmap={sig(r):r["ID"] for r in kept}
+    keptids={r["ID"] for r in kept}
+    counts=Counter(); dates={}
+    for key,g,f in records:
+        c=f.get("card") or {}; row=byid.get(key); replacement=None
+        if not row:
+            reason="unique_forecasts dedup or missing forecast"
+            replacement=winners.get(env["market_signature"](c,f.get("event_id"))) if c else None
+        elif str(row["Platform"]).lower()!="prizepicks": reason="platform"
+        elif str(row["Line type"]).lower() not in ("standard","regular"): reason="line type"
+        elif not row["Selectable"]: reason="not selectable"
+        elif not timestamp(row["Created (UTC)"]) or not timestamp(row["Start (UTC)"]) or timestamp(row["Created (UTC)"])>=timestamp(row["Start (UTC)"]): reason="pregame eligibility"
+        elif not row["Event"] or not row["Stat columns"] or not row["Player"]: reason="identity"
+        elif key not in keptids:
+            reason="earliest selectable line per stat"; replacement=keptmap.get(sig(row))
+        elif row["Platform"]!="prizepicks": reason="dashboard exact platform filter"
+        else: reason="visible all dates"
+        counts[reason]+=1
+        print("FILTER_TRACE",json.dumps({"id":key,"player":c.get("Player"),"stat":c.get("Stat"),"line":c.get("Line"),"line_type":c.get("Line Type") or c.get("Line type"),"reason":reason,"retained_id":replacement,"retained_outcome":grades.get(replacement,{}).get("outcome")}),flush=True)
+        event=str(f.get("event_id") or g.get("event_id") or "")
+        start=timestamp(c.get("Start (UTC)"))
+        print("FROZEN_CARD",json.dumps({"id":key,"player":c.get("Player"),"game":c.get("Game"),"start_utc":c.get("Start (UTC)"),"event_id":event,"grade_event_id":g.get("event_id"),"fixture_id":c.get("Fixture ID"),"team":c.get("Team"),"opponent":c.get("Opponent")}),flush=True)
+        if start:
+            day=start.date()
+            for offset in (-1,0,1):
+                d=(day+timedelta(days=offset)).strftime("%Y%m%d")
+                if d not in dates:
+                    try:
+                        data=get_json("https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates="+d+"&limit=100")
+                        dates[d]=[{"id":e.get("id"),"date":e.get("date"),"name":e.get("name"),"teams":[{"id":t.get("team",{}).get("id"),"name":t.get("team",{}).get("displayName"),"abbreviation":t.get("team",{}).get("abbreviation")} for comp in e.get("competitions",[]) for t in comp.get("competitors",[])]} for e in data.get("events",[])]
+                    except Exception as exc: dates[d]={"error":type(exc).__name__}
+                    print("ESPN_SCOREBOARD",json.dumps({"date":d,"events":dates[d]}),flush=True)
+    print("FILTER_SUMMARY",json.dumps(dict(counts)),flush=True)
+    for event in sorted({str(f.get("event_id") or g.get("event_id") or "") for _,g,f in records}):
+        if not event.isdigit(): continue
+        try:
+            data=get_json("https://site.api.espn.com/apis/site/v2/sports/basketball/nba/summary?event="+event)
+            print("EVENT_ROSTER",json.dumps({"event":event,"header":data.get("header"),"players":[{"team":p.get("team",{}).get("displayName"),"athletes":[{"id":a.get("athlete",{}).get("id"),"name":a.get("athlete",{}).get("displayName"),"dnp":a.get("didNotPlay"),"reason":a.get("reason")} for section in p.get("statistics",[]) for a in section.get("athletes",[])]} for p in data.get("boxscore",{}).get("players",[])]}),flush=True)
+        except Exception as exc: print("EVENT_ROSTER_ERROR",event,type(exc).__name__,flush=True)
+
 
 if __name__ == "__main__":
     main()
