@@ -1,4 +1,4 @@
-name: Read-only deferred grading discovery
+name: Dry-run reviewed historical grading deferrals
 on:
   push:
     branches: [audit/deferred-grading-dec08]
@@ -6,85 +6,19 @@ on:
 permissions:
   contents: read
 jobs:
-  discover:
+  validate:
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    env:
-      TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
-      TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: |
-          python - <<'PY'
-          import json, os
-          import urllib.request
-          from urllib.parse import urlparse
-          url = urlparse(os.environ['TURSO_DATABASE_URL'].replace('libsql://', 'https://', 1))
-          assert url.scheme == 'https' and url.hostname.endswith('.turso.io')
-          def query(sql):
-              body = {'requests': [{'type': 'execute', 'stmt': {'sql': sql, 'want_rows': True}}, {'type': 'close'}]}
-              req = urllib.request.Request('https://' + url.netloc + '/v2/pipeline', data=json.dumps(body).encode(), headers={'Authorization': 'Bearer ' + os.environ['TURSO_AUTH_TOKEN'], 'Content-Type': 'application/json'})
-              with urllib.request.urlopen(req, timeout=45) as response:
-                  item = json.load(response)['results'][0]
-              if item['type'] != 'ok':
-                  raise RuntimeError('Turso rejected read-only query')
-              return [[cell.get('value') for cell in row] for row in item['response']['result']['rows']]
-          print('READ_AT', query("SELECT datetime('now')"), flush=True)
-          print('TARGET_INCIDENT', json.dumps(query("""
-              SELECT j.value, json_extract(f.payload,'$.card.Player'), json_extract(f.payload,'$.card.Stat'),
-                     json_extract(f.payload,'$.card.Line'), json_extract(f.payload,'$.event_id'),
-                     json_extract(f.payload,'$.result.player_id'), json_extract(a.payload,'$.reason'),
-                     json_extract(a.payload,'$.deferred_permanently'), g.payload
-              FROM sports_records i JOIN json_each(i.payload,'$.forecast_ids') j
-              LEFT JOIN sports_records f ON f.namespace='forecast' AND f.key=j.value
-              LEFT JOIN sports_records a ON a.namespace='audit_error' AND a.key=j.value
-              LEFT JOIN sports_records g ON g.namespace='grade' AND g.key=j.value
-              WHERE i.namespace='player_grade_error' AND i.key='401909324:3064440'
-              ORDER BY j.value
-          """)), flush=True)
-          rows = query("""
-              SELECT a.key, json_extract(f.payload,'$.card.Player'), json_extract(f.payload,'$.card.Stat'),
-                     json_extract(f.payload,'$.card.Line'), json_extract(f.payload,'$.card."Start (UTC)"'),
-                     json_extract(f.payload,'$.event_id'), json_extract(f.payload,'$.result.direction'),
-                     json_extract(a.payload,'$.first_seen'), json_extract(a.payload,'$.last_attempt'),
-                     json_extract(a.payload,'$.retry_after'), json_extract(a.payload,'$.deferred_permanently'),
-                     json_extract(a.payload,'$.category'), json_extract(a.payload,'$.reason'),
-                     json_extract(g.payload,'$.status'), json_extract(g.payload,'$.outcome'),
-                     json_extract(a.payload,'$.resolved'), a.updated, json_extract(a.payload,'$.incident_key')
-              FROM sports_records a
-              JOIN sports_records f ON f.namespace='forecast' AND f.key=a.key
-              LEFT JOIN sports_records g ON g.namespace='grade' AND g.key=a.key
-              WHERE a.namespace='audit_error'
-                AND COALESCE(json_extract(a.payload,'$.legacy_retired'),0)=0
-                AND (g.key IS NULL OR UPPER(COALESCE(json_extract(g.payload,'$.status'),'')) IN ('DEFERRED','PENDING','RETRY'))
-              ORDER BY a.key
-          """)
-          print('OPEN_AUDIT_COUNT', len(rows), flush=True)
-          for row in rows:
-              print('OPEN_AUDIT_ROW', json.dumps(row), flush=True)
-          print('IDENTITY_INCIDENTS', json.dumps(query("""
-              SELECT key, json_extract(payload,'$.state'), json_extract(payload,'$.reason'),
-                     json_extract(payload,'$.affected_count'), json_extract(payload,'$.forecast_ids'), updated
-              FROM sports_records WHERE namespace='player_grade_error'
-              AND json_extract(payload,'$.state')='identity_review'
-          """)), flush=True)
-          print('DEFERRED_GROUPS', json.dumps(query("""
-              SELECT coalesce(json_extract(a.payload,'$.resolved'),0),
-                     coalesce(json_extract(a.payload,'$.legacy_retired'),0),
-                     coalesce(json_extract(a.payload,'$.deferred_permanently'),0),
-                     f.key IS NOT NULL, g.key IS NOT NULL, count(*)
-              FROM sports_records a LEFT JOIN sports_records f ON f.namespace='forecast' AND f.key=a.key
-              LEFT JOIN sports_records g ON g.namespace='grade' AND g.key=a.key
-              WHERE a.namespace='audit_error'
-              GROUP BY 1,2,3,4,5
-          """)), flush=True)
-          print('GRADE_RETRY_ROWS', json.dumps(query("""
-              SELECT key, json_extract(payload,'$.status'), json_extract(payload,'$.outcome'),
-                     json_extract(payload,'$.retry_after'), updated
-              FROM sports_records WHERE namespace='grade'
-              AND UPPER(COALESCE(json_extract(payload,'$.status'),'')) IN ('DEFERRED','PENDING','RETRY')
-          """)), flush=True)
-          PY
+      - run: python -m pip install requests
+      - name: Dry-run exact five-record cleanup
+        env:
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+        run: python -m scripts.close_historical_grading_deferrals
