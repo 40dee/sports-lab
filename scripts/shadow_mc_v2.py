@@ -1,6 +1,7 @@
-"""Prospective research only. Never capture odds or modify primary forecasts."""
+"""Prospective research only. Read market quotes without modifying primary forecasts."""
 import hashlib
 import json
+import os
 import sys
 from collections import Counter
 import numpy as np
@@ -9,11 +10,13 @@ import requests
 from scripts.game_monte_carlo import get, signature, stamp, query
 from scripts.backtest_mc_v2 import anchors, teams, base_name, full_name, history_count
 from scripts.history_refetch_probe import history_functions
-from scripts.monte_carlo_v2 import simulate_synthetic_pinnacle_fantasy
+from scripts import monte_carlo_v2
+from scripts.mc_v2_oddspapi import fetch_pinnacle_quotes
 from line_edges import saved_quotes
 from scripts.game_monte_carlo import CachedQuoteStore
 
 NS="shadow_mc_v2_forecasts"
+MC_V2_ANCHOR_SOURCE = os.getenv("MC_V2_ANCHOR_SOURCE", monte_carlo_v2.MC_V2_ANCHOR_SOURCE)
 def now(): return pd.Timestamp.now(tz="UTC")
 def emit(kind, **data): print(kind,json.dumps(data,allow_nan=False),flush=True)
 
@@ -22,6 +25,24 @@ def dependency_status(side,m,key,cutoff,start):
     if not m or side not in ("MORE","LESS") or m.get("direction")!=side or m.get("forecast_id")!=key or not cutoff<=stamp(m.get("generated_at"))<start:
         return "missing_mc_v1"
     return None
+
+def oddspapi_anchors(card, quotes, cutoff, forecast_names=None):
+    """Apply the shared Pinnacle matcher and Power Devig once to raw prices."""
+    return anchors(card, quotes, cutoff, forecast_names=forecast_names)
+
+
+def choose_anchors(card, *, live_quotes, cached_quotes, shadow_cutoff, forecast_cutoff,
+                   forecast_names, source):
+    if source == "oddspapi":
+        try:
+            return oddspapi_anchors(card, live_quotes(), shadow_cutoff(), forecast_names), "oddspapi"
+        except ValueError:
+            # Require one complete, unambiguous set from a single provider.
+            pass
+    elif source != "the_odds_api":
+        raise ValueError("unknown MC_V2_ANCHOR_SOURCE")
+    return anchors(card, cached_quotes(), forecast_cutoff, forecast_names=forecast_names), "the_odds_api"
+
 
 def inference(dry_run=False):
     print('Shadow inference started.',flush=True)
@@ -35,7 +56,6 @@ def inference(dry_run=False):
     cards={signature(c):c for c in board.get("v4_rows",[]) if str(c.get("Platform")).lower()=="prizepicks" and c.get("Decoded") and "fantasy" in str(c.get("Stat")).lower() and stamp(c.get("Start (UTC)"))>current}
     if not cards:
         print('Found 0 eligible players. Wrote 0 shadow forecasts.',flush=True);return
-    quotes,_=saved_quotes(CachedQuoteStore(),day)
     env=history_functions()
     cache={}
     def fetch(url,params,*args,**kwargs):
@@ -61,6 +81,24 @@ def inference(dry_run=False):
             if sig in cards and pd.notna(created) and created<current and (sig not in forecasts or created<stamp(forecasts[sig][1]["created_at"])):
                 forecasts[sig]=(key,f)
         last=batch[-1][0]
+    live = None
+    cached = None
+
+    def live_quotes():
+        nonlocal live
+        if live is None:
+            try:
+                live = fetch_pinnacle_quotes((cards[sig] for sig in forecasts), day)
+            except (ValueError, TypeError, KeyError):
+                live = []
+        return live
+
+    def cached_quotes():
+        nonlocal cached
+        if cached is None:
+            cached, _ = saved_quotes(CachedQuoteStore(), day)
+        return cached
+
     counts=Counter()
     for sig,c in cards.items():
         key=None
@@ -74,7 +112,14 @@ def inference(dry_run=False):
             side=r["direction"]
             status=dependency_status(side,m,key,cutoff,start)
             if status: raise ValueError(status)
-            a=anchors(c,quotes,cutoff,forecast_names=identities.get((teams(c["Game"]),c["Start (UTC)"]),{}))
+            # The live quote may postdate the frozen primary forecast, but it
+            # must precede this shadow evaluation and the start of the game.
+            a, anchor_source = choose_anchors(
+                c, live_quotes=live_quotes, cached_quotes=cached_quotes,
+                shadow_cutoff=now, forecast_cutoff=cutoff,
+                forecast_names=identities.get((teams(c["Game"]),c["Start (UTC)"]),{}),
+                source=MC_V2_ANCHOR_SOURCE,
+            )
             history=r["games"]
             if isinstance(history,dict):history=get("source",history["source_ref"])["data"]
             if isinstance(history,str):history=json.loads(history)
@@ -84,10 +129,10 @@ def inference(dry_run=False):
             h=env["fetch_player_history"](pid,c["Player"],season=f["season"])
             if h.attrs.get("history_warnings") or set(h.PLAYER_ID.astype(str))!={pid}:raise ValueError("history validation failed")
             if history_count(h,cutoff)<30:raise ValueError("requires 30 appearances")
-            v=simulate_synthetic_pinnacle_fantasy(None,cutoff,a,float(c["Line"]),side,int(hashlib.sha256(key.encode()).hexdigest()[:16],16),history_override=h)
+            v=monte_carlo_v2.simulate_synthetic_pinnacle_fantasy(None,cutoff,a,float(c["Line"]),side,int(hashlib.sha256(key.encode()).hexdigest()[:16],16),history_override=h)
             calculated=now()
             if calculated>=start:raise ValueError("game started during simulation")
-            common=dict(forecast_id=key,player_id=pid,stat_type=c["Stat"],line=float(c["Line"]),direction=side,calculated_at=calculated.isoformat(),start=start.isoformat(),day=day,forecast_created=cutoff.isoformat(),anchors=a,devig_method="power",analytical=float(m["analytical_calibrated"]),mc_v1=float(m["simulated_probability"]),history_games=30,history_provenance="prospective ESPN fetch",model_version="mc-v2-shadow-v1")
+            common=dict(forecast_id=key,player_id=pid,stat_type=c["Stat"],line=float(c["Line"]),direction=side,calculated_at=calculated.isoformat(),start=start.isoformat(),day=day,forecast_created=cutoff.isoformat(),anchors=a,anchor_source=anchor_source,devig_method="power",analytical=float(m["analytical_calibrated"]),mc_v1=float(m["simulated_probability"]),history_games=30,history_provenance="prospective ESPN fetch",model_version="mc-v2-shadow-v1")
             args=[]
             for variant in ("A","B"):
                 engine="V2-"+variant

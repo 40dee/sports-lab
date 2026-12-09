@@ -6,6 +6,8 @@ from scipy.stats import poisson
 
 from power_devig import power_devig
 
+MC_V2_ANCHOR_SOURCE = "oddspapi"
+
 STATS = ["PTS","REB","AST","STL","BLK","TOV"]
 WEIGHTS = np.array([1,1.2,1.5,3,3,-1])
 RUNS = 10000
