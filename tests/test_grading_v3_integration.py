@@ -136,8 +136,8 @@ def test_frozen_mc_v1_direction_is_displayed_and_graded():
     wf.e["st"] = SimpleNamespace(session_state={})
     wf.event_for = lambda _: ({"id": "0"}, {"status": {"type": {"state": "pre"}}})
     wf.record_paper_forecast = Mock()
-    card = dict(store.items("forecast")[0][1]["card"], Stat="Assists", Line=12.5,
-                **{"Start (UTC)": "2100-01-01T00:00:00Z", "Period": "result", "Stat Key": ["AST"]})
+    card = dict(store.items("forecast")[0][1]["card"], Stat="3 Point FG", Line=12.5,
+                **{"Start (UTC)": "2100-01-01T00:00:00Z", "Period": "result", "Stat Key": ["FG3M"]})
     history = [
         {"GAME_ID": str(i), "GAME_DATE": f"2026-01-0{i+1}", "SEASON": "2025-26",
          "MIN": 30, "PTS": 15, "REB": 5, "AST": 1, "FG3M": 1, "STL": 1, "BLK": 0, "TOV": 1}
@@ -158,7 +158,7 @@ def test_frozen_mc_v1_direction_is_displayed_and_graded():
     # Advance the fixture in the grading input while keeping the saved model result.
     due = dict(frozen, created_at="2026-01-09T00:00:00Z",
                card=dict(card, **{"Start (UTC)": "2026-01-10T00:00:00Z"}))
-    summary["boxscore"] = {"players": [{"statistics": [{"labels": ["MIN", "AST"],
+    summary["boxscore"] = {"players": [{"statistics": [{"labels": ["MIN", "FG3M"],
         "athletes": [{"athlete": {"id": "0"}, "stats": ["30", "4"]}]}]}]}
     assert e["grade"](wf, selected_records=[(frozen["id"], due)])["graded"] == 1
     assert store.get("grade", frozen["id"])["outcome"] == "WIN"
