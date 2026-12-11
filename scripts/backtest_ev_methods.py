@@ -1,9 +1,7 @@
 """Read-only matched-cohort EV research; no provider calls or production writes."""
 from audit_ev_thresholds import *
-from line_edges import stamp
+from line_edges import poisson_shift as shifted, stamp
 from market_compare import sharp_weighted_market, matchup_key
-from scipy.stats import poisson
-from scipy.optimize import brentq
 from team_normalization import normalize_team
 from result_scopes import normalized
 from statistics import mean
@@ -14,20 +12,6 @@ def finite(x):
         x=float(x)
         return x if math.isfinite(x) else None
     except (ValueError,TypeError):return None
-
-def conditional(mu,line):
-    k=math.floor(line)
-    push=float(poisson.pmf(k,mu)) if line==k else 0.
-    win=float(poisson.sf(k,mu))
-    loss=float(poisson.cdf(k-1 if line==k else k,mu))
-    return win/(win+loss) if win+loss>0 else None,push
-
-def shifted(p,source,target):
-    if not 0<p<1 or min(source,target)<0:return None
-    try:
-        mu=brentq(lambda m:conditional(m,source)[0]-p,1e-8,500)
-        return conditional(mu,target)
-    except (ValueError,TypeError,ZeroDivisionError):return None
 
 def pin(m):
     if not isinstance(m,dict) or m.get("match_method")!="teams-time-player-stat-period-line":return None

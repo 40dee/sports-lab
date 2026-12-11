@@ -1,36 +1,15 @@
-name: Isolated MC V2 shadow launcher
-on:
-  workflow_call:
-    inputs:
-      after_board_pull:
-        type: boolean
-        required: true
-    secrets:
-      TURSO_DATABASE_URL:
-        required: true
-      TURSO_AUTH_TOKEN:
-        required: true
-      ODDSPAPI_KEY:
-        required: false
-  workflow_dispatch:
-    inputs:
-      dry_run:
-        type: boolean
-        default: true
+name: MC V2 historical settlement report
+on: workflow_dispatch
 permissions:
   contents: read
-concurrency:
-  group: mc-v2-shadow-manual
-  cancel-in-progress: false
 jobs:
-  shadow:
-    if: ${{ github.ref == 'refs/heads/main' }}
+  settlement:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
       TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
       TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
-      DRY_RUN: ${{ !inputs.after_board_pull && inputs.dry_run }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -39,45 +18,5 @@ jobs:
         with:
           python-version: '3.12'
           cache: pip
-      - run: pip install -r requirements.txt
-      - name: Check saved board revision
-        id: revision
-        run: |
-          python - <<'PY'
-          import os
-          import pandas as pd
-          from scripts.game_monte_carlo import get
-          board = get("board", "board") or {}
-          revision = str(board.get("v4_scan_at") or "")
-          stamp = pd.to_datetime(revision, utc=True, errors="coerce")
-          current = pd.Timestamp.now(tz="UTC")
-          due = pd.notna(stamp) and stamp.tz_convert("America/Los_Angeles").date() == current.tz_convert("America/Los_Angeles").date()
-          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
-              f.write("due=" + str(bool(due)).lower() + "\n")
-              f.write("revision=" + revision + "\n")
-          PY
-      - name: Saved-board shadow only
-        if: ${{ !inputs.after_board_pull || steps.revision.outputs.due == 'true' }}
-        env:
-          BOARD_REVISION: ${{ steps.revision.outputs.revision }}
-          ODDSPAPI_KEY: ${{ secrets.ODDSPAPI_KEY }}
-        run: |
-          if [ -z "$ODDSPAPI_KEY" ]; then
-            echo "::warning::ODDSPAPI_KEY is missing. The shadow worker will try saved The Odds API quotes."
-          fi
-          if [ "$DRY_RUN" = "true" ]; then
-            python -m scripts.shadow_mc_v2 --dry-run --strict
-          else
-            python -m scripts.shadow_mc_v2 --strict
-            python - <<'PY'
-          import os, json
-          from datetime import datetime, timezone
-          from scripts.game_monte_carlo import query
-          revision = os.environ["BOARD_REVISION"]
-          if revision:
-              query("INSERT INTO sports_records(namespace,key,payload,updated) VALUES(?,?,?,?) ON CONFLICT(namespace,key) DO UPDATE SET payload=excluded.payload,updated=excluded.updated", ("maintenance","mc_v2_board_revision",json.dumps({"revision":revision}),datetime.now(timezone.utc).isoformat()))
-          PY
-          fi
-      - name: Read-only settlement comparison
-        if: ${{ !inputs.after_board_pull }}
-        run: python -m scripts.shadow_mc_v2 --settle --strict
+      - run: python -m pip install -r requirements.txt
+      - run: python -m scripts.shadow_mc_v2 --settle --strict

@@ -11286,10 +11286,6 @@ if '--auto-board' in sys.argv:
             with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
                 output.write('new_board=' + str(bool(after_scan and after_scan != before_scan)).lower() + '\n')
         print(encode(report))
-        try:
-            print('SHADOW_HYBRID',encode(shadow_capture(workflow)),flush=True)
-        except Exception as error:
-            print('::warning::Shadow capture failed: '+type(error).__name__+(' missing name: '+str(error.name) if isinstance(error,NameError) else ''),flush=True)
         coverage = report.get('coverage') or {}
         if report.get('feed_partial') or report.get('fantasy_partial'):
             print('::warning::Provider feed is incomplete. A successful worker run does not confirm full slate coverage.', flush=True)
@@ -11325,16 +11321,6 @@ if "--maintenance" in sys.argv:
         raise SystemExit("Permanent database unavailable; maintenance skipped without changing saved data.")
 
     _report = run_audit_worker(workflow)
-    changed = any((_report.get("grading") or {}).get(k, 0) for k in
-                  ("graded", "DNP", "ties", "passes", "late_excluded"))
-    shadow_pending = workflow_store.get("maintenance", "shadow_pending")
-    if changed or shadow_pending:
-        workflow_store.put("maintenance", "shadow_pending", True)
-        try:
-            print("SHADOW_SETTLEMENT",encode(shadow_worker_settlement(workflow_store)),flush=True)
-            workflow_store.put("maintenance", "shadow_pending", False)
-        except Exception as error:
-            print("::warning::Shadow settlement audit failed: "+type(error).__name__,flush=True)
     print({
         "run_at": _report["run_at"],
         "grading": _report["grading"],
@@ -12159,6 +12145,44 @@ def is_fantasy_plays_view():
     return st.session_state.get('plays_clean_stat') == 'Fantasy' or selected.get('mc_v1_shadow', False)
 
 
+def render_experimental_moved_lines(rows, saved_rows, health, blocked_news, reference):
+    from line_edges import experimental_moved_line
+    from market_compare import matchup_key
+    from team_normalization import normalize_team
+
+    st.caption("Experimental Pinnacle estimate for Standard PTS and PRA. "
+               "Hit probability is conditional on no push.")
+    games = {}
+    for quote in rows + saved_rows:
+        games.setdefault(matchup_key(quote.get('Game'), normalize_team), []).append(quote)
+    picks = {}
+    for card in rows:
+        if (not card.get('Decoded') or not today_pregame(card.get('Start (UTC)'), reference)
+                or card.get('Player') in blocked_news
+                or (health.get('players', {}).get(player_health_key(card)) or {}).get('blocked')):
+            continue
+        game = matchup_key(card.get('Game'), normalize_team)
+        estimate = experimental_moved_line(
+            card, games.get(game, []), reference, engine_no_vig,
+            market_columns(card), pick_offered_sides(card),
+        )
+        if estimate:
+            picks[market_signature(card)] = {
+                'Player': ui_name(card['Player']), 'Game': card['Game'],
+                'Stat': ui_stat(card), 'Side': estimate['side'],
+                'PrizePicks line': float(card['Line']), 'Pinnacle line': estimate['book_line'],
+                'Hit if no push': estimate['probability'], 'Push': estimate['push'],
+            }
+    if not picks:
+        st.info('No upcoming Standard PTS or PRA lines meet the experimental threshold.')
+        return
+    frame = pd.DataFrame(list(picks.values())).sort_values('Hit if no push', ascending=False)
+    st.dataframe(frame, hide_index=True, width='stretch', column_config={
+        'Hit if no push': st.column_config.NumberColumn(format='percent'),
+        'Push': st.column_config.NumberColumn(format='percent'),
+    })
+
+
 def ui_board(page):
     # Browsing renders saved forecasts only; worker controls live in Settings.
     rows = st.session_state.get('v4_rows', [])
@@ -12202,7 +12226,11 @@ def ui_board(page):
     if page=='Plays':
         board_choice=st.segmented_control('Board',['Model picks','All props'],default='Model picks',key='plays_clean_board',width='stretch') or 'Model picks'
         view='Top plays' if board_choice=='Model picks' else 'All props'
-        market_choice=st.segmented_control('Market',['All','Sharp aligned','Sharp 54%+'],default='All',key='plays_clean_market',width='stretch') or 'All'
+        market_choice=st.segmented_control('Market',['All','Sharp aligned','Sharp 54%+','Moved-Line +EV'],default='All',key='plays_clean_market',width='stretch') or 'All'
+        if market_choice == 'Moved-Line +EV':
+            render_experimental_moved_lines(rows, st.session_state.get('_ui_saved_quote_rows', []),
+                                            health, blocked_news, reference)
+            return
         market_filter={'All':'All','Sharp aligned':'✓ Sharp aligned (53.5%+)','Sharp 54%+':'🔥 Sharp +EV (54%+)'}[market_choice]
     stat_choice=st.segmented_control('Stat',['All','PTS','REB','AST','PRA','3PM','Fantasy'],default='All',key='plays_clean_stat',width='stretch') or 'All'
     stat={'PTS':'Points','REB':'Rebounds','AST':'Assists','Fantasy':'Fantasy Score'}.get(stat_choice,stat_choice)

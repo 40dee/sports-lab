@@ -46,8 +46,11 @@ def choose_anchors(card, *, live_quotes, cached_quotes, shadow_cutoff, forecast_
 
 
 def inference(dry_run=False):
-    print('Shadow inference started.',flush=True)
-    players=set(); written=0
+    if not dry_run:
+        emit("MC_V2_SHADOW_SKIP", reason="new shadow predictions disabled")
+        return
+    print('Shadow dry run started.',flush=True)
+    players=set()
     current=now()
     day=current.tz_convert("America/Los_Angeles").date().isoformat()
     board=get("board","board") or {}
@@ -135,31 +138,14 @@ def inference(dry_run=False):
             v=monte_carlo_v2.simulate_synthetic_pinnacle_fantasy(None,cutoff,a,float(c["Line"]),side,int(hashlib.sha256(key.encode()).hexdigest()[:16],16),history_override=h)
             calculated=now()
             if calculated>=start:raise ValueError("game started during simulation")
-            common=dict(forecast_id=key,player_id=pid,stat_type=c["Stat"],line=float(c["Line"]),direction=side,calculated_at=calculated.isoformat(),start=start.isoformat(),day=day,forecast_created=cutoff.isoformat(),anchors=a,anchor_source=anchor_source,devig_method="power",analytical=float(m["analytical_calibrated"]),mc_v1=float(m["simulated_probability"]),history_games=30,history_provenance="prospective ESPN fetch",model_version="mc-v2-shadow-v1")
-            args=[]
-            for variant in ("A","B"):
-                engine="V2-"+variant
-                row=dict(common,engine_id=engine,probability=v[variant])
-                args.extend((NS,engine+":"+key,json.dumps(row,allow_nan=False),calculated.isoformat()))
-            if now()>=start:raise ValueError("game started before write")
             players.add(pid)
             counts["eligible_pairs"]+=1
-            if dry_run:
-                emit("MC_V2_SHADOW_DRY_RUN",forecast_id=key,player_id=pid,anchor_source=anchor_source,probability_A=v["A"],probability_B=v["B"])
-                continue
-            before={engine:get(NS,engine+":"+key) for engine in ("V2-A","V2-B")}
-            if now()>=start:raise ValueError("game started before write")
-            query("INSERT INTO sports_records(namespace,key,payload,updated) VALUES(?,?,?,?),(?,?,?,?) ON CONFLICT(namespace,key) DO NOTHING",tuple(args))
-            for engine in ("V2-A","V2-B"):
-                saved=get(NS,engine+":"+key)
-                if not saved:raise RuntimeError("shadow readback missing")
-                if before[engine] is None and saved.get("calculated_at")==calculated.isoformat():written+=1
-            counts["paired_write_attempts"]+=1
+            emit("MC_V2_SHADOW_DRY_RUN",forecast_id=key,player_id=pid,anchor_source=anchor_source,probability_A=v["A"],probability_B=v["B"])
         except Exception as exc:
             counts["excluded"]+=1
             emit("MC_V2_SHADOW_EXCLUSION",forecast_id=key,player=c.get("Player"),reason=str(exc) if isinstance(exc,ValueError) else type(exc).__name__)
-    emit("MC_V2_SHADOW",day=day,candidates=len(cards),counts=dict(counts),dry_run=dry_run,eligible_players=len(players),verified_new_records=written)
-    print(f"Found {len(players)} eligible players. Wrote {written} shadow forecasts.",flush=True)
+    emit("MC_V2_SHADOW",day=day,candidates=len(cards),counts=dict(counts),dry_run=dry_run,eligible_players=len(players),verified_new_records=0)
+    print(f"Found {len(players)} eligible players. Wrote 0 shadow forecasts.",flush=True)
 
 def settlement():
     # Existing V3 grades are authoritative; never regrade or write outcomes.

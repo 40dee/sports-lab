@@ -159,3 +159,90 @@ def detect(card, result, rows, compare, offered, columns, fantasy=False):
     prices=[b['over_price' if side=='MORE' else 'under_price'] for b in books]
     price=price if all(v<0 for v in prices) or all(v>0 for v in prices) else None
     return {'side':side,'probability':probability,'book_line':line,'pp_line':pp,'book_count':len(books),'price':price,'spread':spread,'books':books,'method':method}
+
+
+def poisson_outcomes(mean, line):
+    """Return the MORE, LESS and push probabilities at a count threshold."""
+    from scipy.stats import poisson
+
+    threshold = math.floor(line)
+    integer_line = line == threshold
+    return (float(poisson.sf(threshold, mean)),
+            float(poisson.cdf(threshold - int(integer_line), mean)),
+            float(poisson.pmf(threshold, mean)) if integer_line else 0.0)
+
+
+def poisson_shift(book_more, book_line, target_line):
+    """Fit the Pinnacle no-push probability, then evaluate the target line."""
+    from scipy.optimize import brentq
+
+    def difference(mean):
+        more, less, _ = poisson_outcomes(mean, book_line)
+        return more / (more + less) - book_more
+
+    if not 0 < book_more < 1:
+        return None
+    try:
+        mean = brentq(difference, 1e-8, 500)
+    except (ValueError, ZeroDivisionError):
+        return None
+    more, less, push = poisson_outcomes(mean, target_line)
+    return (more / (more + less), push) if more + less else None
+
+
+def experimental_moved_line(card, rows, reference, compare, columns, offered):
+    """Evaluate a verified Pinnacle neighbor, keeping production edge screens separate."""
+    if (str(card.get('Platform', '')).lower() != 'prizepicks'
+            or str(card.get('Line Type', '')).strip().lower() not in ('standard', 'regular')
+            or frozenset(columns or ()) not in ({'PTS'}, {'PTS', 'REB', 'AST'})
+            or not offered):
+        return None
+    start = stamp(card.get('Start (UTC)'))
+    if not start or reference >= start:
+        return None
+    try:
+        line = float(card['Line'])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not math.isfinite(line) or line <= 0:
+        return None
+
+    quotes = []
+    peers = []
+    for row in rows + (card.get('Sportsbook Quotes') or []):
+        platform = str(row.get('Platform', '')).lower()
+        if platform == 'prizepicks':
+            peers.append(row)
+        if platform != 'pinnacle':
+            continue
+        observed = stamp(row.get('Odds checked (UTC)'))
+        captured = stamp(row.get('Provider fetched at'))
+        if not observed or not captured or max(observed, captured) > reference:
+            continue
+        try:
+            neighbor = float(row['Line'])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if neighbor > 0 and 0 < abs(neighbor - line) <= 1.0:
+            quotes.append(row)
+
+    source_card = dict(card, **{'Sportsbook Quotes': []})
+    options = [
+        (neighbor, book)
+        for neighbor, books in candidate_pairs(source_card, quotes, lambda c, q: compare(c, q + peers))
+        for book in books if book['book'] == 'pinnacle'
+    ]
+    if not options:
+        return None
+    neighbor, book = min(options, key=lambda pair: (
+        abs(pair[0] - line), -stamp(pair[1]['captured_at']).timestamp(), pair[0],
+    ))
+    estimated = poisson_shift(book['more'], neighbor, line)
+    if estimated is None:
+        return None
+    more, push = estimated
+    probabilities = {'MORE': more, 'LESS': 1 - more}
+    side = max(offered, key=probabilities.__getitem__)
+    if probabilities[side] <= .54:
+        return None
+    return {'side': side, 'book_line': neighbor, 'probability': probabilities[side], 'push': push}
