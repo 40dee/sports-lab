@@ -280,7 +280,6 @@ class ProvenEdgesTests(unittest.TestCase):
  def test_mc_v1_allowlist_and_offered_sides(self):
   for stat, keys in (
       ('3 Point FG', ['FG3M']), ('Fantasy Score', ['PTS', 'AST', 'REB', 'STL', 'BLK', 'TOV']),
-      ('Assists', ['AST']), ('Points + Rebounds + Assists', ['PTS', 'REB', 'AST']),
   ):
    card = {'Stat': stat, 'Stat Key': keys, 'Period': 'result', 'Platform': 'prizepicks',
            'Line Type': 'Standard', 'Available Sides': ['MORE', 'LESS']}
@@ -291,7 +290,10 @@ class ProvenEdgesTests(unittest.TestCase):
    self.assertIsNone(evidence(dict(card, **{'Line Type': 'Goblin'}), result))
    self.assertIsNone(evidence(card, dict(result, forecast_model=None)))
    self.assertIsNone(evidence(card, dict(result, direction='PASS')))
-  self.assertIsNone(evidence(dict(card, Stat='Points', **{'Stat Key': ['PTS']}), result))
+  for stat, keys in (('Points', ['PTS']), ('Rebounds', ['REB']), ('Assists', ['AST']),
+                     ('Points + Rebounds + Assists', ['PTS', 'REB', 'AST']),
+                     ('Steals', ['STL']), ('Blocks', ['BLK']), ('Turnovers', ['TOV'])):
+   self.assertIsNone(evidence(dict(card, Stat=stat, **{'Stat Key': keys}), result))
 
  def test_same_game_same_stat_rejected(self):
   pool,_=env['combo_pool'](populated(4),REF)
