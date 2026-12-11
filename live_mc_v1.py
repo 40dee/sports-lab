@@ -12,7 +12,7 @@ def stat_group(card, columns, fantasy_weights):
         return None
     if fantasy_weights:
         return "fantasy"
-    groups = {("AST",): "assists", ("FG3M",): "3pm", ("AST", "PTS", "REB"): "pra"}
+    groups = {("FG3M",): "3pm"}
     return groups.get(tuple(sorted(columns or ())))
 
 
