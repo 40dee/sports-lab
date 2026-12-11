@@ -1,5 +1,6 @@
 """Read-only saved-board EV audit. No app startup, provider calls or writes."""
 import ast
+import argparse
 import hashlib
 import json
 import math
@@ -63,7 +64,9 @@ def main():
     e=load_helpers()
     now=datetime.now(timezone.utc)
     tz=ZoneInfo("America/Los_Angeles")
-    day=now.astimezone(tz).date()
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("date", nargs="?", default=now.astimezone(tz).date().isoformat())
+    day=datetime.strptime(parser.parse_args().date,"%Y-%m-%d").date()
     start=datetime.combine(day,datetime.min.time(),tz).astimezone(timezone.utc)
     end=datetime.combine(day+timedelta(days=1),datetime.min.time(),tz).astimezone(timezone.utc)
     data=query("SELECT payload,updated FROM sports_records WHERE namespace='board' AND key='board'")
