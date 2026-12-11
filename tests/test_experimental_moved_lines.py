@@ -6,7 +6,9 @@ import pytest
 
 from line_edges import experimental_moved_line, poisson_outcomes, poisson_shift, stamp
 from market_compare import compare_no_vig
+from model_comparison import summarize
 from scripts.shadow_mc_v2 import inference
+from test_combo_regression import Memory, env
 
 
 def test_integer_poisson_uses_both_non_push_tails():
@@ -72,3 +74,51 @@ def test_shadow_production_jobs_no_longer_start_prediction_writers():
         source = Path(f'.github/workflows/{workflow}.yml').read_text()
         assert 'shadow-cron-launcher' not in source
         assert 'scripts/game_monte_carlo.py' in source
+
+
+def test_moved_line_tracking_freezes_first_pick_and_grades_its_own_direction():
+    source = Path('app.py').read_text()
+    nodes = [node for node in ast.parse(source).body if isinstance(node, ast.FunctionDef)
+             and node.name in ('track_moved_line_pick', 'moved_line_results')]
+    namespace = dict(env, combo_clock=lambda: stamp('2026-12-12T06:00:00Z'))
+    exec(compile(ast.Module(body=nodes, type_ignores=[]), 'app.py', 'exec'), namespace)
+    track = namespace['track_moved_line_pick']
+    signature = namespace['market_signature']
+    store = Memory()
+    reference = stamp('2026-12-11T23:05:00Z')
+    points = {'Platform': 'prizepicks', 'Player': 'Player One', 'Fixture ID': 'fixture',
+              'Game': 'Atlanta Hawks vs Boston Celtics', 'Start (UTC)': '2026-12-12T01:00:00Z',
+              'Period': 'result', 'Line Type': 'Standard', 'Line': 20, 'Stat Key': ['PTS'], 'Stat': 'Points'}
+    pick = {'PrizePicks line': 20., 'Pinnacle line': 21., 'Hit if no push': .6, 'Side': 'MORE'}
+    track(store, signature(points), points, pick, {'id': 'points', 'event_id': 'game'}, reference)
+    track(store, signature(points), points, dict(pick, Side='LESS'), {}, reference)
+    saved = store.items('moved_line_tracker')
+    assert len(saved) == 1
+    observation = saved[0][1]
+    assert {key: observation[key] for key in ('forecast_id', 'player', 'stat', 'prizepicks_line',
+                                              'pinnacle_line', 'probability', 'timestamp', 'direction')} == {
+        'forecast_id': 'points', 'player': 'Player One', 'stat': 'PTS', 'prizepicks_line': 20.,
+        'pinnacle_line': 21., 'probability': .6, 'timestamp': reference.isoformat(), 'direction': 'MORE',
+    }
+    store.put('grade', 'points', {'status': 'FINAL', 'outcome': 'LOSS', 'actual': 23, 'event_id': 'game'})
+
+    # A production forecast saved after the pick can still supply the verified actual.
+    pra = dict(points, **{'Stat Key': ['PTS', 'REB', 'AST']})
+    track(store, signature(pra), pra, dict(pick, Side='LESS'), {}, reference)
+    store.put('forecast', 'pra', {'id': 'pra', 'card': pra, 'created_at': reference.isoformat(), 'event_id': 'game'})
+    store.put('grade', 'pra', {'status': 'FINAL', 'outcome': 'WIN', 'actual': 22, 'event_id': 'game'})
+
+    for player, actual in [('Push', 20), ('Pending', None)]:
+        card = dict(points, Player=player)
+        track(store, signature(card), card, pick, {'id': player, 'event_id': 'game'}, reference)
+        if actual is not None:
+            store.put('grade', player, {'status': 'FINAL', 'outcome': 'TIE', 'actual': actual})
+
+    frame = namespace['moved_line_results'](store)
+    assert frame['Outcome'].tolist() == ['Win', 'Loss', 'Excluded', 'Pending']
+    summary = summarize(frame)
+    assert summary['Accuracy'] == .5
+    assert summary['Brier'] == pytest.approx(.26)
+    assert summary['Settled'] == 2
+    assert summary['MORE wins'] == summary['LESS losses'] == summary['Tie'] == summary['Pending'] == 1
+    assert len(store.items('grade')) == 3

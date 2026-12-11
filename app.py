@@ -5461,18 +5461,92 @@ def shadow_capture(wf):
             skip(card,reason)
     return counts
 
+def moved_line_results(store):
+    records = list(store.items('moved_line_tracker'))
+    grades = dict(store.items('grade')) if records else {}
+    forecast_indexes = {}
+    reference = combo_clock()
+    rows = []
+    for _, pick in records:
+        card = pick['card']
+        start = utc_timestamp(card.get('Start (UTC)'))
+        direction = pick['direction']
+        probability = pick['probability']
+        grade = grades.get(pick['forecast_id']) or {}
+        event_id = pick.get('event_id')
+        if not grade and not event_id and pd.notna(start) and start <= reference:
+            # Forecast preparation may have happened after the filter was opened.
+            day = slate_day(start)
+            if day not in forecast_indexes:
+                reader = getattr(store, 'coverage_forecast_items', None)
+                forecasts = reader(day) if callable(reader) else store.items('forecast')
+                forecast_indexes[day] = forecast_index(forecasts)
+            frozen = saved_prediction(forecast_indexes[day], card) or {}
+            event_id = frozen.get('event_id')
+            grade = grades.get(frozen.get('id')) or {}
+
+        outcome, exclusion = 'Pending', ''
+        if event_id and grade.get('event_id') and str(grade['event_id']) != str(event_id):
+            grade = {}
+        if grade.get('status') == 'FINAL':
+            actual = ui_number(grade.get('actual'))
+            if actual is not None:
+                line = pick['prizepicks_line']
+                if abs(actual - line) < 1e-9:
+                    outcome, exclusion = 'Excluded', 'Tie'
+                else:
+                    outcome = 'Win' if (actual > line) == (direction == 'MORE') else 'Loss'
+        elif grade.get('status') == 'DNP':
+            outcome, exclusion = 'Excluded', 'DNP'
+        elif grade.get('status') == 'EXCLUDED' and grade.get('outcome') == 'EXCLUDED_INSUFFICIENT_EVIDENCE':
+            outcome, exclusion = 'Excluded', 'Insufficient evidence'
+        rows.append({'Stat': pick['stat'], 'Direction': direction, 'Probability': probability,
+                     'Raw': probability, 'Outcome': outcome, 'Exclusion': exclusion})
+    return pd.DataFrame(rows, columns=['Stat', 'Direction', 'Probability', 'Raw', 'Outcome', 'Exclusion'])
+
+
+def render_moved_line_performance(store, st):
+    from model_comparison import summarize
+
+    st.markdown('#### Moved-Line Performance')
+    st.caption('Tracks plays first shown in Moved-Line +EV before tipoff. Accuracy and Brier use settled wins and losses.')
+    frame = moved_line_results(store)
+    overall = summarize(frame)
+    render_compact_result_summary(st, overall['Wins'], overall['Losses'], overall['Brier'], overall['Tie'])
+    st.caption(f"{overall['Pending']} awaiting a verified result · {overall['Excluded'] - overall['Tie']} other exclusions")
+    if frame.empty:
+        st.info('No Moved-Line plays have been tracked yet.')
+
+    for heading, column, labels in [('MORE vs LESS', 'Direction', ('MORE', 'LESS')),
+                                     ('PRA vs PTS', 'Stat', ('PRA', 'PTS'))]:
+        st.markdown(f'##### {heading}')
+        breakdown = []
+        for label in labels:
+            summary = summarize(frame[frame[column].eq(label)])
+            accuracy = summary['Accuracy']
+            brier = summary['Brier']
+            breakdown.append({column: label, 'Settled picks': summary['Settled'],
+                              'Wins': summary['Wins'], 'Losses': summary['Losses'],
+                              'Accuracy': f'{accuracy:.1%}' if accuracy is not None else '—',
+                              'Brier score': f'{brier:.3f}' if brier is not None else '—'})
+        st.dataframe(breakdown, hide_index=True, width='stretch')
+
+
 def render_results_dashboard(wf, st, audit_mode=False):
     if audit_mode:
         results_view = 'Audits'
     else:
         st.markdown('### Results')
         st.caption('Standard playable PrizePicks predictions. Grading diagnostics are in Settings.')
-        if st.session_state.get('results_view_tabs') not in (None, 'Overview', 'Sharp +EV'):
+        if st.session_state.get('results_view_tabs') not in (None, 'Overview', 'Sharp +EV', 'Moved-Line Performance'):
             st.session_state.pop('results_view_tabs', None)
         results_view = st.segmented_control(
-            'Results view', ['Overview', 'Sharp +EV'],
+            'Results view', ['Overview', 'Sharp +EV', 'Moved-Line Performance'],
             default='Overview', key='results_view_tabs',
             label_visibility='collapsed', width='stretch') or 'Overview'
+        if results_view == 'Moved-Line Performance':
+            render_moved_line_performance(wf.store, st)
+            return
     research = wf.research_rows()
     if not research:
         st.info('No saved forecasts loaded. Restore a full workspace backup in Settings.')
@@ -12110,7 +12184,25 @@ def is_fantasy_plays_view():
     return st.session_state.get('plays_clean_stat') == 'Fantasy' or selected.get('mc_v1_shadow', False)
 
 
-def render_experimental_moved_lines(rows, saved_rows, health, blocked_news, reference):
+def track_moved_line_pick(store, signature, card, pick, frozen, reference):
+    # Price and direction changes must not count the same market as a new pick.
+    key = hashlib.sha256(encode(signature).encode()).hexdigest()
+    store.put('moved_line_tracker', key, {
+        'forecast_id': frozen.get('id') or identity(card),
+        'event_id': frozen.get('event_id'),
+        'player': card['Player'],
+        'stat': 'PRA' if set(market_columns(card)) == {'PTS', 'REB', 'AST'} else 'PTS',
+        'prizepicks_line': pick['PrizePicks line'],
+        'pinnacle_line': pick['Pinnacle line'],
+        'probability': pick['Hit if no push'],
+        'timestamp': reference.isoformat(),
+        'direction': pick['Side'],
+        'card': {field: card.get(field) for field in ('Fixture ID', 'Platform', 'Player', 'Stat Key',
+                 'Period', 'Line', 'Line Type', 'Game', 'Start (UTC)', 'Stat')},
+    }, immutable=True)
+
+
+def render_experimental_moved_lines(rows, saved_rows, health, blocked_news, reference, store, forecasts):
     from line_edges import experimental_moved_line
     from market_compare import matchup_key
     from team_normalization import normalize_team
@@ -12132,16 +12224,27 @@ def render_experimental_moved_lines(rows, saved_rows, health, blocked_news, refe
             market_columns(card), pick_offered_sides(card),
         )
         if estimate:
-            picks[market_signature(card)] = {
+            picks[market_signature(card)] = (card, {
                 'Player': ui_name(card['Player']), 'Game': card['Game'],
                 'Stat': ui_stat(card), 'Side': estimate['side'],
                 'PrizePicks line': float(card['Line']), 'Pinnacle line': estimate['book_line'],
                 'Hit if no push': estimate['probability'], 'Push': estimate['push'],
-            }
+            })
     if not picks:
         st.info('No upcoming Standard PTS or PRA lines meet the experimental threshold.')
         return
-    frame = pd.DataFrame(list(picks.values())).sort_values('Hit if no push', ascending=False)
+    if getattr(store, 'offline', False):
+        st.warning('Moved-Line picks cannot be tracked while database access is offline.')
+    else:
+        tracking_failed = False
+        for signature, (card, pick) in picks.items():
+            try:
+                track_moved_line_pick(store, signature, card, pick, saved_prediction(forecasts, card) or {}, reference)
+            except Exception:
+                tracking_failed = True
+        if tracking_failed:
+            st.warning('Some Moved-Line picks could not be saved for tracking. Reopen this view to retry.')
+    frame = pd.DataFrame([pick for _, pick in picks.values()]).sort_values('Hit if no push', ascending=False)
     st.dataframe(frame, hide_index=True, width='stretch', column_config={
         'Hit if no push': st.column_config.NumberColumn(format='percent'),
         'Push': st.column_config.NumberColumn(format='percent'),
@@ -12194,7 +12297,7 @@ def ui_board(page):
         market_choice=st.segmented_control('Market',['All','Sharp aligned','Sharp 54%+','Moved-Line +EV'],default='All',key='plays_clean_market',width='stretch') or 'All'
         if market_choice == 'Moved-Line +EV':
             render_experimental_moved_lines(rows, st.session_state.get('_ui_saved_quote_rows', []),
-                                            health, blocked_news, reference)
+                                            health, blocked_news, reference, workflow_store, forecasts)
             return
         market_filter={'All':'All','Sharp aligned':'✓ Sharp aligned (53.5%+)','Sharp 54%+':'🔥 Sharp +EV (54%+)'}[market_choice]
     stat_choice=st.segmented_control('Stat',['All','PTS','REB','AST','PRA','3PM','Fantasy'],default='All',key='plays_clean_stat',width='stretch') or 'All'

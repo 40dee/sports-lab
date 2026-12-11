@@ -101,6 +101,17 @@ class ResultsDisplayTests(unittest.TestCase):
         self.assertIn('aria-label="1 wins, 0 losses"', strong_side)
         self.assertIn('1 settled', strong_side)
 
+        app.session_state['_sports_lab_offline_records_v1'][('moved_line_tracker', 'test-pick')] = {
+            'forecast_id': key, 'card': frozen['card'], 'stat': 'PTS', 'direction': 'LESS',
+            'prizepicks_line': 20.5, 'probability': .7,
+        }
+        app.button_group(key='results_view_tabs').set_value('Moved-Line Performance').run()
+        self.assertFalse(app.exception, list(app.exception))
+        self.assertTrue(any('Moved-Line Performance' in m.value for m in app.markdown))
+        self.assertEqual(list(app.dataframe[0].value['Wins']), [0, 1])
+        self.assertEqual(list(app.dataframe[1].value['Stat']), ['PRA', 'PTS'])
+        self.assertEqual(list(app.dataframe[1].value['Brier score']), ['—', '0.090'])
+
         app.button_group(key='results_view_tabs').set_value('Overview').run()
         app.checkbox(key='load_individual_pick_log').check().run()
         pick_log = next(m.value for m in app.markdown if '<table class="sl-results">' in m.value)
