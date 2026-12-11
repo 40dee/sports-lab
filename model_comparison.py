@@ -157,20 +157,21 @@ def load_comparison(wf,state,refresh=False):
     state[key]=(time.monotonic(),result)
     return result
 
-def render(wf,st,shadow_renderer=None):
+def render(wf, st):
     st.markdown("### Model Comparison")
     st.caption("Prospective results from December 1, 2026 · Standard playable PrizePicks lines · no historical proxy backtest mixed in.")
     try:
         with st.spinner("Loading saved model comparisons…"):
-            frame,invalid,historical=load_comparison(wf,st.session_state)
+            frame, _, _ = load_comparison(wf, st.session_state)
     except Exception as error:
         import logging
         logging.getLogger(__name__).exception("Saved comparison load failed")
         st.warning("Comparison unavailable. Existing predictions and grades are unchanged.")
         return
+    models = MODELS[:2]
+    frame = frame[frame.Model.isin(models)]
     date=st.selectbox("Pacific game date",["All dates"]+sorted(frame.Date.unique(),reverse=True),key="compare_date")
     if date!="All dates":frame=frame[frame.Date.eq(date)]
-    models=MODELS
     st.caption("All eligible predictions · sample sizes and stat coverage differ between models.")
     def fmt(v,kind):
         return "—" if v is None else (f"{v:.2%}" if kind=="pct" else f"{v:.6f}" if kind=="brier" else str(v))
@@ -199,9 +200,8 @@ def render(wf,st,shadow_renderer=None):
         html+='</div>'
         html+=f'<div style="border-top:1px solid #334155;margin-top:10px;padding-top:10px"><span>Pending: {metric("Pending")} · Excluded: {metric("Excluded")}</span><span>Ties: {metric("Tie")} · DNP: {metric("DNP")} · Insufficient evidence: {metric("Insufficient evidence")}</span><span>Raw Brier: {metric("Raw Brier","brier")} · Other exclusions: {metric("Other")}</span></div></div>'
         st.markdown(html,unsafe_allow_html=True)
-        if model == "Ghost V2" and shadow_renderer is not None:
-            shadow_renderer(wf.store, st)
-    st.caption("Lower Brier is better. Analytical and Ghost use calibrated probabilities; V1 uses raw simulated probabilities. V2-A/B are Fantasy Score only and evaluate the frozen Analytical direction; their accuracy is not an independent direction test. Their saved probabilities are shown without additional calibration.")
+    st.caption("Lower Brier is better. Analytical uses calibrated probabilities. "
+               "Monte Carlo V1 uses raw simulated probabilities.")
     st.markdown("#### Performance by stat")
     if frame.empty:st.info("Waiting for eligible saved predictions in this cohort.")
     for stat,group in frame.groupby("Stat"):
@@ -219,7 +219,7 @@ def render(wf,st,shadow_renderer=None):
             html+=f'<div role="img" aria-label="{m["Wins"]} wins, {m["Losses"]} losses" style="display:flex;height:6px;border-radius:8px;overflow:hidden;background:#334155;margin:6px 0"><div style="width:{win_pct:.6f}%;background:#22c55e"></div><div style="width:{loss_pct:.6f}%;background:#ef4444"></div></div>'
             html+=f'<div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap"><span><span style="color:#22c55e;display:inline">{m["Wins"]}W</span>–<span style="color:#ef4444;display:inline">{m["Losses"]}L</span></span><span>Brier {fmt(m["Brier"],"brier")} · {m["Pending"]} pending</span></div></div>'
         st.markdown(html+'</div>',unsafe_allow_html=True)
-    st.caption(f"Historical forecasts outside the prospective cohort: {historical}. Invalid or mismatched records: {invalid}. Pushes and DNPs are not wins or losses.")
+    st.caption("Pushes and DNPs are excluded from wins and losses.")
     with st.expander("Prediction audit"):
         st.download_button("Download prediction audit (CSV)",frame.to_csv(index=False),"model_comparison.csv","text/csv",key="compare_audit_csv")
         st.caption(f"{len(frame)} prediction records in selected cohort.")
