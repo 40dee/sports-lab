@@ -158,8 +158,8 @@ def test_frozen_mc_v1_direction_is_displayed_and_graded():
     # Advance the fixture in the grading input while keeping the saved model result.
     due = dict(frozen, created_at="2026-01-09T00:00:00Z",
                card=dict(card, **{"Start (UTC)": "2026-01-10T00:00:00Z"}))
-    summary["boxscore"] = {"players": [{"statistics": [{"labels": ["MIN", "FG3M"],
-        "athletes": [{"athlete": {"id": "0"}, "stats": ["30", "4"]}]}]}]}
+    summary["boxscore"] = {"players": [{"statistics": [{"labels": ["MIN", "3PT"],
+        "athletes": [{"athlete": {"id": "0"}, "stats": ["30", "4-8"]}]}]}]}
     assert e["grade"](wf, selected_records=[(frozen["id"], due)])["graded"] == 1
     assert store.get("grade", frozen["id"])["outcome"] == "WIN"
     assert store.get("forecast", frozen["id"]) == frozen
