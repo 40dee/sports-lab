@@ -1,6 +1,11 @@
 name: Audit EV thresholds (read only)
 on:
   workflow_dispatch:
+    inputs:
+      date:
+        description: 'Pacific slate date (YYYY-MM-DD); blank for today'
+        required: false
+        type: string
 permissions:
   contents: read
 jobs:
@@ -17,7 +22,13 @@ jobs:
       - run: python -m pip install -r requirements.txt
       - run: python -m py_compile scripts/audit_ev_thresholds.py
       - name: Read saved board and compare thresholds
-        run: python scripts/audit_ev_thresholds.py
+        run: |
+          if [ -n "$AUDIT_DATE" ]; then
+            python scripts/audit_ev_thresholds.py "$AUDIT_DATE"
+          else
+            python scripts/audit_ev_thresholds.py
+          fi
         env:
+          AUDIT_DATE: ${{ inputs.date }}
           TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
