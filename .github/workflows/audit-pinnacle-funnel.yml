@@ -1,0 +1,29 @@
+name: Audit Pinnacle funnel (read only)
+on:
+  workflow_dispatch:
+    inputs:
+      date:
+        description: Pacific slate date
+        default: '2026-12-10'
+        type: string
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt
+      - run: python -m py_compile scripts/audit_pinnacle_funnel.py
+      - name: Read historical Pinnacle evidence
+        run: python scripts/audit_pinnacle_funnel.py "$AUDIT_DATE"
+        env:
+          AUDIT_DATE: ${{ inputs.date }}
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
