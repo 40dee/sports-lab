@@ -63,6 +63,26 @@ def test_moved_line_requires_verified_neighbor_and_strict_threshold():
     pra = ['PTS', 'REB', 'AST']
     assert detect(dict(card, **{'Stat Key': pra}), [dict(q, **{'Stat Key': pra}) for q in quotes], pra)
 
+    def compare_with_stale_probability(card, rows):
+        pair = compare(card, rows)
+        if pair:
+            for book in pair['books']:
+                book['more'] = book['less'] = .5
+        return pair
+
+    target = dict(card, Line=16.5)
+    for prices, side, probability in [((106, -120), 'MORE', .565498409493),
+                                      ((130, -145), None, None),
+                                      ((200, -240), 'LESS', .598766051665)]:
+        priced_quotes = [dict(q, Line=17.5, Odds=price) for q, price in zip(quotes, prices)]
+        pick = experimental_moved_line(target, priced_quotes, current, compare_with_stale_probability,
+                                       ('PTS',), ('MORE', 'LESS'))
+        if side is None:
+            assert pick is None
+        else:
+            assert pick['side'] == side
+            assert pick['probability'] == pytest.approx(probability)
+
     names = {'ui_card_header', 'ui_moved_line_card', 'render_experimental_moved_lines', 'track_moved_line_pick'}
     nodes = [node for node in ast.parse(Path('app.py').read_text()).body
              if isinstance(node, ast.FunctionDef) and node.name in names]

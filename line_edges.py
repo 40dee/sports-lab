@@ -4,6 +4,7 @@ from datetime import datetime
 from statistics import NormalDist, pstdev
 from sportsbook_capture import BOOKS, capture_quotes
 from market_compare import BOOK_WEIGHTS
+from power_devig import power_devig
 
 
 def stamp(value):
@@ -237,7 +238,13 @@ def experimental_moved_line(card, rows, reference, compare, columns, offered):
     neighbor, book = min(options, key=lambda pair: (
         abs(pair[0] - line), -stamp(pair[1]['captured_at']).timestamp(), pair[0],
     ))
-    estimated = poisson_shift(book['more'], neighbor, line)
+    # Use the matched Pinnacle prices as the anchor, even if the comparison
+    # also supplies a derived probability.
+    try:
+        book_more, _ = power_devig(book['over_price'], book['under_price'])
+    except (KeyError, TypeError, ValueError):
+        return None
+    estimated = poisson_shift(book_more, neighbor, line)
     if estimated is None:
         return None
     more, push = estimated
