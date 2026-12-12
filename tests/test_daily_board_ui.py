@@ -17,7 +17,7 @@ class DailyBoardUiTests(unittest.TestCase):
     model_direction_label=lambda r:'↑ MORE',pick_display_label=lambda c,r:'PASS',fantasy_weights=lambda c:None,pick_side_note=lambda *a:'Side not offered',
     consensus_edge_info=lambda *a:{},ui_card_badges=lambda *a:'',ui_sharp_side_badge=lambda *a:'',ui_line_edge_badge=lambda *a:'',ui_sparkline=lambda *a:'',
     line_freshness=lambda c,**kw:controls.env['line_freshness'](c,'2026-11-20T00:54:00Z',**kw))
-  for name in ('ui_number','ui_html','ui_forecast_model','ui_card'):
+  for name in ('ui_number','ui_html','ui_forecast_model','ui_card_header','ui_card'):
    node=next(n for n in TREE.body if isinstance(n,ast.FunctionDef) and n.name==name)
    exec(compile(ast.Module(body=[node],type_ignores=[]),'app.py','exec'),env)
   env['ui_card'](card,{'result':result})

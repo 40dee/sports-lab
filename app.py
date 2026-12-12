@@ -11644,6 +11644,19 @@ def ui_forecast_model(card, result):
     return 'MC V1' if stat_group(card, market_columns(card), fantasy_weights(card)) else 'Analytical'
 
 
+def ui_card_header(card, frozen, direction_class, direction_text, prop_text, marker_html=''):
+    photo = ui_photo(frozen)
+    name = ui_name(card.get('Player', 'Unknown player'))
+    portrait = (f'<img class="sl-photo" src="{ui_text(photo)}" alt="Player portrait">'
+                if photo else '<div class="sl-photo sl-initial">' + ui_text(''.join(w[0] for w in name.split()[:2])) + '</div>')
+    start = utc_timestamp(card.get('Start (UTC)'))
+    tipoff = start.tz_convert(SLATE_TIMEZONE).strftime('%I:%M %p PT') if pd.notna(start) else 'Time unavailable'
+    return f'''<div class="sl-person">{portrait}<div class="sl-player-info">
+      <h3>{ui_text(name)}{marker_html}</h3><div class="sl-team">{ui_text(card.get('Game', ''))} · {ui_text(tipoff)}</div>
+      <div class="sl-prop">{ui_text(prop_text)}</div></div>
+      <div class="sl-side {direction_class}">{ui_text(direction_text)}</div></div>'''
+
+
 def ui_card(card, frozen):
     """Mobile-first pick card. Only frozen model values are displayed."""
     result = (frozen or {}).get('result') or {}
@@ -11651,10 +11664,6 @@ def ui_card(card, frozen):
     direction = str(result.get('direction') or '').upper()
     projection = ui_number(result.get('projection'))
     probability = ui_number(__import__('probability_calibration').display_probability(result))
-    photo = ui_photo(frozen)
-    name = ui_name(card.get('Player', 'Unknown player'))
-    portrait = (f'<img class="sl-photo" src="{ui_text(photo)}" alt="Player portrait">'
-                if photo else '<div class="sl-photo sl-initial">' + ui_text(''.join(w[0] for w in name.split()[:2])) + '</div>')
     line = ui_number(card.get('Line'))
     line_text = f'{line:g}' if line is not None else '—'
     is_more = direction == 'MORE'
@@ -11678,9 +11687,6 @@ def ui_card(card, frozen):
     proj_text = f'{projection:.2f}' if projection is not None else '—'
     prob_text = f'{probability:.0%}' if probability is not None else '—'
     prob_label='Saved est. hit' if fantasy_weights(card) and not fresh else 'Est. hit'
-    stat = ui_stat(card)
-    start_time=utc_timestamp(card.get('Start (UTC)'))
-    tipoff=start_time.tz_convert(SLATE_TIMEZONE).strftime('%I:%M %p PT') if pd.notna(start_time) else 'Time unavailable'
     footer=[]
     if health.get('blocked'):footer.append('Unavailable · '+str(health.get('note') or 'Player status requires review'))
     elif health.get('statuses'):footer.append('Injury: '+', '.join(health['statuses']))
@@ -11691,10 +11697,7 @@ def ui_card(card, frozen):
     tier_label=tier_note or tier or platform
     sharp_info=consensus_edge_info(card,result)
     st.markdown(ui_html(f'''<div class="sl-card sl-compact">
-      <div class="sl-person">{portrait}<div class="sl-player-info">
-      <h3>{ui_text(name)}{marker_html}</h3><div class="sl-team">{ui_text(card.get('Game', ''))} · {ui_text(tipoff)}</div>
-      <div class="sl-prop">{ui_text(stat)} · Line {line_text}</div></div>
-      <div class="sl-side {direction_class}">{ui_text(direction_text)}</div></div>
+      {ui_card_header(card, frozen, direction_class, direction_text, f'{ui_stat(card)} · Line {line_text}', marker_html)}
       <div class="sl-pickline"><div class="sl-proj"><small>Projection</small><b>{proj_text}</b></div>
       <div class="sl-proj"><small>{prob_label}</small><b>{prob_text}</b></div>
       <span class="sl-badge">{ui_text(tier_label)}</span>
@@ -12202,6 +12205,18 @@ def track_moved_line_pick(store, signature, card, pick, frozen, reference):
     }, immutable=True)
 
 
+def ui_moved_line_card(card, pick, frozen):
+    side = pick['Side']
+    direction = '↑ MORE' if side == 'MORE' else '↓ LESS'
+    st.markdown(ui_html(f'''<div class="sl-card sl-compact">
+      {ui_card_header(card, frozen, side.lower(), direction, ui_stat(card))}
+      <div class="sl-pickline">
+      <div class="sl-proj"><small>PrizePicks</small><b>{pick['PrizePicks line']:g}</b></div>
+      <div class="sl-proj"><small>Pinnacle</small><b>{pick['Pinnacle line']:g}</b></div>
+      <div class="sl-proj"><small>Poisson hit</small><b>{pick['Hit if no push']:.2%}</b></div></div>
+      <div class="sl-footer">Push probability {pick['Push']:.2%}</div></div>'''), unsafe_allow_html=True)
+
+
 def render_experimental_moved_lines(rows, saved_rows, health, blocked_news, reference, store, forecasts):
     from line_edges import experimental_moved_line
     from market_compare import matchup_key
@@ -12225,30 +12240,30 @@ def render_experimental_moved_lines(rows, saved_rows, health, blocked_news, refe
         )
         if estimate:
             picks[market_signature(card)] = (card, {
-                'Player': ui_name(card['Player']), 'Game': card['Game'],
-                'Stat': ui_stat(card), 'Side': estimate['side'],
+                'Side': estimate['side'],
                 'PrizePicks line': float(card['Line']), 'Pinnacle line': estimate['book_line'],
                 'Hit if no push': estimate['probability'], 'Push': estimate['push'],
             })
     if not picks:
         st.info('No upcoming Standard PTS or PRA lines meet the experimental threshold.')
         return
-    if getattr(store, 'offline', False):
+    offline = getattr(store, 'offline', False)
+    tracking_failed = False
+    ranked = sorted(picks.items(), key=lambda item: item[1][1]['Hit if no push'], reverse=True)
+    for offset in range(0, len(ranked), 2):
+        for column, (signature, (card, pick)) in zip(st.columns(2, gap='small'), ranked[offset:offset + 2]):
+            with column:
+                frozen = saved_prediction(forecasts, card) or {}
+                ui_moved_line_card(card, pick, frozen)
+                if not offline:
+                    try:
+                        track_moved_line_pick(store, signature, card, pick, frozen, reference)
+                    except Exception:
+                        tracking_failed = True
+    if offline:
         st.warning('Moved-Line picks cannot be tracked while database access is offline.')
-    else:
-        tracking_failed = False
-        for signature, (card, pick) in picks.items():
-            try:
-                track_moved_line_pick(store, signature, card, pick, saved_prediction(forecasts, card) or {}, reference)
-            except Exception:
-                tracking_failed = True
-        if tracking_failed:
-            st.warning('Some Moved-Line picks could not be saved for tracking. Reopen this view to retry.')
-    frame = pd.DataFrame([pick for _, pick in picks.values()]).sort_values('Hit if no push', ascending=False)
-    st.dataframe(frame, hide_index=True, width='stretch', column_config={
-        'Hit if no push': st.column_config.NumberColumn(format='percent'),
-        'Push': st.column_config.NumberColumn(format='percent'),
-    })
+    elif tracking_failed:
+        st.warning('Some Moved-Line picks could not be saved for tracking. Reopen this view to retry.')
 
 
 def ui_board(page):

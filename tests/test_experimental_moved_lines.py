@@ -1,6 +1,6 @@
 import ast
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -26,7 +26,7 @@ def test_moved_line_requires_verified_neighbor_and_strict_threshold():
     observed = '2026-12-11T22:55:00Z'
     captured = '2026-12-11T23:00:00Z'
     current = stamp('2026-12-11T23:05:00Z')
-    card = {'Platform': 'prizepicks', 'Player': 'Player One', 'Game': 'Atlanta Hawks vs Boston Celtics',
+    card = {'Decoded': True, 'Platform': 'prizepicks', 'Player': 'Player One', 'Game': 'Atlanta Hawks vs Boston Celtics',
             'Start (UTC)': '2026-12-12T01:00:00Z', 'Period': 'result',
             'Line Type': 'Standard', 'Line': 20, 'Stat Key': ['PTS'],
             'Odds checked (UTC)': captured}
@@ -62,6 +62,32 @@ def test_moved_line_requires_verified_neighbor_and_strict_threshold():
         assert detect()['probability'] == .540001
     pra = ['PTS', 'REB', 'AST']
     assert detect(dict(card, **{'Stat Key': pra}), [dict(q, **{'Stat Key': pra}) for q in quotes], pra)
+
+    names = {'ui_card_header', 'ui_moved_line_card', 'render_experimental_moved_lines', 'track_moved_line_pick'}
+    nodes = [node for node in ast.parse(Path('app.py').read_text()).body
+             if isinstance(node, ast.FunctionDef) and node.name in names]
+    st = MagicMock()
+    st.columns.return_value = [MagicMock(), MagicMock()]
+    namespace = dict(env, st=st, engine_no_vig=compare, ui_stat=lambda c: 'PTS',
+                     ui_text=str, ui_name=str, ui_html=str, ui_photo=lambda f: '',
+                     pick_offered_sides=lambda c: ('MORE', 'LESS'))
+    exec(compile(ast.Module(body=nodes, type_ignores=[]), 'app.py', 'exec'), namespace)
+    store = Memory()
+    render = namespace['render_experimental_moved_lines']
+    rows = [card, dict(card, Line=22), dict(card, Line=21)]
+    for _ in range(2):
+        render(rows, quotes, {}, set(), current, store, namespace['forecast_index']([]))
+    tracked = {pick['direction']: pick for _, pick in store.items('moved_line_tracker')}
+    assert {side: pick['prizepicks_line'] for side, pick in tracked.items()} == {'MORE': 20, 'LESS': 22}
+    assert len(store.items('moved_line_tracker')) == 2
+    assert st.markdown.call_count == 4
+    for call in st.markdown.call_args_list[:2]:
+        html = call.args[0]
+        side = 'MORE' if '↑ MORE' in html else 'LESS'
+        assert ('↑ MORE' if side == 'MORE' else '↓ LESS') in html
+        assert all(label in html for label in ('sl-card sl-compact', 'Player One', card['Game'], 'PTS', 'PrizePicks', 'Pinnacle', 'Poisson hit'))
+        assert f"{tracked[side]['probability']:.2%}" in html
+    st.dataframe.assert_not_called()
 
 
 def test_shadow_production_jobs_no_longer_start_prediction_writers():
