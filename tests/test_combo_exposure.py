@@ -6,7 +6,6 @@ env=fixtures.env
 class ComboExposureTests(unittest.TestCase):
  def pool(self,count=18):
   pool,_=env['combo_pool'](fixtures.populated(count),fixtures.REF)
-  for leg in pool:leg['score']=1.0
   return pool
  def test_equal_ranked_options_use_new_players_when_available(self):
   pool=self.pool()
@@ -15,19 +14,19 @@ class ComboExposureTests(unittest.TestCase):
   self.assertEqual(len(options),3)
   players=[{leg['player_id'] for leg in legs} for legs in options]
   self.assertEqual(len(set.union(*players)),18)
- def test_other_sizes_exposure_changes_first_option_within_score_floor(self):
+ def test_other_sizes_exposure_breaks_equal_probability_ties(self):
   pool=self.pool(12)
   original=env['combo_candidates'](pool,2,'balanced-v1')[0]
   used={leg['player_id']:1 for leg in original}
   changed=env['combo_candidates'](pool,2,'balanced-v1',used)[0]
   self.assertFalse(set(used)&{leg['player_id'] for leg in changed})
-  self.assertGreaterEqual(env['combo_rank'](changed,'balanced-v1'),env['combo_rank'](original,'balanced-v1')-.10)
- def test_diversity_cannot_force_a_far_weaker_pair(self):
+  self.assertAlmostEqual(env['combo_rank'](changed,'balanced-v1'),env['combo_rank'](original,'balanced-v1'))
+ def test_exposure_cannot_override_higher_joint_probability(self):
   pool=self.pool(4)
-  for leg in pool[2:]:leg['score']=.3
+  for leg in pool[2:]:leg['model_probability']=.53
   baseline=env['combo_candidates'](pool,2,'balanced-v1')[0]
   changed=env['combo_candidates'](pool,2,'balanced-v1',{leg['player_id']:20 for leg in baseline})[0]
-  self.assertGreaterEqual(env['combo_rank'](changed,'balanced-v1'),env['combo_rank'](baseline,'balanced-v1')-.10)
+  self.assertEqual(changed,baseline)
  def test_other_size_and_played_entries_count_once_and_old_days_do_not(self):
   store=fixtures.populated(12);pool=self.pool(12)
   combo=env['combo_snapshot'](pool[:2],'balanced-v1',fixtures.REF)

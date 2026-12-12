@@ -64,5 +64,5 @@ class LearningScopeTests(unittest.TestCase):
   pool,_=fixtures.env['combo_pool'](store,fixtures.REF)
   self.assertTrue(pool)
   snapshot=fixtures.env['combo_snapshot'](pool[:2],'balanced-v1',fixtures.REF)
-  self.assertEqual(snapshot['ranking_model']['version'],'proven-edges-v2')
+  self.assertEqual(snapshot['ranking_model']['version'],'proven-edges-v3')
 if __name__=='__main__':unittest.main()

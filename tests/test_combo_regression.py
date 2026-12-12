@@ -45,6 +45,7 @@ def populated(count=18, *, legacy_points=False):
   k=env['identity'](c)
   f={'id':k,'card':copy.deepcopy(c),'created_at':'2026-11-09T16:00:00Z',
      'event_id':str(i),'result':{'player_id':str(i),'projection':24.,'direction':'MORE',
+     'game_context':{'available':True,'home_spread':-4.5},
      'ranking_games':8,'standardized_gap':.9-i*.01,'stat_group':('PrizePicks Fantasy' if stat=='Fantasy Score' else '+'.join(keys)),'estimated_hit_probability':.54,'forecast_model':'player-game-mc-v1' if not legacy_points and i%6<2 else None}}
   store.put('forecast',k,f)
   health[env['player_health_key'](c)]={'checked_at':REF,'injuries_available':True,
@@ -65,7 +66,7 @@ class ComboTests(unittest.TestCase):
   self.assertEqual(len(pool),2)
   self.assertTrue(all(abs(p['score']-.54)<1e-9 for p in pool))
   self.assertEqual({p['projected_gap_score'] for p in pool},{.05,1.2})
-  self.assertTrue(all(p['ranking_model']['version']=='proven-edges-v2' for p in pool))
+  self.assertTrue(all(p['ranking_model']['version']=='proven-edges-v3' for p in pool))
   self.assertEqual(before,store.records)
  def test_generator_all_sizes_distinct_players_two_teams_and_bounded_exposure(self):
   store=populated(); report=env['update_combos'](store,True,REF)
@@ -280,6 +281,20 @@ class SlateSizeGameLimitTests(unittest.TestCase):
 
 
 class ProvenEdgesTests(unittest.TestCase):
+ def test_spread_gate_uses_saved_context_at_pool_and_builder(self):
+  store=populated(5)
+  for (key, frozen), spread in zip(store.items('forecast'), (-9.5, 9.5, -10, 10, None)):
+   frozen['result']['game_context']['home_spread']=spread
+   store.put('forecast',key,frozen)
+  pool,reasons=env['combo_pool'](store,REF)
+  self.assertEqual({leg['home_spread'] for leg in pool},{-9.5,9.5})
+  self.assertEqual(reasons['Game spread is 10 points or more'],2)
+  self.assertEqual(reasons['No verified saved game spread'],1)
+  invalid=[pool[0],dict(pool[1],home_spread=10)]
+  self.assertEqual(env['combo_candidates'](invalid,2,'balanced-v1'),[])
+  with self.assertRaises(ValueError):
+   env['combo_snapshot'](invalid,'balanced-v1',REF)
+
  def test_saved_probability_bounds_tiers_and_offered_sides(self):
   for stat, keys in (
       ('3 Point FG', ['FG3M']), ('Fantasy Score', ['PTS', 'AST', 'REB', 'STL', 'BLK', 'TOV']),

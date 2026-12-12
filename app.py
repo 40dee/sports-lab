@@ -109,6 +109,9 @@ def identity(card):
 def compact_forecast(value):
     record={k:v for k,v in value.items() if k!='snapshot'}
     record['result']={k:v for k,v in (value.get('result') or {}).items() if k not in ('game_context','roster')}
+    context=(value.get('result') or {}).get('game_context') or {}
+    if context.get('available'):
+        record['combo_home_spread']=context.get('home_spread')
     record['portrait']=((value.get('result') or {}).get('roster') or {}).get('athlete',{}).get('headshot') or ((value.get('snapshot') or {}).get('roster') or {}).get('headshot')
     return record
 
@@ -363,10 +366,13 @@ class Store:
                 else "json_remove(payload,'$.snapshot','$.result.game_context','$.result.roster')")
             portrait=("COALESCE(payload::jsonb#>'{result,roster,athlete,headshot}',payload::jsonb#>'{snapshot,roster,headshot}')::text" if postgres
                 else "COALESCE(json_extract(payload,'$.result.roster.athlete.headshot'),json_extract(payload,'$.snapshot.roster.headshot'))")
+            spread = ("CASE WHEN payload::jsonb#>>'{result,game_context,available}'='true' THEN payload::jsonb#>>'{result,game_context,home_spread}' END" if postgres
+                else "CASE WHEN json_extract(payload,'$.result.game_context.available')=1 THEN json_extract(payload,'$.result.game_context.home_spread') END")
             if metadata_only:
                 expression=("jsonb_build_object('id',payload::jsonb->'id','card',payload::jsonb->'card','created_at',payload::jsonb->'created_at','event_id',payload::jsonb->'event_id')::text" if postgres
                     else "json_object('id',json_extract(payload,'$.id'),'card',json_extract(payload,'$.card'),'created_at',json_extract(payload,'$.created_at'),'event_id',json_extract(payload,'$.event_id'))")
                 portrait='NULL'
+                spread='NULL'
             if research_only:
                 # Results need compact predictions and market quotes, not complete
                 # model evidence, history windows, portraits or source snapshots.
@@ -388,6 +394,7 @@ class Store:
                 else:
                     expression="json_set("+fields+",'$.card',"+card+",'$.result',"+result+")"
                 portrait='NULL'
+                spread='NULL'
             where='';bounds=()
             if day is not None:
                 start=pd.Timestamp(day,tz=SLATE_TIMEZONE)
@@ -401,10 +408,12 @@ class Store:
             result=[];after=''
             page_size=1000 if day is not None or research_only else 200
             while True:
-                page=self.query('SELECT key,'+expression+','+portrait+' FROM sports_records '
+                page=self.query('SELECT key,'+expression+','+portrait+','+spread+' FROM sports_records '
                     'WHERE namespace=? AND key>?'+where+' ORDER BY key LIMIT '+str(page_size),('forecast',after)+bounds,True)
-                for key,payload,photo in page:
+                for key,payload,photo,home_spread in page:
                     record=json.loads(payload)
+                    if home_spread is not None:
+                        record['combo_home_spread']=home_spread
                     if photo:
                         try:record['portrait']=json.loads(photo)
                         except (ValueError,TypeError):record['portrait']=photo
@@ -1004,6 +1013,18 @@ def combo_stat_key(card):
     return ('FANTASY',) if fantasy_weights(card) else tuple(sorted(set(market_columns(card) or ())))
 
 
+def combo_saved_spread(frozen):
+    if 'combo_home_spread' in frozen:
+        return ui_number(frozen['combo_home_spread'])
+    context = (frozen.get('result') or {}).get('game_context') or {}
+    return ui_number(context.get('home_spread')) if context.get('available') else None
+
+
+def combo_spread_allowed(value):
+    spread = ui_number(value)
+    return spread is not None and abs(spread) < 10
+
+
 def combo_leg_eligible(card, probability):
     tier = str(card.get('Line Type', '')).strip().lower()
     p = ui_number(probability)
@@ -1038,7 +1059,7 @@ def combo_pool(store, reference=None, tier_mode="mixed", quote_mode="verified"):
     health = (store.get('health', slate_day(current)) or {}).get('players') or {}
     index = forecast_index(saved_forecast_records(store,current))
     line_checks=dict(store.items('odds_refresh'))
-    ranking_context={'version':combo_rules_version(),'basis':'Saved probability and diversification'}
+    ranking_context={'version':combo_rules_version(),'basis':'Product of saved leg probabilities'}
     from injury_news import read_posts, status_for
     news_posts = read_posts(store)
     pool, excluded, seen = [], {}, set()
@@ -1096,12 +1117,18 @@ def combo_pool(store, reference=None, tier_mode="mixed", quote_mode="verified"):
         event_id = combo_event_id(frozen)
         if not event_id:
             reject('Missing verified game ID'); continue
+        spread = combo_saved_spread(frozen)
+        if spread is None:
+            reject('No verified saved game spread'); continue
+        if not combo_spread_allowed(spread):
+            reject('Game spread is 10 points or more'); continue
         raw_score=score
         score,rank_adjustment=edge['probability'],0.0
         seen.add(signature)
         pool.append({'forecast_id': frozen['id'], 'card': dict(card),
             'player_id': str(h['player_id']), 'team_id': str(h['team_id']),
             'event_id': event_id, 'direction': result['direction'],
+            'home_spread': spread,
             'projection': projection, 'score': score, 'projected_gap_score':raw_score,
             'proven_edge':edge, 'model_probability':edge['probability'],
             'reliability_adjustment':rank_adjustment,'ranking_model':ranking_context, 'games': games,
@@ -1166,10 +1193,8 @@ def combo_same_game_note(combo):
 
 
 def combo_rank(legs, policy):
-    scores = [min(1.5, x['score']) for x in legs]
-    same_stat = len(legs)-len({x['stat_group'] for x in legs})
-    pair_adjustment=sum(combo_pair_correlation(a,b,policy) for i,a in enumerate(legs) for b in legs[i+1:])
-    return .65 * min(scores) + .35 * sum(scores)/len(scores) + pair_adjustment - .02*same_stat
+    """Joint hit estimate under the independence assumption."""
+    return math.prod(float(leg['model_probability']) for leg in legs)
 
 
 def combo_player_exposure(store, tier_mode, quote_mode, size, reference=None):
@@ -1196,7 +1221,9 @@ def combo_candidates(pool, size, policy, exposure=None, *, tier_mode="mixed"):
     if tier_mode in ('goblin', 'demon'):
         return []
     pool = [leg for leg in pool
-            if combo_event_id(leg) and combo_leg_eligible(leg['card'], leg.get('model_probability'))]
+            if combo_event_id(leg) and leg.get('team_id')
+            and combo_leg_eligible(leg['card'], leg.get('model_probability'))
+            and combo_spread_allowed(leg.get('home_spread'))]
     # Re-run a bounded beam for each option so new players are not discarded
     # before alternatives can account for the players already selected.
     exposure=dict(exposure or {})
@@ -1233,7 +1260,7 @@ def combo_candidates(pool, size, policy, exposure=None, *, tier_mode="mixed"):
             leaders=heapq.nsmallest(128,next_beam,key=rank)
             if counts:
                 best=-rank(leaders[0])[0]
-                comparable=[indexes for indexes in next_beam if -rank(indexes)[0]>=best-.10]
+                comparable=[indexes for indexes in next_beam if math.isclose(-rank(indexes)[0],best)]
                 leaders+=heapq.nsmallest(128,comparable,key=lambda indexes:(reuse(indexes),rank(indexes)))
             by_game={}
             for indexes in next_beam:
@@ -1246,22 +1273,25 @@ def combo_candidates(pool, size, policy, exposure=None, *, tier_mode="mixed"):
                 len(set(indexes)&set(old))>max(1,size-2) for old in selected)]
         if not eligible:break
         best=max(-rank(indexes)[0] for indexes in eligible)
-        comparable=[indexes for indexes in eligible if -rank(indexes)[0]>=best-.10]
+        comparable=[indexes for indexes in eligible if math.isclose(-rank(indexes)[0],best)]
         chosen=min(comparable,key=lambda indexes:(reuse(indexes),rank(indexes)))
         selected.append(chosen)
     return [[pool[j] for j in indexes] for indexes in selected]
 
 
 def combo_rules_version():
-    return 'proven-edges-v2'
+    return 'proven-edges-v3'
 
 
 def combo_selection_revision():
-    return 'cross-game-unique-stat-50-to-60'
+    return 'cross-game-unique-stat-50-to-60-spread-under-10'
 
 
 def combo_selection_valid(legs):
-    return (all(combo_event_id(leg) and combo_leg_eligible(leg['card'], leg.get('model_probability')) for leg in legs)
+    return (all(combo_event_id(leg) and leg.get('team_id')
+                and combo_leg_eligible(leg['card'], leg.get('model_probability'))
+                and combo_spread_allowed(leg.get('home_spread')) for leg in legs)
+            and len({str(leg['team_id']) for leg in legs}) == len(legs)
             and all(combo_edge_pair_allowed(a, b) for i, a in enumerate(legs) for b in legs[i+1:]))
 
 
@@ -1276,7 +1306,7 @@ def combo_snapshot(legs, policy, reference=None):
         if pd.isna(start) or stamp >= start or not utc_timestamp(leg['forecast_created_at']) <= stamp < start:
             raise ValueError('Combo snapshots must be saved before every leg starts.')
     if not combo_selection_valid(legs):
-        raise ValueError('Combos require different games and stats, Standard lines, and saved probabilities of 50–60%.')
+        raise ValueError('Combos require different games and stats, Standard lines, saved probabilities of 50–60%, and a saved spread under 10 points.')
     ranking_context=next((leg.get('ranking_model') for leg in legs if leg.get('ranking_model')),None)
     key_data=[slate_day(stamp),policy,combo_rules_version(),combo_selection_revision(),
         sorted([x['forecast_id'],identity(x['card']),x['direction']] for x in legs)]
@@ -1287,7 +1317,7 @@ def combo_snapshot(legs, policy, reference=None):
         'legs':json_safe(legs), 'ranking_score':combo_rank(legs,policy),
         'rules_version':combo_rules_version(), 'selection_revision':combo_selection_revision(),
         'ranking_model':ranking_context or {'version':'eligibility-diversity-v1'}, 'payout_terms':None,
-        'note':'Directional paper result. No entry submitted. No multiplied hit probabilities.'}
+        'note':'Directional paper result. The joint estimate multiplies saved leg probabilities and assumes independence.'}
 
 
 def combo_directional_grade(combo, grades, reference=None):
@@ -1845,8 +1875,7 @@ def render_combos(wf, st):
             if quote_mode=='research':
                 st.warning('Saved-projection paper combos: quoted lines may be stale. Verify each live line, tier and offered side before using an entry. Injury, history, player identity and model direction checks still apply.')
             snapshot=wf.store.get('combo_suggestions',slate_day()+(':'+tier_mode if tier_mode!='mixed' else '')+(':research' if quote_mode=='research' else '')) or {}
-            st.caption('Alternatives reduce player reuse across combo sizes when qualifying entries rank within 0.10 points. Limited pools can still require overlap; diversification does not establish a higher hit rate.')
-            st.caption('Standard and Regular lines only. Each leg needs a different game and stat, an offered direction, and a saved probability of 50–60%.')
+            st.caption('Standard or Regular lines, different games, teams and stats, saved probabilities of 50–60%, and an absolute saved spread below 10 points.')
             if st.button('Build from saved board',key='combo_build'):
                 try:
                     if quote_mode=='research':combo_research_suggestions(wf.store,tier_mode,size)
@@ -1931,7 +1960,7 @@ def render_combos(wf, st):
                     st.caption(f'Player overlap: {shared} of {size} also appear in other saved sizes or played entries. These slips share outcomes.')
                 st.markdown(ui_html(combo_legs_html(combo['legs'],{leg['forecast_id']:wf.store.get('forecast',leg['forecast_id']) for leg in combo['legs']})),unsafe_allow_html=True)
                 ranking_version=(combo.get('ranking_model') or {}).get('version','original-gap-v1')
-                st.caption('Ranking: '+ranking_version+' · Balances weakest and average calibrated confidence with existing diversification adjustments; frozen MORE/LESS projections are unchanged.')
+                st.caption(f"Ranking: {ranking_version} · Estimated joint hit probability {combo['ranking_score']:.2%}, assuming independence.")
                 combo_played_button(wf.store,combo,st,'suggestion')
                 with st.expander('Optional: entry ID, stake and payout details'):
                     st.caption('Only record after submitting in PrizePicks and before the first game. Copy the entry’s actual payout schedule; no standard rates are assumed.')
