@@ -108,9 +108,16 @@ class ResultsDisplayTests(unittest.TestCase):
         app.button_group(key='results_view_tabs').set_value('Moved-Line Performance').run()
         self.assertFalse(app.exception, list(app.exception))
         self.assertTrue(any('Moved-Line Performance' in m.value for m in app.markdown))
-        self.assertEqual(list(app.dataframe[0].value['Wins']), [0, 1])
-        self.assertEqual(list(app.dataframe[1].value['Stat']), ['PRA', 'PTS'])
-        self.assertEqual(list(app.dataframe[1].value['Brier score']), ['—', '0.090'])
+        for empty, settled in [('MORE', 'LESS'), ('PRA', 'PTS')]:
+            card = next(m.value for m in app.markdown if f'<span>{settled}</span>' in m.value)
+            self.assertIn('sl-results-kpi', card)
+            self.assertIn(f'<span>{empty}</span>', card)
+            self.assertIn('0 settled · Brier score —', card)
+            settled_row = card.split(f'<span>{settled}</span>', 1)[1]
+            self.assertIn('1 wins, 0 losses', settled_row)
+            self.assertIn('100.0%', settled_row)
+            self.assertIn('1 settled · Brier score 0.090', settled_row)
+        self.assertFalse(app.dataframe)
 
         app.button_group(key='results_view_tabs').set_value('Overview').run()
         app.checkbox(key='load_individual_pick_log').check().run()

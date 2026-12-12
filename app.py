@@ -5048,10 +5048,11 @@ def result_win_loss_bar(wins, losses):
     return f'<div role="img" aria-label="{wins} wins, {losses} losses" style="display:flex;height:7px;border-radius:8px;overflow:hidden;background:#334155;margin:7px 0"><div style="width:{w:.6f}%;background:#22c55e"></div><div style="width:{l:.6f}%;background:#ef4444"></div></div>'
 
 
-def render_result_record_cards(st, records):
+def render_result_record_cards(st, records, *, brier_by_label=None):
     """Compact display of existing settled records."""
     html = '<div class="sl-results-kpi" style="display:block;margin:8px 0 14px">'
-    for i, (label, wins, losses) in enumerate((record for record in records if record[1] + record[2] > 0)):
+    visible = (record for record in records if brier_by_label is not None or record[1] + record[2] > 0)
+    for i, (label, wins, losses) in enumerate(visible):
         total = wins + losses
         rate = wins / total if total else None
         color = '#23e689' if rate is not None and rate >= .542 else '#e04f5f' if rate is not None and rate < .5 else '#f3f8ff'
@@ -5059,7 +5060,11 @@ def render_result_record_cards(st, records):
         html += '<div style="' + ('border-top:1px solid #334155;margin-top:10px;padding-top:10px' if i else '') + '">'
         html += '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><span>'+ui_text(label)+'</span><strong style="font-size:1.1rem;color:'+color+'">'+ui_text(value)+'</strong></div>'
         html += result_win_loss_bar(wins, losses)
-        html += '<span><span style="display:inline;color:#22c55e">'+ui_text(wins)+'W</span>–<span style="display:inline;color:#ef4444">'+ui_text(losses)+'L</span> · '+ui_text(total)+' settled</span></div>'
+        html += '<span><span style="display:inline;color:#22c55e">'+ui_text(wins)+'W</span>–<span style="display:inline;color:#ef4444">'+ui_text(losses)+'L</span> · '+ui_text(total)+' settled'
+        if brier_by_label is not None:
+            score = brier_by_label.get(label)
+            html += ' · Brier score '+ui_text(f'{score:.3f}' if score is not None else '—')
+        html += '</span></div>'
     st.markdown(ui_html(html+'</div>'), unsafe_allow_html=True)
 
 
@@ -5520,16 +5525,11 @@ def render_moved_line_performance(store, st):
     for heading, column, labels in [('MORE vs LESS', 'Direction', ('MORE', 'LESS')),
                                      ('PRA vs PTS', 'Stat', ('PRA', 'PTS'))]:
         st.markdown(f'##### {heading}')
-        breakdown = []
-        for label in labels:
-            summary = summarize(frame[frame[column].eq(label)])
-            accuracy = summary['Accuracy']
-            brier = summary['Brier']
-            breakdown.append({column: label, 'Settled picks': summary['Settled'],
-                              'Wins': summary['Wins'], 'Losses': summary['Losses'],
-                              'Accuracy': f'{accuracy:.1%}' if accuracy is not None else '—',
-                              'Brier score': f'{brier:.3f}' if brier is not None else '—'})
-        st.dataframe(breakdown, hide_index=True, width='stretch')
+        summaries = {label: summarize(frame[frame[column].eq(label)]) for label in labels}
+        render_result_record_cards(
+            st, [(label, summary['Wins'], summary['Losses']) for label, summary in summaries.items()],
+            brier_by_label={label: summary['Brier'] for label, summary in summaries.items()},
+        )
 
 
 def render_results_dashboard(wf, st, audit_mode=False):
