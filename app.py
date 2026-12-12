@@ -1000,24 +1000,36 @@ def ui_number(value, default=None):
 
 
 
-def combo_edge_evidence(card, result):
-    from live_mc_v1 import VERSION, stat_group
+def combo_stat_key(card):
+    return ('FANTASY',) if fantasy_weights(card) else tuple(sorted(set(market_columns(card) or ())))
 
-    group = stat_group(card, market_columns(card), fantasy_weights(card))
+
+def combo_leg_eligible(card, probability):
     tier = str(card.get('Line Type', '')).strip().lower()
-    if (not group or tier not in ('standard', 'regular', 'goblin')
-            or result.get('forecast_model') != VERSION or not pick_is_selectable(card, result)
-            or (tier == 'goblin' and result['direction'] != 'MORE')):
-        return None
+    p = ui_number(probability)
+    return bool(tier in ('standard', 'regular') and p is not None and .50 <= p <= .60
+                and combo_stat_key(card))
+
+
+def combo_edge_evidence(card, result):
     p = ui_number(result.get('estimated_hit_probability'))
-    if p is None or not .5 <= p <= 1:
+    if not combo_leg_eligible(card, p) or not pick_is_selectable(card, result):
         return None
-    return {'group': group, 'probability': p, 'model': VERSION}
+    return {'group': '+'.join(combo_stat_key(card)), 'probability': p,
+            'model': result.get('forecast_model') or 'Analytical'}
 
 
-def combo_edge_pair_allowed(a,b):
-    return (str(a['event_id']) != str(b['event_id'])
-            or a['proven_edge']['group'] != b['proven_edge']['group'])
+def combo_event_id(leg):
+    value = str(leg.get('event_id') or '').strip()
+    return value if value.lower() not in ('none', 'null', 'nan', 'unknown') else ''
+
+
+def combo_edge_pair_allowed(a, b):
+    key_a = str(a['card'].get('Stat Key') or '').strip().lower()
+    key_b = str(b['card'].get('Stat Key') or '').strip().lower()
+    return (combo_event_id(a) != combo_event_id(b)
+            and not (key_a and key_a == key_b)
+            and combo_stat_key(a['card']) != combo_stat_key(b['card']))
 
 
 def combo_pool(store, reference=None, tier_mode="mixed", quote_mode="verified"):
@@ -1026,7 +1038,7 @@ def combo_pool(store, reference=None, tier_mode="mixed", quote_mode="verified"):
     health = (store.get('health', slate_day(current)) or {}).get('players') or {}
     index = forecast_index(saved_forecast_records(store,current))
     line_checks=dict(store.items('odds_refresh'))
-    ranking_context={'version':combo_rules_version(),'basis':'MC V1 probability and diversification'}
+    ranking_context={'version':combo_rules_version(),'basis':'Saved probability and diversification'}
     from injury_news import read_posts, status_for
     news_posts = read_posts(store)
     pool, excluded, seen = [], {}, set()
@@ -1034,7 +1046,7 @@ def combo_pool(store, reference=None, tier_mode="mixed", quote_mode="verified"):
     for card in board.get('v4_rows') or []:
         if str(card.get('Platform', '')).lower() != 'prizepicks':
             reject('Not a PrizePicks line'); continue
-        if tier_mode != 'mixed' and str(card.get('Line Type','')).lower() not in (('standard','regular') if tier_mode=='standard' else (tier_mode,)):
+        if tier_mode != 'mixed' and str(card.get('Line Type','')).strip().lower() not in (('standard','regular') if tier_mode=='standard' else (tier_mode,)):
             reject('Different or unverified tier excluded from '+tier_mode+'-only'); continue
         signature = market_signature(card)
         # Only a qualifying row may claim a market. A stale duplicate must not
@@ -1057,7 +1069,7 @@ def combo_pool(store, reference=None, tier_mode="mixed", quote_mode="verified"):
             reject('Line source missing or stale'); continue
         if not pick_is_selectable(card, result):
             reject('Direction unavailable or unverified'); continue
-        if str(card.get('Line Type', '')).strip().lower() not in ('standard','regular','goblin'):
+        if str(card.get('Line Type', '')).strip().lower() not in ('standard','regular'):
             reject('Excluded or unverified line tier'); continue
         h = health.get(player_health_key(card)) or {}
         checked = utc_timestamp(h.get('checked_at'))
@@ -1081,12 +1093,15 @@ def combo_pool(store, reference=None, tier_mode="mixed", quote_mode="verified"):
         edge=combo_edge_evidence(card,result)
         if edge is None:
             reject('Outside Proven Edges combo criteria'); continue
+        event_id = combo_event_id(frozen)
+        if not event_id:
+            reject('Missing verified game ID'); continue
         raw_score=score
         score,rank_adjustment=edge['probability'],0.0
         seen.add(signature)
         pool.append({'forecast_id': frozen['id'], 'card': dict(card),
             'player_id': str(h['player_id']), 'team_id': str(h['team_id']),
-            'event_id': str(frozen['event_id']), 'direction': result['direction'],
+            'event_id': event_id, 'direction': result['direction'],
             'projection': projection, 'score': score, 'projected_gap_score':raw_score,
             'proven_edge':edge, 'model_probability':edge['probability'],
             'reliability_adjustment':rank_adjustment,'ranking_model':ranking_context, 'games': games,
@@ -1176,17 +1191,14 @@ def combo_player_exposure(store, tier_mode, quote_mode, size, reference=None):
 
 def combo_candidates(pool, size, policy, exposure=None, *, tier_mode="mixed"):
     import heapq
-    # Enforce the requested tier again at the actual combination boundary.
-    allowed_tiers = {'standard': {'standard', 'regular'}, 'goblin': {'goblin'},
-                     'demon': set(), 'mixed': {'standard', 'regular', 'goblin'}}
-    if tier_mode not in allowed_tiers:
+    if tier_mode not in ('standard', 'mixed', 'goblin', 'demon'):
         raise ValueError('Unknown combo tier mode')
+    if tier_mode in ('goblin', 'demon'):
+        return []
     pool = [leg for leg in pool
-            if str(leg['card'].get('Line Type', '')).strip().lower() in allowed_tiers[tier_mode]
-            and leg.get('proven_edge')]
+            if combo_event_id(leg) and combo_leg_eligible(leg['card'], leg.get('model_probability'))]
     # Re-run a bounded beam for each option so new players are not discarded
     # before alternatives can account for the players already selected.
-    game_limit=1 if len({leg['event_id'] for leg in pool})>=size else 2
     exposure=dict(exposure or {})
     selected=[]
     ranks={}
@@ -1214,7 +1226,6 @@ def combo_candidates(pool, size, policy, exposure=None, *, tier_mode="mixed"):
                     indexes=chosen+(i,)
                     legs=[pool[j] for j in indexes]
                     if len({str(x['team_id']) for x in legs})!=len(legs):continue
-                    if sum(x['event_id']==pool[i]['event_id'] for x in legs)>game_limit:continue
                     if any(not combo_edge_pair_allowed(a,b) for j,a in enumerate(legs) for b in legs[j+1:]):continue
                     next_beam.append(indexes)
             if not next_beam:
@@ -1245,6 +1256,15 @@ def combo_rules_version():
     return 'proven-edges-v2'
 
 
+def combo_selection_revision():
+    return 'cross-game-unique-stat-50-to-60'
+
+
+def combo_selection_valid(legs):
+    return (all(combo_event_id(leg) and combo_leg_eligible(leg['card'], leg.get('model_probability')) for leg in legs)
+            and all(combo_edge_pair_allowed(a, b) for i, a in enumerate(legs) for b in legs[i+1:]))
+
+
 def combo_snapshot(legs, policy, reference=None):
     stamp = combo_clock(reference)
     if not 2 <= len(legs) <= 6 or len({x['player_id'] for x in legs}) != len(legs):
@@ -1255,19 +1275,18 @@ def combo_snapshot(legs, policy, reference=None):
         start = utc_timestamp(leg['card'].get('Start (UTC)'))
         if pd.isna(start) or stamp >= start or not utc_timestamp(leg['forecast_created_at']) <= stamp < start:
             raise ValueError('Combo snapshots must be saved before every leg starts.')
-        if sum(x['event_id']==leg['event_id'] for x in legs)>2:
-            raise ValueError('At most two players per game in this builder.')
-    if any(not leg.get('proven_edge') for leg in legs) or any(not combo_edge_pair_allowed(a,b) for i,a in enumerate(legs) for b in legs[i+1:]):
-        raise ValueError('Proven Edges eligibility or same-game stat group conflict.')
+    if not combo_selection_valid(legs):
+        raise ValueError('Combos require different games and stats, Standard lines, and saved probabilities of 50–60%.')
     ranking_context=next((leg.get('ranking_model') for leg in legs if leg.get('ranking_model')),None)
-    key_data=[slate_day(stamp),policy,combo_rules_version(),
+    key_data=[slate_day(stamp),policy,combo_rules_version(),combo_selection_revision(),
         sorted([x['forecast_id'],identity(x['card']),x['direction']] for x in legs)]
     if ranking_context:key_data.append(ranking_context)
     key=hashlib.sha256(encode(key_data).encode()).hexdigest()
     return {'id': key, 'created_at': stamp.isoformat(), 'day': slate_day(stamp),
         'size': len(legs), 'policy':policy, 'platform':'prizepicks', 'kind':'paper',
         'legs':json_safe(legs), 'ranking_score':combo_rank(legs,policy),
-        'rules_version':combo_rules_version(), 'ranking_model':ranking_context or {'version':'eligibility-diversity-v1'}, 'payout_terms':None,
+        'rules_version':combo_rules_version(), 'selection_revision':combo_selection_revision(),
+        'ranking_model':ranking_context or {'version':'eligibility-diversity-v1'}, 'payout_terms':None,
         'note':'Directional paper result. No entry submitted. No multiplied hit probabilities.'}
 
 
@@ -1296,7 +1315,7 @@ def combo_inputs_version(store, reference=None):
     health=store.get('health',slate_day(current)) or {}
     prep=store.get('preparation','last') or {}
     return [combo_rules_version(),store.get('combo_ranking','mode','original'),(store.get('pick_reliability_evaluation','latest') or {}).get('input_digest'),board.get('v4_scan_at'),health.get('checked_at'),prep.get('updated_at') or prep.get('run_at'),
-            prep.get('ready'),int(current.timestamp()//300),board.get('_side_metadata_revision'),'eligibility-diversity-v1']
+            prep.get('ready'),int(current.timestamp()//300),board.get('_side_metadata_revision'),combo_selection_revision()]
 
 
 def refresh_combo_health(wf, board=None, reference=None):
@@ -1341,8 +1360,10 @@ def combo_research_suggestions(store, tier_mode, size, reference=None):
 
 
 def combo_live_check(store, combo, reference=None):
-    if combo.get('rules_version') != combo_rules_version():
-        return False, 'Rebuild needed under the current MC V1 combo rules.'
+    if (combo.get('rules_version') != combo_rules_version()
+            or combo.get('selection_revision') != combo_selection_revision()
+            or not combo_selection_valid(combo['legs'])):
+        return False, 'Rebuild needed under the current Proven Edges combo rules.'
     allowed,note=combo_board_ready(store,reference)
     if not allowed:return False,note
     current = combo_clock(reference)
@@ -1618,7 +1639,7 @@ def update_combos(store, generate=False, reference=None, quote_mode="verified"):
         allowed,held_reason=combo_board_ready(store,current)
         generate=allowed
     if generate:
-        for tier_mode in ('mixed','standard','goblin'):
+        for tier_mode in ('mixed','standard'):
             pool, excluded=combo_pool(store,current,tier_mode=tier_mode,quote_mode=quote_mode)
             suggestions={'created_at':current.isoformat(),'day':slate_day(current),
                          'eligible_players':len(pool),'excluded':excluded,'sizes':{},'tier_mode':tier_mode,'quote_mode':quote_mode,
@@ -1817,10 +1838,7 @@ def render_combos(wf, st):
             st.caption('Saved combo history is preserved. New suggestions wait for the complete board; no extra odds requests are made.')
             return
         size=st.segmented_control('Players',[2,3,4,5,6],default=2,key='combo_size') or 2
-        if st.session_state.get('combo_tier_mode') == 'Demon only':
-            st.session_state.pop('combo_tier_mode')
-        tier_choice=st.segmented_control('Line types',['Standard only','Goblin only','Mixed tiers'],default='Standard only',key='combo_tier_mode') or 'Standard only'
-        tier_mode={'Standard only':'standard','Goblin only':'goblin','Mixed tiers':'mixed'}[tier_choice]
+        tier_mode='standard'
         with st.expander('Builder tools & exclusions', expanded=False):
             basis=st.segmented_control('Combo inputs',['Saved projections','Verified current lines'],default='Saved projections',key='combo_quote_basis') or 'Saved projections'
             quote_mode='research' if basis=='Saved projections' else 'verified'
@@ -1828,8 +1846,7 @@ def render_combos(wf, st):
                 st.warning('Saved-projection paper combos: quoted lines may be stale. Verify each live line, tier and offered side before using an entry. Injury, history, player identity and model direction checks still apply.')
             snapshot=wf.store.get('combo_suggestions',slate_day()+(':'+tier_mode if tier_mode!='mixed' else '')+(':research' if quote_mode=='research' else '')) or {}
             st.caption('Alternatives reduce player reuse across combo sizes when qualifying entries rank within 0.10 points. Limited pools can still require overlap; diversification does not establish a higher hit rate.')
-            st.caption('Standard only uses regular lines. Mixed tiers can include Goblins. Exact offered directions are required in both views.')
-            st.caption('Suggestions prioritize eligibility and diversification. Gap size is diagnostic, not validated confidence or expected return. Special tiers can lower payouts; check the actual PrizePicks entry. Browsing makes no odds requests.')
+            st.caption('Standard and Regular lines only. Each leg needs a different game and stat, an offered direction, and a saved probability of 50–60%.')
             if st.button('Build from saved board',key='combo_build'):
                 try:
                     if quote_mode=='research':combo_research_suggestions(wf.store,tier_mode,size)
@@ -1866,7 +1883,7 @@ def render_combos(wf, st):
                     update_combos(wf.store,generate=True)
                     snapshot=wf.store.get('combo_suggestions',slate_day()+(':'+tier_mode if tier_mode!='mixed' else '')) or {}
             if not snapshot:
-                st.info('No saved '+tier_choice.lower()+' suggestions yet. Build from the saved board or wait for the board worker. Other tiers are never used to fill a tier-specific slip.')
+                st.info('No saved Standard suggestions yet. Build from the saved board or wait for the board worker.')
                 return
             st.caption(f"Prepared {snapshot['created_at']} UTC · {snapshot['eligible_players']} eligible players")
             if not snapshot['eligible_players']:
@@ -1878,21 +1895,20 @@ def render_combos(wf, st):
                     st.warning('No verified combo candidates passed all pregame checks. See the exclusion breakdown; rebuilding alone does not refresh provider lines or injury checks.')
             with st.container():
                 st.markdown('**Selection checks and exclusion reasons**')
-                st.write('At least five history games; no minimum gap cutoff; checks within one hour; one player per team; one per game when enough eligible games are available, otherwise up to two per game. These thresholds are not calibrated probabilities. No matching injury entry does not confirm starting.')
+                st.write('Requires at least five history games, an availability check within one hour, and a different team for each leg.')
                 if snapshot.get('excluded'):
                     st.dataframe(pd.DataFrame([{'Reason':k,'Lines excluded':v} for k,v in sorted(snapshot['excluded'].items(),key=lambda item:-item[1])]),hide_index=True,width='stretch')
                 else:
                     st.caption('No rejection reasons recorded. The saved board may be empty; check the Plays tab and board storage.')
         keys=(snapshot.get('sizes') or {}).get(str(size),[])
         if not keys:
-            from collections import Counter
             current_pool,_=combo_pool(wf.store,tier_mode=tier_mode,quote_mode=quote_mode)
-            game_counts=Counter(leg['event_id'] for leg in current_pool)
-            capacity=len({str(leg['team_id']) for leg in current_pool})
+            games=len({leg['event_id'] for leg in current_pool})
+            stats=len({combo_stat_key(leg['card']) for leg in current_pool})
+            capacity=min(games, stats, len({leg['team_id'] for leg in current_pool}))
             if capacity<size:
-                st.info(f'{size} players require {size} different eligible teams. '
-                        f'Current eligible pool: {len(current_pool)} players across {capacity} teams; '
-                        f'maximum {min(6,capacity)} players before other combo checks.')
+                st.info(f'{size} legs require {size} different eligible games, stats, and teams. '
+                        f'The current pool has {games} games and {stats} stats.')
             else:
                 st.info(f'No saved {size}-player combo passed the builder checks. Rebuilding uses saved inputs and does not refresh stale lines.')
             available=[str(n) for n in range(2,7) if (snapshot.get('sizes') or {}).get(str(n))]
@@ -1900,18 +1916,15 @@ def render_combos(wf, st):
             st.caption('A larger combo needs additional eligible players and games. Stale lines cannot be made current by rebuilding. Current lines can be confirmed in Settings → Enter current PrizePicks lines without API credits.')
         for number,key in enumerate(keys,1):
             combo=wf.store.get('combo',key)
-            if not combo or combo.get('rules_version')!=combo_rules_version():continue
-            allowed_tiers={'standard':{'standard','regular'},'goblin':{'goblin'},'demon':{'demon'}}
-            if tier_mode!='mixed' and any(str(leg['card'].get('Line Type','')).lower() not in allowed_tiers[tier_mode] for leg in combo['legs']):
-                st.warning('Saved suggestion has a different line type and is hidden. Rebuild from the completed board.')
+            if (not combo or combo.get('selection_revision')!=combo_selection_revision()
+                    or not combo_selection_valid(combo['legs'])):
                 continue
             valid,note=combo_live_check(wf.store,combo)
             with st.container(border=True,key='combo_option_'+key):
                 st.markdown(f'**Option {number} · {size} players**')
                 st.caption(('Ready for platform review · ' if valid else 'Needs review · ')+note)
                 games=len({leg['event_id'] for leg in combo['legs']})
-                st.caption(f'{games} games · {size-games} extra same-game legs · Related outcomes may move together. Special tiers may change payouts.')
-                if games<size:st.caption(combo_same_game_note(combo))
+                st.caption(f'{games} different games · {size} different stats')
                 exposure=combo_player_exposure(wf.store,tier_mode,quote_mode,size)
                 shared=sum(exposure.get(str(leg['player_id']),0)>0 for leg in combo['legs'])
                 if shared:

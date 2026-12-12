@@ -97,7 +97,7 @@ class BoardCompletionTests(unittest.TestCase):
         self.assertIn('Projections 5m 0s',st.caption.call_args_list[0].args[0])
         st.info.assert_not_called()
 
-    def test_supported_tier_buckets_stay_separate(self):
+    def test_board_worker_builds_only_standard_combos(self):
         store=fixture.populated(6);board=store.get('board','board')
         for card in list(board['v4_rows']):
             original=store.get('forecast',fixture.env['identity'](card))
@@ -108,12 +108,12 @@ class BoardCompletionTests(unittest.TestCase):
         store.put('board','board',board)
         fixture.env['update_combos'](store,True,fixture.REF)
         self.assertIsNone(store.get('combo_suggestions','2026-11-09:demon'))
-        for mode in ('standard','goblin','mixed'):
+        self.assertIsNone(store.get('combo_suggestions','2026-11-09:goblin'))
+        for mode in ('standard','mixed'):
             snapshot=store.get('combo_suggestions','2026-11-09'+(':'+mode if mode!='mixed' else ''))
             self.assertEqual(snapshot['tier_mode'],mode)
             self.assertTrue(snapshot['sizes']['2'])
-            if mode!='mixed':
-                for keys in snapshot['sizes'].values():
-                    for key in keys:
-                        self.assertTrue(all(l['card']['Line Type'].lower()==mode for l in store.get('combo',key)['legs']))
+            for keys in snapshot['sizes'].values():
+                for key in keys:
+                    self.assertTrue(all(l['card']['Line Type']=='Standard' for l in store.get('combo',key)['legs']))
 
