@@ -42,6 +42,14 @@ def test_moved_line_requires_verified_neighbor_and_strict_threshold():
     def detect(card=card, rows=quotes, columns=('PTS',), offered=('MORE', 'LESS')):
         return experimental_moved_line(card, rows, current, compare, columns, offered)
 
+    target = dict(card, Line=5.5)
+    neighbor_quotes = [dict(q, Line=6.5) for q in quotes]
+    for mean, expected in [(5.6, None), (5.99, None), (6.0, 'MORE'), (6.01, 'MORE'),
+                           (5.01, None), (5.0, 'LESS'), (4.99, 'LESS')]:
+        with patch('scipy.optimize.brentq', return_value=mean):
+            pick = detect(card=target, rows=neighbor_quotes)
+        assert (pick['side'] if pick else None) == expected
+
     result = detect()
     assert result['side'] == 'MORE'
     assert result['book_line'] == 21

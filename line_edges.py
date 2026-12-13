@@ -173,7 +173,7 @@ def poisson_outcomes(mean, line):
             float(poisson.pmf(threshold, mean)) if integer_line else 0.0)
 
 
-def poisson_shift(book_more, book_line, target_line):
+def poisson_shift(book_more, book_line, target_line, *, min_mean_gap=0.0):
     """Fit the Pinnacle no-push probability, then evaluate the target line."""
     from scipy.optimize import brentq
 
@@ -186,6 +186,8 @@ def poisson_shift(book_more, book_line, target_line):
     try:
         mean = brentq(difference, 1e-8, 500)
     except (ValueError, ZeroDivisionError):
+        return None
+    if abs(mean - target_line) < min_mean_gap:
         return None
     more, less, push = poisson_outcomes(mean, target_line)
     return (more / (more + less), push) if more + less else None
@@ -244,7 +246,7 @@ def experimental_moved_line(card, rows, reference, compare, columns, offered):
         book_more, _ = power_devig(book['over_price'], book['under_price'])
     except (KeyError, TypeError, ValueError):
         return None
-    estimated = poisson_shift(book_more, neighbor, line)
+    estimated = poisson_shift(book_more, neighbor, line, min_mean_gap=0.5)
     if estimated is None:
         return None
     more, push = estimated
