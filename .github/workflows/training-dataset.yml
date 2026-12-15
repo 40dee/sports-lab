@@ -1,0 +1,32 @@
+name: Research training dataset
+on:
+  push:
+    branches: ['research/training-dataset']
+    paths: ['research/export_training_data.py', '.github/workflows/training-dataset.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  export:
+    if: github.ref == 'refs/heads/research/training-dataset'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install requests scipy
+      - name: Export frozen settled rows with read-only Turso queries
+        run: python -m research.export_training_data
+        env:
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: training_data
+          path: training_data.csv
+          if-no-files-found: error
+          retention-days: 14
