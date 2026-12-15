@@ -1,5 +1,10 @@
 name: Sync Injury News
 on:
+  repository_dispatch:
+    types: [nba-board-wake]
+  push:
+    branches: [main]
+    paths: ['.github/workflows/sync-news.yml', 'scripts/sync_news.py', 'injury_news.py']
   workflow_dispatch:
 permissions:
   contents: read
@@ -8,6 +13,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   sync:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -20,4 +26,4 @@ jobs:
         env:
           TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
-        run: python scripts/sync_news.py
+        run: python -m scripts.sync_news

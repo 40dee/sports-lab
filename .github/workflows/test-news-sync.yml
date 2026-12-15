@@ -27,12 +27,12 @@ jobs:
           from scripts import sync_news
           started = datetime.now(timezone.utc)
           sync_news.main()
-          rows = sync_news.query("SELECT payload FROM sports_records WHERE namespace=? AND key=?", ["injury_news", "latest"], True)
+          rows = sync_news.query("SELECT payload FROM sports_records WHERE namespace=? AND key=?", ["injury_news", sync_news.LIVE_SNAPSHOT_KEY], True)
           assert len(rows) == 1, "Missing news snapshot"
           data = json.loads(rows[0][0]["value"])
           assert datetime.fromisoformat(data["synced_at"]) >= started, "Snapshot not refreshed"
           posts = data["posts"]
-          assert 0 <= len(posts) <= 10
+          assert 0 <= len(posts) <= sync_news.MAX_POSTS
           assert all(sync_news.is_fresh(p['timestamp'], datetime.fromisoformat(data['synced_at'])) for p in posts), 'Expired or future news saved'
           assert len({p["link"] for p in posts}) == len(posts)
           assert all(p["text"] and p["link"] and datetime.fromisoformat(p["timestamp"]).tzinfo for p in posts)

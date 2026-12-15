@@ -1060,8 +1060,8 @@ def combo_pool(store, reference=None, tier_mode="mixed", quote_mode="verified"):
     index = forecast_index(saved_forecast_records(store,current))
     line_checks=dict(store.items('odds_refresh'))
     ranking_context={'version':combo_rules_version(),'basis':'Product of saved leg probabilities'}
-    from injury_news import read_posts, status_for
-    news_posts = read_posts(store)
+    from injury_news import card_news_key, live_status_for, read_live_posts
+    news_posts = read_live_posts(store)
     pool, excluded, seen = [], {}, set()
     def reject(reason): excluded[reason] = excluded.get(reason, 0) + 1
     for card in board.get('v4_rows') or []:
@@ -1076,7 +1076,7 @@ def combo_pool(store, reference=None, tier_mode="mixed", quote_mode="verified"):
             reject('Duplicate eligible market'); continue
         if not today_pregame(card.get('Start (UTC)'), current):
             reject('Game not upcoming today (Pacific time)'); continue
-        if status_for(news_posts, card.get('Player'), card.get('Start (UTC)')) == 'OUT':
+        if live_status_for(news_posts, *card_news_key(card), current) == 'OUT':
             reject('Ruled out by news feed.'); continue
         frozen = saved_prediction(index, card)
         result = (frozen or {}).get('result') or {}
@@ -1390,6 +1390,8 @@ def combo_research_suggestions(store, tier_mode, size, reference=None):
 
 
 def combo_live_check(store, combo, reference=None):
+    from injury_news import card_news_key, live_status_for, read_live_posts
+
     if (combo.get('rules_version') != combo_rules_version()
             or combo.get('selection_revision') != combo_selection_revision()
             or not combo_selection_valid(combo['legs'])):
@@ -1397,6 +1399,10 @@ def combo_live_check(store, combo, reference=None):
     allowed,note=combo_board_ready(store,reference)
     if not allowed:return False,note
     current = combo_clock(reference)
+    news_posts = read_live_posts(store)
+    if any(live_status_for(news_posts, *card_news_key(leg['card']), current) == 'OUT'
+           for leg in combo['legs']):
+        return False, 'A player was ruled out by Bluesky injury news.'
     board = store.get('board','board') or {}
     if len({str(leg['team_id']) for leg in combo['legs']}) != len(combo['legs']):
         return False,'Rebuild needed: each player must be from a different team.'
@@ -1943,14 +1949,26 @@ def render_combos(wf, st):
             available=[str(n) for n in range(2,7) if (snapshot.get('sizes') or {}).get(str(n))]
             if available:st.caption('Saved suggestions exist for these player counts: '+', '.join(available)+'. Each entry is rechecked before use.')
             st.caption('A larger combo needs additional eligible players and games. Stale lines cannot be made current by rebuilding. Current lines can be confirmed in Settings → Enter current PrizePicks lines without API credits.')
+        from injury_news import card_news_key, live_status_for, news_warning, read_live_posts
+        news_posts = read_live_posts(wf.store)
+        reference = combo_clock()
+        hidden_out = 0
         for number,key in enumerate(keys,1):
             combo=wf.store.get('combo',key)
             if (not combo or combo.get('selection_revision')!=combo_selection_revision()
                     or not combo_selection_valid(combo['legs'])):
                 continue
+            statuses = [(leg['card']['Player'], live_status_for(news_posts, *card_news_key(leg['card']), reference))
+                        for leg in combo['legs']]
+            if any(status == 'OUT' for _, status in statuses):
+                hidden_out += 1
+                continue
             valid,note=combo_live_check(wf.store,combo)
             with st.container(border=True,key='combo_option_'+key):
                 st.markdown(f'**Option {number} · {size} players**')
+                for player, status in statuses:
+                    if warning := news_warning(status):
+                        st.warning(f'{player} · {warning}')
                 st.caption(('Ready for platform review · ' if valid else 'Needs review · ')+note)
                 games=len({leg['event_id'] for leg in combo['legs']})
                 st.caption(f'{games} different games · {size} different stats')
@@ -1981,6 +1999,8 @@ def render_combos(wf, st):
                             st.success('Played entry recorded separately from paper suggestions.')
                         except (ValueError,TypeError,json.JSONDecodeError) as error:st.error(str(error))
 
+        if hidden_out:
+            st.caption(f'{hidden_out} saved combo suggestion(s) hidden because a player was ruled out.')
     else:
         marked=[v for _,v in wf.store.items('combo_played') if v.get('active')]
         marked.sort(key=lambda v:v.get('marked_at',''),reverse=True)
@@ -11699,7 +11719,7 @@ def ui_card_header(card, frozen, direction_class, direction_text, prop_text, mar
       <div class="sl-side {direction_class}">{ui_text(direction_text)}</div></div>'''
 
 
-def ui_card(card, frozen, health, line_checks):
+def ui_card(card, frozen, health, line_checks, injury_warning=""):
     """Mobile-first pick card. Only frozen model values are displayed."""
     result = (frozen or {}).get('result') or {}
     health = (health.get('players') or {}).get(player_health_key(card)) or {}
@@ -11730,6 +11750,7 @@ def ui_card(card, frozen, health, line_checks):
     prob_text = f'{probability:.0%}' if probability is not None else '—'
     prob_label='Saved est. hit' if fantasy_weights(card) and not fresh else 'Est. hit'
     footer=[]
+    if injury_warning:footer.append(injury_warning)
     if health.get('blocked'):footer.append('Unavailable · '+str(health.get('note') or 'Player status requires review'))
     elif health.get('statuses'):footer.append('Injury: '+', '.join(health['statuses']))
     if result and not pick_is_selectable(card,result):footer.append(pick_side_note(card,result))
@@ -12247,7 +12268,7 @@ def track_moved_line_pick(store, signature, card, pick, frozen, reference):
     }, immutable=True)
 
 
-def ui_moved_line_card(card, pick, frozen):
+def ui_moved_line_card(card, pick, frozen, injury_warning=""):
     side = pick['Side']
     direction = '↑ MORE' if side == 'MORE' else '↓ LESS'
     st.markdown(ui_html(f'''<div class="sl-card sl-compact">
@@ -12256,7 +12277,7 @@ def ui_moved_line_card(card, pick, frozen):
       <div class="sl-proj"><small>PrizePicks</small><b>{pick['PrizePicks line']:g}</b></div>
       <div class="sl-proj"><small>Pinnacle</small><b>{pick['Pinnacle line']:g}</b></div>
       <div class="sl-proj"><small>Poisson hit</small><b>{pick['Hit if no push']:.2%}</b></div></div>
-      <div class="sl-footer">Push probability {pick['Push']:.2%}</div></div>'''), unsafe_allow_html=True)
+      <div class="sl-footer">Push probability {pick['Push']:.2%}{ui_text(' · ' + injury_warning) if injury_warning else ''}</div></div>'''), unsafe_allow_html=True)
 
 
 def moved_line_quote_reference(cards, rows, saved_rows, reference):
@@ -12314,13 +12335,15 @@ def plays_page(records, view_key, per_page=50):
     return records[start:start + per_page]
 
 
-def render_experimental_moved_lines(rows, saved_rows, health, blocked_news, reference, store, forecasts):
+def render_experimental_moved_lines(rows, saved_rows, health, blocked_news, reference, store, forecasts, warnings=None):
+    from injury_news import card_news_key
+
     st.caption("Experimental Pinnacle estimate for Standard PTS and PRA. "
                "Hit probability is conditional on no push.")
     players = health.get('players', {})
     cards = [card for card in rows
              if card.get('Decoded') and today_pregame(card.get('Start (UTC)'), reference)
-             and card.get('Player') not in blocked_news
+             and card_news_key(card) not in blocked_news
              and not (players.get(player_health_key(card)) or {}).get('blocked')]
     quote_reference = moved_line_quote_reference(cards, rows, saved_rows, reference)
     ranked = calculate_moved_line_picks(cards, rows, saved_rows, quote_reference) if cards else []
@@ -12339,7 +12362,7 @@ def render_experimental_moved_lines(rows, saved_rows, health, blocked_news, refe
         for column, (signature, (card, pick)) in zip(st.columns(2, gap='small'), visible[offset:offset + 2]):
             with column:
                 frozen = saved_prediction(forecasts, card) or {}
-                ui_moved_line_card(card, pick, frozen)
+                ui_moved_line_card(card, pick, frozen, (warnings or {}).get(card_news_key(card), ''))
                 if not offline and signature not in tracked:
                     try:
                         track_moved_line_pick(store, signature, card, pick, frozen, reference)
@@ -12368,6 +12391,19 @@ def ui_saved_quote_rows():
     return st.session_state.get('_ui_saved_quote_rows', [])
 
 
+def board_live_injuries(rows, posts, reference):
+    from injury_news import card_news_key, live_status_for
+
+    statuses = {}
+    if posts:
+        players = {card_news_key(card) for card in rows if today_pregame(card.get('Start (UTC)'), reference)}
+        for player in players:
+            status = live_status_for(posts, *player, reference)
+            if status in ('OUT', 'QUESTIONABLE', 'DOUBTFUL'):
+                statuses[player] = status
+    return statuses
+
+
 def ui_board(page):
     # Browsing renders saved forecasts only; worker controls live in Settings.
     rows = st.session_state.get('v4_rows', [])
@@ -12377,23 +12413,25 @@ def ui_board(page):
         forecasts = fantasy_plays_index(workflow_store, rows, forecasts, reference)
     health = workflow_store.get('health', slate_day()) or {}
     coverage = workflow_store.get('coverage', slate_day()) or {}
-    from injury_news import read_posts, status_for, pass_result
-    news_posts = read_posts(workflow_store)
-    blocked_news = set()
+    from injury_news import card_news_key, news_warning, read_live_posts
+    injuries = board_live_injuries(rows, read_live_posts(workflow_store), reference)
+    blocked_news = {key for key, status in injuries.items() if status == 'OUT'}
+    warnings = {key: news_warning(status) for key, status in injuries.items() if status != 'OUT'}
     for card in rows:
         frozen = saved_prediction(forecasts, card)
         if frozen:
-            if status_for(news_posts, card.get('Player'), card.get('Start (UTC)')) == 'OUT':
-                frozen = dict(frozen, result=pass_result(dict(frozen.get('result') or {})))
-                blocked_news.add(str(card.get('Player')))
             forecasts[identity(card)] = frozen
     if blocked_news:
-        st.warning('Ruled out by news feed: ' + ', '.join(sorted(blocked_news)))
+        st.warning('Ruled out by Bluesky injury news: ' + ', '.join(sorted({name for name, _ in blocked_news})))
     selected = st.session_state.get('selected_prop_card')
-    if selected is not None and (str(selected.get('Platform','')).lower()=='draftkings' or not today_pregame(selected.get('Start (UTC)'))):
+    if selected is not None and (str(selected.get('Platform','')).lower()=='draftkings'
+                                 or card_news_key(selected) in blocked_news
+                                 or not today_pregame(selected.get('Start (UTC)'))):
         st.session_state.pop('selected_prop_card', None)
         selected = None
     if selected is not None:
+        if warning := warnings.get(card_news_key(selected)):
+            st.warning(warning)
         ui_detail(selected, forecasts)
         return
     st.subheader('Your NBA plays')
@@ -12406,7 +12444,7 @@ def ui_board(page):
         market_choice=st.segmented_control('Market',['All','Sharp aligned','Sharp 54%+','Moved-Line +EV'],default='All',key='plays_clean_market',width='stretch') or 'All'
         if market_choice == 'Moved-Line +EV':
             render_experimental_moved_lines(rows, ui_saved_quote_rows(),
-                                            health, blocked_news, reference, workflow_store, forecasts)
+                                            health, blocked_news, reference, workflow_store, forecasts, warnings)
             return
         market_filter={'All':'All','Sharp aligned':'✓ Sharp aligned (53.5%+)','Sharp 54%+':'🔥 Sharp +EV (54%+)'}[market_choice]
     stat_choice=st.segmented_control('Stat',['All','PTS','REB','AST','PRA','3PM','Fantasy'],default='All',key='plays_clean_stat',width='stretch') or 'All'
@@ -12436,6 +12474,8 @@ def ui_board(page):
                    and utc_timestamp(c.get('Start (UTC)')) > cutoff]
     unique = {}
     for card in records:
+        if card_news_key(card) in blocked_news:
+            continue
         if not card.get('Decoded') or not market_columns(card):
             continue
         if page != 'Saved':
@@ -12574,7 +12614,7 @@ def ui_board(page):
         for column, card in zip(card_columns, visible[offset:offset + 2]):
             with column:
                 frozen = saved_prediction(forecasts,card)
-                ui_card(card, frozen, health, line_checks)
+                ui_card(card, frozen, health, line_checks, warnings.get(card_news_key(card), ''))
 
 
 # ---------------- APP HEADER ----------------
@@ -13048,8 +13088,33 @@ def poll_saved_board_updates():
             st.rerun()
 
 
+@st.fragment(run_every=60)
+def poll_live_injuries():
+    from injury_news import LIVE_SNAPSHOT_KEY, read_live_posts
+
+    page = st.session_state.get('sports_lab_page', 'Plays')
+    if page != 'Plays' and not (page == 'Combos' and st.session_state.get('combo_mode') in (None, 'Suggestions')):
+        return
+    stamp = time.monotonic()
+    last_poll = st.session_state.get('_ui_injury_poll_at')
+    if last_poll is not None and stamp - last_poll < 55:
+        return
+    st.session_state['_ui_injury_poll_at'] = stamp
+    store = workflow.store
+    cache = getattr(store, '_read_cache', None)
+    if isinstance(cache, dict):
+        # Refresh the single small snapshot independently of board publication.
+        cache.pop(('get', 'injury_news', LIVE_SNAPSHOT_KEY), None)
+    statuses = board_live_injuries(st.session_state.get('v4_rows', []), read_live_posts(store), combo_clock())
+    previous = st.session_state.get('_ui_live_injuries')
+    st.session_state['_ui_live_injuries'] = statuses
+    if previous is not None and previous != statuses:
+        st.rerun()
+
+
 render_app_pages()
 poll_saved_board_updates()
+poll_live_injuries()
 
 # ================= END OF APP.PY =================
 

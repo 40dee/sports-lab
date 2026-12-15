@@ -7,6 +7,9 @@ from html.parser import HTMLParser
 from urllib.parse import urlparse
 import feedparser
 import requests
+from injury_news import LIVE_SNAPSHOT_KEY
+
+MAX_POSTS = 250
 
 # Public Bluesky RSS endpoints use stable DID identifiers where known.
 FEEDS = (
@@ -78,17 +81,17 @@ def main():
             print("Feed unavailable:", url, type(exc).__name__)
     if not successful:
         raise SystemExit("All feeds unavailable; previous snapshot preserved (parser rejects expired posts).")
-    rows = query("SELECT payload FROM sports_records WHERE namespace=? AND key=?", ["injury_news", "latest"], True)
+    rows = query("SELECT payload FROM sports_records WHERE namespace=? AND key=?", ["injury_news", LIVE_SNAPSHOT_KEY], True)
     if rows:
         previous = json.loads(rows[0][0]["value"])
         for post in previous.get("posts", []):
             posts.setdefault(post["link"], post)
     now = datetime.now(timezone.utc)
-    latest = sorted((p for p in posts.values() if is_fresh(p.get("timestamp"), now)), key=lambda p: p["timestamp"], reverse=True)[:10]
+    latest = sorted((p for p in posts.values() if is_fresh(p.get("timestamp"), now)), key=lambda p: p["timestamp"], reverse=True)[:MAX_POSTS]
     stamp = now.isoformat()
     payload = json.dumps({"posts": latest, "synced_at": stamp, "feeds_ok": successful, "feeds_total": len(FEEDS)})
     query("INSERT INTO sports_records (namespace,key,payload,updated) VALUES (?,?,?,?) ON CONFLICT(namespace,key) DO UPDATE SET payload=excluded.payload,updated=excluded.updated",
-          ["injury_news", "latest", payload, stamp])
+          ["injury_news", LIVE_SNAPSHOT_KEY, payload, stamp])
     print("Saved", len(latest), "posts from", successful, "of", len(FEEDS), "feeds")
 
 if __name__ == "__main__":

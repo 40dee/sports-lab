@@ -94,6 +94,21 @@ class ComboTests(unittest.TestCase):
    store=populated(1);h=store.get('health','2026-11-09');key=next(iter(h['players']))
    h['players'][key].update(change);store.put('health','2026-11-09',h)
    self.assertEqual(env['combo_pool'](store,REF)[0],[])
+ def test_live_news_removes_out_player_from_saved_and_new_combos(self):
+  store=populated(2)
+  pool,_=env['combo_pool'](store,REF)
+  combo=env['combo_snapshot'](pool,'balanced-v1',REF)
+  forecast=store.get('forecast',pool[0]['forecast_id'])
+  store.put('injury_news','live',{'posts':[
+   {'text':'Player 0 (ankle) ruled out tonight.', 'timestamp':'2026-11-09T17:50:00Z'},
+   {'text':'Player 1 (knee) listed as questionable.', 'timestamp':'2026-11-09T17:51:00Z'},
+  ]})
+  remaining,excluded=env['combo_pool'](store,REF)
+  self.assertEqual([leg['card']['Player'] for leg in remaining],['Player 1'])
+  self.assertEqual(excluded['Ruled out by news feed.'],1)
+  self.assertEqual(env['combo_live_check'](store,combo,REF),
+                   (False,'A player was ruled out by Bluesky injury news.'))
+  self.assertEqual(store.get('forecast',pool[0]['forecast_id']),forecast)
  def test_insufficient_candidates_never_fill_sizes(self):
   store=populated(2);env['update_combos'](store,True,REF)
   self.assertEqual(store.get('combo_suggestions','2026-11-09')['sizes']['6'],[])
