@@ -3,6 +3,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+import streamlit
 
 from line_edges import experimental_moved_line, poisson_outcomes, poisson_shift, stamp
 from market_compare import compare_no_vig
@@ -91,20 +92,31 @@ def test_moved_line_requires_verified_neighbor_and_strict_threshold():
             assert pick['side'] == side
             assert pick['probability'] == pytest.approx(probability)
 
-    names = {'ui_card_header', 'ui_moved_line_card', 'render_experimental_moved_lines', 'track_moved_line_pick'}
+    names = {'ui_card_header', 'ui_moved_line_card', 'render_experimental_moved_lines', 'track_moved_line_pick',
+             'moved_line_quote_reference', 'calculate_moved_line_picks', 'plays_page'}
     nodes = [node for node in ast.parse(Path('app.py').read_text()).body
              if isinstance(node, ast.FunctionDef) and node.name in names]
     st = MagicMock()
+    st.session_state = {}
+    st.cache_data = streamlit.cache_data
     st.columns.return_value = [MagicMock(), MagicMock()]
-    namespace = dict(env, st=st, engine_no_vig=compare, ui_stat=lambda c: 'PTS',
+    compared = MagicMock(side_effect=compare)
+    namespace = dict(env, st=st, engine_no_vig=compared, ui_stat=lambda c: 'PTS',
                      ui_text=str, ui_name=str, ui_html=str, ui_photo=lambda f: '',
                      pick_offered_sides=lambda c: ('MORE', 'LESS'))
     exec(compile(ast.Module(body=nodes, type_ignores=[]), 'app.py', 'exec'), namespace)
     store = Memory()
+    store.put = MagicMock(wraps=store.put)
     render = namespace['render_experimental_moved_lines']
+    namespace['calculate_moved_line_picks'].clear()
     rows = [card, dict(card, Line=22), dict(card, Line=21)]
-    for _ in range(2):
-        render(rows, quotes, {}, set(), current, store, namespace['forecast_index']([]))
+    forecasts = namespace['forecast_index']([])
+    render(rows, quotes, {}, set(), current, store, forecasts)
+    comparisons = compared.call_count
+    assert comparisons > 0
+    render(rows, quotes, {}, set(), stamp('2026-12-11T23:06:00Z'), store, forecasts)
+    assert compared.call_count == comparisons
+    assert store.put.call_count == 2
     tracked = {pick['direction']: pick for _, pick in store.items('moved_line_tracker')}
     assert {side: pick['prizepicks_line'] for side, pick in tracked.items()} == {'MORE': 20, 'LESS': 22}
     assert len(store.items('moved_line_tracker')) == 2
@@ -116,6 +128,25 @@ def test_moved_line_requires_verified_neighbor_and_strict_threshold():
         assert all(label in html for label in ('sl-card sl-compact', 'Player One', card['Game'], 'PTS', 'PrizePicks', 'Pinnacle', 'Poisson hit'))
         assert f"{tracked[side]['probability']:.2%}" in html
     st.dataframe.assert_not_called()
+    later_quote = dict(quotes[0], **{'Provider fetched at': '2026-12-11T23:07:00Z'})
+    quote_reference = namespace['moved_line_quote_reference']
+    assert quote_reference(rows, rows, quotes + [later_quote], current) == stamp(captured)
+    assert quote_reference(rows, rows, quotes + [later_quote], stamp('2026-12-11T23:07:00Z')) == stamp('2026-12-11T23:07:00Z')
+    render(rows, quotes, {}, set(), stamp(card['Start (UTC)']), store, forecasts)
+    assert st.markdown.call_count == 4
+
+
+def test_plays_pagination_caps_a_900_prop_board_at_50_cards():
+    source = ast.parse(Path('app.py').read_text())
+    node = next(node for node in source.body if isinstance(node, ast.FunctionDef) and node.name == 'plays_page')
+    st = MagicMock()
+    namespace = {'st': st}
+    exec(compile(ast.Module(body=[node], type_ignores=[]), 'app.py', 'exec'), namespace)
+    records = list(range(900))
+    for page in (1, 2, 18):
+        st.number_input.return_value = page
+        assert namespace['plays_page'](records, 'standard') == records[(page - 1) * 50:page * 50]
+        assert st.number_input.call_args.kwargs['max_value'] == 18
 
 
 def test_shadow_production_jobs_no_longer_start_prediction_writers():

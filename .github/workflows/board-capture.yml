@@ -8,7 +8,9 @@ on:
         type: boolean
         default: false
   schedule:
-    - cron: '3,13,23,33,43,53 * * * *'
+    # External wakes are on quarter hours. Keep backup wakes apart from them
+    # and the grading worker, without shifting the daily capture window.
+    - cron: '22,52 * * * *'
 permissions:
   contents: read
 concurrency:

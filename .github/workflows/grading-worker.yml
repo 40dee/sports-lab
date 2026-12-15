@@ -8,7 +8,8 @@ on:
   schedule:
     - cron: '8,38 12-23 * * *'
       timezone: 'America/Los_Angeles'
-    - cron: '0 6 * * *'
+    # Avoid the external board wake at 06:00 Pacific.
+    - cron: '8 6 * * *'
       timezone: 'America/Los_Angeles'
 permissions:
   contents: read

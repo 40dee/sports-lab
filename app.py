@@ -11699,10 +11699,10 @@ def ui_card_header(card, frozen, direction_class, direction_text, prop_text, mar
       <div class="sl-side {direction_class}">{ui_text(direction_text)}</div></div>'''
 
 
-def ui_card(card, frozen):
+def ui_card(card, frozen, health, line_checks):
     """Mobile-first pick card. Only frozen model values are displayed."""
     result = (frozen or {}).get('result') or {}
-    health = ((workflow_store.get('health', slate_day()) or {}).get('players') or {}).get(player_health_key(card)) or {}
+    health = (health.get('players') or {}).get(player_health_key(card)) or {}
     direction = str(result.get('direction') or '').upper()
     projection = ui_number(result.get('projection'))
     probability = ui_number(__import__('probability_calibration').display_probability(result))
@@ -11718,7 +11718,7 @@ def ui_card(card, frozen):
             direction_text=pick_display_label(card,result)
             direction_class='pending'
             probability=None
-    fresh, freshness_note = line_freshness(card,refresh_checks=dict(workflow_store.items('odds_refresh')),allow_daily_capture=True)
+    fresh, freshness_note = line_freshness(card, refresh_checks=line_checks, allow_daily_capture=True)
     if result and not fresh and not fantasy_weights(card):
         probability = None
     platform = str(card.get('Platform', '')).upper()
@@ -12259,25 +12259,40 @@ def ui_moved_line_card(card, pick, frozen):
       <div class="sl-footer">Push probability {pick['Push']:.2%}</div></div>'''), unsafe_allow_html=True)
 
 
-def render_experimental_moved_lines(rows, saved_rows, health, blocked_news, reference, store, forecasts):
+def moved_line_quote_reference(cards, rows, saved_rows, reference):
+    from itertools import chain
+    from line_edges import stamp
+
+    # The cache key stays stable until a quote becomes eligible. Keep future
+    # timestamps out and use the real clock separately to exclude live games.
+    latest = pd.Timestamp(reference).floor('D')
+    embedded = chain.from_iterable(card.get('Sportsbook Quotes') or [] for card in cards)
+    for quote in chain(rows, saved_rows, embedded):
+        if str(quote.get('Platform', '')).lower() != 'pinnacle':
+            continue
+        observed = stamp(quote.get('Odds checked (UTC)'))
+        captured = stamp(quote.get('Provider fetched at'))
+        if observed and captured:
+            available = max(observed, captured)
+            if latest < available <= reference:
+                latest = available
+    return latest
+
+
+@st.cache_data(ttl=300, max_entries=8, show_spinner=False)
+def calculate_moved_line_picks(cards, rows, saved_rows, quote_reference):
     from line_edges import experimental_moved_line
     from market_compare import matchup_key
     from team_normalization import normalize_team
 
-    st.caption("Experimental Pinnacle estimate for Standard PTS and PRA. "
-               "Hit probability is conditional on no push.")
     games = {}
     for quote in rows + saved_rows:
         games.setdefault(matchup_key(quote.get('Game'), normalize_team), []).append(quote)
     picks = {}
-    for card in rows:
-        if (not card.get('Decoded') or not today_pregame(card.get('Start (UTC)'), reference)
-                or card.get('Player') in blocked_news
-                or (health.get('players', {}).get(player_health_key(card)) or {}).get('blocked')):
-            continue
+    for card in cards:
         game = matchup_key(card.get('Game'), normalize_team)
         estimate = experimental_moved_line(
-            card, games.get(game, []), reference, engine_no_vig,
+            card, games.get(game, []), quote_reference, engine_no_vig,
             market_columns(card), pick_offered_sides(card),
         )
         if estimate:
@@ -12286,26 +12301,71 @@ def render_experimental_moved_lines(rows, saved_rows, health, blocked_news, refe
                 'PrizePicks line': float(card['Line']), 'Pinnacle line': estimate['book_line'],
                 'Hit if no push': estimate['probability'], 'Push': estimate['push'],
             })
-    if not picks:
+    return sorted(picks.items(), key=lambda item: item[1][1]['Hit if no push'], reverse=True)
+
+
+def plays_page(records, view_key, per_page=50):
+    pages = (len(records) + per_page - 1) // per_page
+    page = 1
+    if pages > 1:
+        page = int(st.number_input('Page', min_value=1, max_value=pages, value=1,
+                                   step=1, key=f'plays_page_{view_key}'))
+    start = (page - 1) * per_page
+    return records[start:start + per_page]
+
+
+def render_experimental_moved_lines(rows, saved_rows, health, blocked_news, reference, store, forecasts):
+    st.caption("Experimental Pinnacle estimate for Standard PTS and PRA. "
+               "Hit probability is conditional on no push.")
+    players = health.get('players', {})
+    cards = [card for card in rows
+             if card.get('Decoded') and today_pregame(card.get('Start (UTC)'), reference)
+             and card.get('Player') not in blocked_news
+             and not (players.get(player_health_key(card)) or {}).get('blocked')]
+    quote_reference = moved_line_quote_reference(cards, rows, saved_rows, reference)
+    ranked = calculate_moved_line_picks(cards, rows, saved_rows, quote_reference) if cards else []
+    if not ranked:
         st.info('No upcoming Standard PTS or PRA lines meet the experimental threshold.')
         return
     offline = getattr(store, 'offline', False)
     tracking_failed = False
-    ranked = sorted(picks.items(), key=lambda item: item[1][1]['Hit if no push'], reverse=True)
-    for offset in range(0, len(ranked), 2):
-        for column, (signature, (card, pick)) in zip(st.columns(2, gap='small'), ranked[offset:offset + 2]):
+    day = slate_day(reference)
+    tracked_day, tracked = st.session_state.get('_ui_moved_line_tracked', (None, set()))
+    if tracked_day != day:
+        tracked = set()
+        st.session_state['_ui_moved_line_tracked'] = (day, tracked)
+    visible = plays_page(ranked, 'moved_line')
+    for offset in range(0, len(visible), 2):
+        for column, (signature, (card, pick)) in zip(st.columns(2, gap='small'), visible[offset:offset + 2]):
             with column:
                 frozen = saved_prediction(forecasts, card) or {}
                 ui_moved_line_card(card, pick, frozen)
-                if not offline:
+                if not offline and signature not in tracked:
                     try:
                         track_moved_line_pick(store, signature, card, pick, frozen, reference)
+                        tracked.add(signature)
                     except Exception:
                         tracking_failed = True
     if offline:
         st.warning('Moved-Line picks cannot be tracked while database access is offline.')
     elif tracking_failed:
         st.warning('Some Moved-Line picks could not be saved for tracking. Reopen this view to retry.')
+
+
+def ui_saved_quote_rows():
+    day = slate_day()
+    revision = (day, st.session_state.get('v4_scan_at'),
+                st.session_state.get('_ui_displayed_board_revision'))
+    if st.session_state.get('_ui_quote_revision') != revision:
+        from line_edges import saved_quotes
+        try:
+            st.session_state['_ui_saved_quote_rows'] = saved_quotes(workflow_store, day)[0]
+        except Exception:
+            st.session_state.pop('_ui_saved_quote_rows', None)
+            st.session_state.pop('_ui_quote_revision', None)
+            return []
+        st.session_state['_ui_quote_revision'] = revision
+    return st.session_state.get('_ui_saved_quote_rows', [])
 
 
 def ui_board(page):
@@ -12317,7 +12377,6 @@ def ui_board(page):
         forecasts = fantasy_plays_index(workflow_store, rows, forecasts, reference)
     health = workflow_store.get('health', slate_day()) or {}
     coverage = workflow_store.get('coverage', slate_day()) or {}
-    line_checks=dict(workflow_store.items('odds_refresh'))
     from injury_news import read_posts, status_for, pass_result
     news_posts = read_posts(workflow_store)
     blocked_news = set()
@@ -12330,13 +12389,6 @@ def ui_board(page):
             forecasts[identity(card)] = frozen
     if blocked_news:
         st.warning('Ruled out by news feed: ' + ', '.join(sorted(blocked_news)))
-    if page=='Plays':
-        quote_revision=(slate_day(),st.session_state.get('v4_scan_at'))
-        if st.session_state.get('_ui_quote_revision')!=quote_revision:
-            from line_edges import saved_quotes
-            try:st.session_state['_ui_saved_quote_rows']=saved_quotes(workflow_store,slate_day())[0]
-            except Exception:st.session_state['_ui_saved_quote_rows']=[]
-            st.session_state['_ui_quote_revision']=quote_revision
     selected = st.session_state.get('selected_prop_card')
     if selected is not None and (str(selected.get('Platform','')).lower()=='draftkings' or not today_pregame(selected.get('Start (UTC)'))):
         st.session_state.pop('selected_prop_card', None)
@@ -12353,7 +12405,7 @@ def ui_board(page):
         view='Top plays' if board_choice=='Model picks' else 'All props'
         market_choice=st.segmented_control('Market',['All','Sharp aligned','Sharp 54%+','Moved-Line +EV'],default='All',key='plays_clean_market',width='stretch') or 'All'
         if market_choice == 'Moved-Line +EV':
-            render_experimental_moved_lines(rows, st.session_state.get('_ui_saved_quote_rows', []),
+            render_experimental_moved_lines(rows, ui_saved_quote_rows(),
                                             health, blocked_news, reference, workflow_store, forecasts)
             return
         market_filter={'All':'All','Sharp aligned':'✓ Sharp aligned (53.5%+)','Sharp 54%+':'🔥 Sharp +EV (54%+)'}[market_choice]
@@ -12438,13 +12490,14 @@ def ui_board(page):
 
         # Keep provider aliases and other PrizePicks players in the matchup for identity checks.
         board_by_game = {}
-        for row in rows + st.session_state.get('_ui_saved_quote_rows', []):
+        for row in rows + ui_saved_quote_rows():
             game = matchup_key(row.get('Game'), engine_team_key)
             board_by_game.setdefault(game, []).append(row)
         sharp_infos={identity(c):consensus_edge_info(c,(saved_prediction(forecasts,c) or {}).get('result') or {},
             board_by_game.get(matchup_key(c.get('Game'), engine_team_key),[])) for c in records}
         records=[c for c in records if consensus_matches_filter(sharp_infos[identity(c)],market_filter)]
     if view == 'Top plays':
+        line_checks = dict(workflow_store.items('odds_refresh'))
         calculated = [c for c in records if identity(c) in forecasts
                    and not (health.get('players', {}).get(player_health_key(c)) or {}).get('blocked', False)]
         verified = [c for c in calculated
@@ -12509,17 +12562,19 @@ def ui_board(page):
     if not records:
         st.info("No matching upcoming picks for today (Pacific time). Try All props or clear filters. The app will not substitute tomorrow's games. Imports and calculation are under Settings.")
         return
-    per_page = 24
-    pages = max(1, (len(records) + per_page - 1) // per_page)
-    page_number = int(st.number_input('Page', min_value=1, max_value=pages, value=1, step=1, key='mobile_page_' + page + '_' + kind + '_' + platform + '_' + direction_filter + '_' + confidence_filter + '_' + str(len(records)))) if pages>1 else 1
-    visible = records[(page_number - 1) * per_page:page_number * per_page]
+    page_key = (page, slate_day(reference), view, market_filter, stat, tier, direction_filter)
+    visible = plays_page(records, page_key, per_page=50 if page == 'Plays' else 24)
+    if view != 'Top plays':
+        line_checks = dict(workflow_store.items('odds_refresh'))
+    # Standard cards may also show a saved moved-line badge.
+    if page == 'Plays':
+        ui_saved_quote_rows()
     for offset in range(0, len(visible), 2):
         card_columns = st.columns(2, gap='small')
         for column, card in zip(card_columns, visible[offset:offset + 2]):
             with column:
-                key = identity(card)
                 frozen = saved_prediction(forecasts,card)
-                ui_card(card, frozen)
+                ui_card(card, frozen, health, line_checks)
 
 
 # ---------------- APP HEADER ----------------
@@ -12871,8 +12926,7 @@ def render_app_pages():
     st.session_state["sports_lab_page"] = app_page
     if st.session_state.get("last_ui_page") != app_page:
         st.session_state.pop("selected_prop_card", None)
-        for cache_key in ('_ui_saved_quote_rows', '_ui_quote_revision',
-                          'calculated_board', '_prepared_full_backup',
+        for cache_key in ('calculated_board', '_prepared_full_backup',
                           '_prepared_history_cache_backup'):
             st.session_state.pop(cache_key, None)
         st.session_state["last_ui_page"] = app_page

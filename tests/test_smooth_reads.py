@@ -79,6 +79,17 @@ class SmoothReadTests(unittest.TestCase):
   self.store._read_cache={};self.store.research_forecast_items()
   self.store.put('forecast','second',dict(self.frozen,id='second'))
   self.assertEqual(len(self.store.research_forecast_items()),2)
+ def test_plays_slate_and_refresh_reads_do_not_repeat_sql_on_rerun(self):
+  self.store.put('forecast','older',dict(self.frozen,card=dict(self.card,**{
+   'Start (UTC)':'2026-11-12T00:10:00Z'})))
+  self.store.put('odds_refresh','game',{'state':'verified'})
+  self.store._read_cache={}
+  self.store.query=Mock(wraps=self.store.query)
+  for _ in range(3):
+   self.assertEqual([key for key,_ in self.store.forecast_items(
+    day='2026-11-12',upcoming_after='2026-11-12T22:00:00+00:00')],['first'])
+   self.assertEqual(dict(self.store.items('odds_refresh')),{'game':{'state':'verified'}})
+  self.assertEqual(self.store.query.call_count,2)
  def poll(self,stage,verified=True,page='Plays',same_revision=False):
   run={'started_at':'start','stage':stage,'finished_at':'finish' if stage=='finished' else None}
   values={('board_run','day'):run,('preparation','last'):{'ready':3,'unavailable':0,'state':'running'}}

@@ -20,7 +20,7 @@ class DailyBoardUiTests(unittest.TestCase):
   for name in ('ui_number','ui_html','ui_forecast_model','ui_card_header','ui_card'):
    node=next(n for n in TREE.body if isinstance(n,ast.FunctionDef) and n.name==name)
    exec(compile(ast.Module(body=[node],type_ignores=[]),'app.py','exec'),env)
-  env['ui_card'](card,{'result':result})
+  env['ui_card'](card,{'result':result},{},{})
   return st.markdown.call_args.args[0],st.button.call_args
  def test_same_day_afternoon_capture_shows_probability_and_research_button(self):
   html,button=self.render(['MORE','LESS'])
