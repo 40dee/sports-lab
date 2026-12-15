@@ -1,0 +1,101 @@
+name: Research training as-of audit
+on:
+  push:
+    branches: ['research/training-dataset']
+    paths: ['.github/workflows/training-asof-audit.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  provenance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: training_data
+          run-id: 49620269762
+          github-token: ${{ github.token }}
+          path: audit-input
+      - run: python -m pip install requests
+      - name: Check forecast provenance with Turso SELECT
+        env:
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+        run: |
+          python - <<'PY'
+          import csv
+          import json
+          from collections import Counter, defaultdict
+          from datetime import datetime
+          from statistics import median
+          from scripts import audit_export
+
+          with open("audit-input/training_data.csv", newline="", encoding="utf-8") as source:
+              rows = {row["forecast_id"]: row for row in csv.DictReader(source)}
+          keys = list(rows)
+          counts = defaultdict(Counter)
+          age = defaultdict(list)
+          lines = Counter()
+          features = {
+              "injury_checked": "result.availability.checked_at",
+              "injury_fetched": "result.availability.fetched_at",
+              "context_as_of": "result.predictive_context.as_of",
+              "game_context_fetched": "result.game_context.fetched_at",
+              "odds_api_observed": 'card."Odds checked (UTC)"',
+              "odds_api_fetched": 'card."Provider fetched at"',
+              "native_observed": 'card."Tier Observed At"',
+              "native_fetched": 'card."Tier Fetched At"',
+          }
+          select = ", ".join("json_extract(f.payload, '$." + field + "')" for field in features)
+          def stamp(value):
+              try:
+                  parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+                  return parsed if parsed.tzinfo else None
+              except ValueError:
+                  return None
+
+          for offset in range(0, len(keys), 200):
+              batch = ", ".join("'" + key.replace("'", "''") + "'" for key in keys[offset:offset + 200])
+              audit_export.SQL = f"""SELECT f.key, json_extract(f.payload, '$.created_at'),
+                  json_extract(f.payload, '$.card.Line'), {select},
+                  coalesce(json_extract(p.payload, '$.data.fetched_at'), json_extract(f.payload, '$.result.advanced.fetched_at')),
+                  coalesce(json_extract(d.payload, '$.data.fetched_at'), json_extract(f.payload, '$.result.position_data.fetched_at'))
+                  FROM sports_records f
+                  LEFT JOIN sports_records p ON p.namespace='source' AND p.key=json_extract(f.payload,'$.result.advanced.source_ref')
+                  LEFT JOIN sports_records d ON d.namespace='source' AND d.key=json_extract(f.payload,'$.result.position_data.source_ref')
+                  WHERE f.namespace='forecast' AND f.key IN ({batch})"""
+              for key, created, line, *raw in audit_export.read_rows():
+                  row = rows[key]
+                  clock = stamp(row["forecast_created_at"])
+                  lines["found"] += 1
+                  lines["matching_line"] += line is not None and float(line) == float(row["prizepicks_line"])
+                  lines["matching_forecast_time"] += stamp(created) == clock
+                  for name, value in zip([*features, "pace_source_fetched", "defense_source_fetched"], raw, strict=True):
+                      native = row["prizepicks_line_source"] == "prizepicksapi.com"
+                      if (name.startswith("native") and not native) or (name.startswith("odds_api") and native):
+                          continue
+                      if name == "game_context_fetched" and not row["game_total"]:
+                          continue
+                      time = stamp(value)
+                      status = "missing" if time is None else "before" if time < clock else "equal" if time == clock else "after"
+                      counts[name][status] += 1
+                      if name in ("pace_source_fetched", "defense_source_fetched"):
+                          column = "pace_factor" if name.startswith("pace") else "opponent_defense_factor"
+                          if float(row[column]) != 1.0:
+                              counts[name + "_non_neutral"][status] += 1
+                      if time is not None and name.startswith(("native", "odds_api")):
+                          age[name].append((clock - time).total_seconds() / 60)
+          print("AUDIT_PROVENANCE", json.dumps({
+              "csv_rows": len(keys), "lines": lines, "timestamps": counts,
+              "quote_age_minutes": {name: [round(min(values), 3), round(median(values), 3), round(max(values), 3)]
+                                    for name, values in age.items()},
+          }, sort_keys=True))
+          assert lines["found"] == len(keys)
+          PY
