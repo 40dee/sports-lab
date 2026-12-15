@@ -216,8 +216,13 @@ def main():
             skipped[reason] += 1
             continue
         card = forecast["card"]
-        forecasts.append((row, card, (forecast.get("result") or {}).get("market") or {}))
         peers[same_game(card)].setdefault((card["Player"], card.get("Start (UTC)")), []).append(row["forecast_created_at"])
+        # Keep all valid names for anchor matching, even if the pick cannot be exported.
+        result = forecast.get("result") or {}
+        if result.get("selection_allowed") is not True:
+            skipped["selection_not_allowed"] += 1
+            continue
+        forecasts.append((row, card, result.get("market") or {}))
 
     archive = defaultdict(list)
     for _, payload in pages("""SELECT key,json_object(
