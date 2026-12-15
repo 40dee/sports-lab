@@ -9,7 +9,7 @@ permissions:
 jobs:
   provenance:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -53,7 +53,20 @@ jobs:
               "native_observed": 'card."Tier Observed At"',
               "native_fetched": 'card."Tier Fetched At"',
           }
-          select = ", ".join("json_extract(f.payload, '$." + field + "')" for field in features)
+          def field_value(payload, field):
+              value = payload
+              for part in field.split(".", 2):
+                  value = (value or {}).get(part.strip('"'))
+              return value
+
+          def values_from_payload(payload):
+              for field in features.values():
+                  parent, _, tail = field.partition(".")
+                  value = payload.get(parent) or {}
+                  if tail.startswith('"'):
+                      yield value.get(tail.strip('"'))
+                  else:
+                      yield field_value(payload, field)
           def stamp(value):
               try:
                   parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
@@ -61,17 +74,19 @@ jobs:
               except ValueError:
                   return None
 
-          for offset in range(0, len(keys), 200):
-              batch = ", ".join("'" + key.replace("'", "''") + "'" for key in keys[offset:offset + 200])
+          for offset in range(0, len(keys), 50):
+              batch = ", ".join("'" + key.replace("'", "''") + "'" for key in keys[offset:offset + 50])
               audit_export.SQL = f"""SELECT f.key, json_extract(f.payload, '$.created_at'),
-                  json_extract(f.payload, '$.card.Line'), {select},
+                  json_extract(f.payload, '$.card.Line'),
+                  json_remove(f.payload,'$.snapshot','$.result.games','$.result.roster','$.result.analytical_forecast'),
                   coalesce(json_extract(p.payload, '$.data.fetched_at'), json_extract(f.payload, '$.result.advanced.fetched_at')),
                   coalesce(json_extract(d.payload, '$.data.fetched_at'), json_extract(f.payload, '$.result.position_data.fetched_at'))
                   FROM sports_records f
                   LEFT JOIN sports_records p ON p.namespace='source' AND p.key=json_extract(f.payload,'$.result.advanced.source_ref')
                   LEFT JOIN sports_records d ON d.namespace='source' AND d.key=json_extract(f.payload,'$.result.position_data.source_ref')
                   WHERE f.namespace='forecast' AND f.key IN ({batch})"""
-              for key, created, line, *raw in audit_export.read_rows():
+              for key, created, line, payload, *source_times in audit_export.read_rows():
+                  raw = [*values_from_payload(json.loads(payload)), *source_times]
                   row = rows[key]
                   clock = stamp(row["forecast_created_at"])
                   lines["found"] += 1
