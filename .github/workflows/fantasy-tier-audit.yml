@@ -1,0 +1,70 @@
+name: Research Fantasy tier eligibility audit
+on:
+  push:
+    branches: ['research/training-dataset']
+    paths: ['.github/workflows/fantasy-tier-audit.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: training_data
+          run-id: 49620269762
+          github-token: ${{ github.token }}
+          path: audit-input
+      - run: python -m pip install requests
+      - name: Check historical offered sides with Turso SELECT
+        env:
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+        run: |
+          python - <<'PY'
+          import csv
+          import json
+          from collections import Counter, defaultdict
+          from scripts import audit_export
+
+          with open("audit-input/training_data.csv", newline="", encoding="utf-8") as source:
+              rows = {r["forecast_id"]: r for r in csv.DictReader(source)
+                      if r["line_type"] in {"Goblin", "Demon"}}
+          keys = list(rows)
+          counts = defaultdict(Counter)
+          confirmed_by_model = defaultdict(Counter)
+          found = set()
+          for offset in range(0, len(keys), 100):
+              batch = ", ".join("'" + key.replace("'", "''") + "'" for key in keys[offset:offset + 100])
+              audit_export.SQL = f"""SELECT key,
+                  json_remove(payload,'$.snapshot','$.result.games','$.result.roster','$.result.analytical_forecast')
+                  FROM sports_records WHERE namespace='forecast' AND key IN ({batch})"""
+              for key, payload in audit_export.read_rows():
+                  found.add(key)
+                  row = rows[key]
+                  saved = json.loads(payload)
+                  card = saved["card"]
+                  result = saved["result"]
+                  direction = row["forecast_direction"]
+                  assert card["Line Type"] == row["line_type"]
+                  assert float(card["Line"]) == float(row["prizepicks_line"])
+                  assert result["direction"] == direction
+                  offered = card.get("Available Sides")
+                  offered = tuple(sorted(set(offered))) if isinstance(offered, list) else ()
+                  counts[row["line_type"] + " " + direction][
+                      "|".join((",".join(offered) or "unknown", str(result.get("selection_allowed")),
+                                str(bool(result.get("tie"))), row["outcome"]))] += 1
+                  if row["line_type"] == "Goblin" and direction == "MORE" and direction in offered and not result.get("tie"):
+                      confirmed_by_model[row["forecast_model"]][row["outcome"]] += 1
+          assert len(found) == len(keys), (len(found), len(keys))
+          print("FANTASY_TIER_AUDIT", json.dumps(
+              {"counts": counts, "confirmed_goblin_more_by_model": confirmed_by_model}, sort_keys=True))
+          PY
