@@ -1,7 +1,7 @@
 import unittest
 from pathlib import Path
 
-from goblin_tracker import combo_outcome, playable_rows, single_summary, snapshot
+from goblin_tracker import combo_outcome, playable_rows, single_summary, snapshot, suggested_pairs
 from result_scopes import timestamp
 
 
@@ -52,6 +52,48 @@ class TestGoblinTracker(unittest.TestCase):
             dict(self.first, **{'Outcome': 'WIN', 'Grade status': 'FINAL', 'Estimated hit probability': .5}),
             dict(self.second, **{'Outcome': 'WIN'}),
         ]), (1, 0, 1, 0, .25))
+
+    def test_suggestions_rank_eligible_pairs_and_avoid_duplicate_player_pairings(self):
+        first = dict(self.first, **{'Estimated hit probability': .8})
+        alternate = dict(first, ID='alternate', **{'Estimated hit probability': .7, 'Line': 21.5})
+        second = dict(self.second, **{'Estimated hit probability': .75})
+        same_game = dict(first, ID='same-game', Player='Another Player')
+        already_started = dict(second, ID='started', **{'Start (UTC)': self.now.isoformat()})
+        bad_side = dict(second, ID='less', Pick='LESS')
+        rows = [bad_side, alternate, already_started, second, same_game, first]
+
+        suggestions = suggested_pairs(rows, self.now, self.day)
+        self.assertEqual(suggestions, [[first, second], [same_game, second]])
+        self.assertEqual(suggestions, suggested_pairs(reversed(rows), self.now, self.day))
+
+    def test_combo_view_suggests_and_saves_a_pair_without_manual_pick_selection(self):
+        import pandas as pd
+        from streamlit.testing.v1 import AppTest
+        from test_combo_regression import populated
+
+        current = pd.Timestamp.now(tz='UTC')
+        day = current.tz_convert('America/Los_Angeles').date()
+        tipoff = min(current + pd.Timedelta(hours=1),
+                     (pd.Timestamp(day, tz='America/Los_Angeles') + pd.DateOffset(days=1)
+                      - pd.Timedelta(microseconds=1)).tz_convert('UTC'))
+        store = populated(2)
+        for key, frozen in store.items('forecast'):
+            frozen['created_at'] = (current - pd.Timedelta(minutes=1)).isoformat()
+            frozen['card'].update({
+                'Line Type': 'Goblin', 'Available Sides': ['MORE'],
+                'Stat': 'Fantasy Score', 'Start (UTC)': tipoff.isoformat(),
+            })
+            store.put('forecast', key, frozen)
+        app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / 'app.py'), default_timeout=60).run()
+        app.session_state['_sports_lab_offline_records_v1'].update(store.records)
+        app.button_group(key='sports_lab_page_buttons').set_value('Combos').run()
+        app.button_group(key='combo_mode').set_value('Goblin Combos').run()
+        self.assertFalse(app.exception, list(app.exception))
+        save = next(button for button in app.button if button.label == 'Save paper pair')
+        self.assertTrue(any('Option 1' in item.value for item in app.markdown))
+        save.click().run()
+        self.assertFalse(app.exception, list(app.exception))
+        self.assertEqual(app.dataframe[-1].value.iloc[0]['Result'], 'Pending')
 
     def test_same_saved_pair_grade_renders_in_combos_and_compare(self):
         from streamlit.testing.v1 import AppTest

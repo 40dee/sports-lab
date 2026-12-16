@@ -5164,28 +5164,35 @@ def render_goblin_tracker(wf, st, *, allow_save=False):
     from collections import Counter
 
     from goblin_tracker import NAMESPACE, combo_outcome, leg_outcome, playable_rows
-    from goblin_tracker import single_summary, snapshot, upcoming_rows
+    from goblin_tracker import single_summary, snapshot, suggested_pairs
 
     rows = playable_rows(wf.research_rows())
     st.markdown('### Fantasy Goblin MORE')
     if allow_save:
+        from injury_news import live_status_for, read_live_posts
+
         now = combo_clock()
         day = slate_day(now)
-        candidates = {str(row['ID']): row for row in upcoming_rows(rows, now, day)}
-        st.caption('Save a paper pair before tipoff from two different games. Check the exact lines and payout in PrizePicks.')
-        if len({str(row['Event']) for row in candidates.values()}) < 2:
-            st.info('Waiting for saved Fantasy Goblin MORE picks from two upcoming games.')
-        else:
-            with st.form('goblin_combo_form'):
-                ids = st.multiselect('Two picks', list(candidates), max_selections=2, format_func=lambda key:
-                    f"{candidates[key]['Player']} · MORE {candidates[key]['Line']} · "
-                    f"{utc_timestamp(candidates[key]['Start (UTC)']).tz_convert(SLATE_TIMEZONE):%I:%M %p} PT")
-                submitted = st.form_submit_button('Save paper pair')
+        posts = read_live_posts(wf.store)
+        eligible = [row for row in rows
+                    if live_status_for(posts, row['Player'], row['Start (UTC)'], now) != 'OUT']
+        suggestions = suggested_pairs(eligible, now, day)
+        st.caption('Paper suggestions ranked by saved model probabilities. Each pair uses two different games.')
+        if not suggestions:
+            st.info('Waiting for eligible saved Fantasy Goblin MORE picks from two upcoming games.')
+        for number, legs in enumerate(suggestions, start=1):
+            option = snapshot(legs, now, day)
+            with st.container(border=True):
+                st.markdown(f'**Option {number} · 2 players**')
+                for row in legs:
+                    start = utc_timestamp(row['Start (UTC)']).tz_convert(SLATE_TIMEZONE)
+                    st.text(f"{row['Player']} · MORE {row['Line']} · {start:%I:%M %p} PT")
+                submitted = st.button('Save paper pair', key='goblin_save_' + option['id'])
             if submitted:
                 try:
                     # Use the submit time so an open form cannot save after tipoff.
                     current = combo_clock()
-                    pair = snapshot([candidates[key] for key in ids], current, slate_day(current))
+                    pair = snapshot(legs, current, slate_day(current))
                     wf.store.put(NAMESPACE, pair['id'], pair, immutable=True)
                     st.success('Paper pair saved.')
                 except ValueError as error:
