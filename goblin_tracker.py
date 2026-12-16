@@ -3,6 +3,7 @@
 import hashlib
 import json
 import math
+from itertools import combinations
 
 from result_scopes import normalized, timestamp
 
@@ -29,6 +30,28 @@ def playable_rows(rows):
 def upcoming_rows(rows, now, day):
     return [row for row in playable_rows(rows) if row.get('Game date') == day
             and timestamp(row['Created (UTC)']) <= now < timestamp(row['Start (UTC)'])]
+
+
+def suggested_pairs(rows, now, day):
+    """Rank saved model picks while showing each player pairing at most once."""
+    ranked = []
+    for row in upcoming_rows(rows, now, day):
+        probability = row.get('Estimated hit probability')
+        if isinstance(probability, (int, float)) and not isinstance(probability, bool) and 0 < probability <= 1:
+            ranked.append((row, probability, normalized(row['Player'])))
+    pairs = []
+    for (first, first_p, first_name), (second, second_p, second_name) in combinations(ranked, 2):
+        if str(first['Event']) == str(second['Event']) or first_name == second_name:
+            continue
+        legs = sorted((first, second), key=lambda row: str(row['ID']))
+        pairs.append((first_p * second_p, tuple(sorted((first_name, second_name))), legs))
+    pairs.sort(key=lambda pair: (-pair[0], tuple(str(leg['ID']) for leg in pair[2])))
+    selected = {}
+    for _, players, legs in pairs:
+        selected.setdefault(players, legs)
+        if len(selected) == 3:
+            break
+    return list(selected.values())
 
 
 def snapshot(legs, now, day):
