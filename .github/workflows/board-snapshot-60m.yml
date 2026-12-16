@@ -1,5 +1,7 @@
 name: 60-minute board snapshot research
 on:
+  repository_dispatch:
+    types: [nba-board-wake]
   workflow_run:
     workflows: ["Sync Injury News"]
     types: [completed]
@@ -9,7 +11,7 @@ permissions:
   contents: read
 jobs:
   capture:
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
