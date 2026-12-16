@@ -489,7 +489,7 @@ class Store:
             "request_budget",
             "odds_cache", "odds_lock", "odds_fixture", "odds_refresh", "odds_status",
             "combo", "combo_grade", "combo_suggestions", "combo_actual", "combo_played",
-            "combo_cohort", "combo_model", "combo_review", "combo_ranking",
+            "combo_cohort", "combo_model", "combo_review", "combo_ranking", "goblin_combo",
             "pick_reliability_model", "pick_reliability_evaluation", "model_daily_evaluation",
         }
 
@@ -1872,9 +1872,12 @@ def render_combos(wf, st):
     @media(max-width:600px){.combo-leg{grid-template-columns:minmax(0,1fr) 66px 68px;gap:7px;padding:11px 9px;}.combo-player strong{font-size:12px;}.combo-player span{font-size:10px;}[class*="st-key-combo_option_"]{padding:12px!important;}}
     </style>"""),unsafe_allow_html=True)
     st.markdown(ui_html("""<style>[class*="st-key-played_combo_"]{padding:8px!important;gap:4px!important;}[class*="st-key-played_combo_"] button{min-height:28px!important;padding:2px 8px!important;font-size:12px!important;}</style>"""),unsafe_allow_html=True)
-    if st.session_state.get('combo_mode') not in (None, 'Suggestions', 'Played entries', 'Hit rates'):
+    if st.session_state.get('combo_mode') not in (None, 'Suggestions', 'Played entries', 'Hit rates', 'Goblin Combos'):
         st.session_state.pop('combo_mode', None)
-    mode=st.segmented_control('Combo view',['Suggestions','Played entries','Hit rates'],default='Suggestions',key='combo_mode') or 'Suggestions'
+    mode=st.segmented_control('Combo view',['Suggestions','Played entries','Hit rates','Goblin Combos'],default='Suggestions',key='combo_mode') or 'Suggestions'
+    if mode=='Goblin Combos':
+        render_goblin_tracker(wf, st, allow_save=True)
+        return
     if mode=='Hit rates':
         render_combo_hit_rates(wf.store,st)
         return
@@ -5155,6 +5158,90 @@ def render_compact_result_summary(st, wins, losses, brier, pushes=None):
     if pushes is not None:
         html += '<span style="margin-top:8px">Pushes: '+ui_text(pushes)+'</span>'
     st.markdown(ui_html(html+'</div>'),unsafe_allow_html=True)
+
+
+def render_goblin_tracker(wf, st, *, allow_save=False):
+    from collections import Counter
+
+    from goblin_tracker import NAMESPACE, combo_outcome, leg_outcome, playable_rows
+    from goblin_tracker import single_summary, snapshot, upcoming_rows
+
+    rows = playable_rows(wf.research_rows())
+    st.markdown('### Fantasy Goblin MORE')
+    if allow_save:
+        now = combo_clock()
+        day = slate_day(now)
+        candidates = {str(row['ID']): row for row in upcoming_rows(rows, now, day)}
+        st.caption('Save a paper pair before tipoff from two different games. Check the exact lines and payout in PrizePicks.')
+        if len({str(row['Event']) for row in candidates.values()}) < 2:
+            st.info('Waiting for saved Fantasy Goblin MORE picks from two upcoming games.')
+        else:
+            with st.form('goblin_combo_form'):
+                ids = st.multiselect('Two picks', list(candidates), max_selections=2, format_func=lambda key:
+                    f"{candidates[key]['Player']} · MORE {candidates[key]['Line']} · "
+                    f"{utc_timestamp(candidates[key]['Start (UTC)']).tz_convert(SLATE_TIMEZONE):%I:%M %p} PT")
+                submitted = st.form_submit_button('Save paper pair')
+            if submitted:
+                try:
+                    # Use the submit time so an open form cannot save after tipoff.
+                    current = combo_clock()
+                    pair = snapshot([candidates[key] for key in ids], current, slate_day(current))
+                    wf.store.put(NAMESPACE, pair['id'], pair, immutable=True)
+                    st.success('Paper pair saved.')
+                except ValueError as error:
+                    st.warning(str(error))
+
+    pairs = [pair for _, pair in wf.store.items(NAMESPACE)]
+    dates = {row['Game date'] for row in rows} | {pair['day'] for pair in pairs}
+    selected = st.selectbox('Game date (Pacific)', ['All dates'] + sorted(dates, reverse=True),
+                            key='goblin_date_' + ('combos' if allow_save else 'compare'))
+    if selected != 'All dates':
+        rows = [row for row in rows if row['Game date'] == selected]
+        pairs = [pair for pair in pairs if pair['day'] == selected]
+
+    if not allow_save:
+        wins, losses, pending, review, brier = single_summary(rows)
+        render_compact_result_summary(st, wins, losses, brier)
+        st.caption(f'{pending} pending · {review} ties, DNPs or exclusions')
+        if rows:
+            models = (('Analytical', None), ('Monte Carlo V1', 'player-game-mc-v1'))
+            records, brier_by_model = [], {}
+            for label, version in models:
+                model_rows = [row for row in rows if (
+                    row.get('Forecast model') == version if version
+                    else row.get('Forecast model') in (None, 'minutes-rates-matchup-v1')
+                )]
+                if model_rows:
+                    model_wins, model_losses, _, _, score = single_summary(model_rows)
+                    records.append((label, model_wins, model_losses))
+                    brier_by_model[label] = score if math.isfinite(score) else None
+            if records:
+                render_result_record_cards(st, records, brier_by_label=brier_by_model)
+            with st.expander('Individual Pick Log'):
+                st.dataframe([{'Player': row['Player'], 'Date': row['Game date'], 'MORE line': row['Line'],
+                               'Model': row.get('Forecast model'),
+                               'Result': leg_outcome({'status': row.get('Grade status'), 'outcome': row.get('Outcome')})}
+                              for row in rows], hide_index=True, width='stretch')
+
+    st.markdown('#### Goblin Combo Grading')
+    if not pairs:
+        st.info('No saved paper pairs for this date.')
+        return
+    grades = dict(wf.store.items('grade'))
+    entries = []
+    counts = Counter()
+    for pair in sorted(pairs, key=lambda pair: pair['created_at'], reverse=True):
+        outcome = combo_outcome(pair, grades)
+        counts[outcome] += 1
+        entries.append({'Date': pair['day'],
+                        'Legs': ' / '.join(f"{leg['player']} MORE {leg['line']}" for leg in pair['legs']),
+                        'Leg grades': ' / '.join(leg_outcome(grades.get(leg['forecast_id']) or {})
+                                                  for leg in pair['legs']),
+                        'Result': outcome})
+    hits, misses = counts['Full hit'], counts['Miss']
+    render_result_record_cards(st, [('2-pick paper pairs', hits, misses)], brier_by_label=None)
+    st.caption(f'{hits + misses} settled · {counts["Pending"]} pending · {counts["Review"]} tie, DNP or exclusion review')
+    st.dataframe(entries, hide_index=True, width='stretch')
 
 
 def render_direction_confidence_cards(st, rows):
@@ -13026,7 +13113,12 @@ def render_app_pages():
         elif app_page=="Compare":
             from model_comparison import render as render_model_comparison
             loading.empty()
-            render_model_comparison(workflow, st)
+            comparison_view = st.segmented_control('Comparison view', ['Standard', 'Goblin MORE'],
+                                                   default='Standard', key='compare_goblin_view')
+            if comparison_view == 'Goblin MORE':
+                render_goblin_tracker(workflow, st)
+            else:
+                render_model_comparison(workflow, st)
 
         # Injury news remains available to model and eligibility checks; no live UI ticker.
 
