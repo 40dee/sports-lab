@@ -1,0 +1,42 @@
+name: Goblin slate eligibility audit
+on:
+  push:
+    branches: ['research/goblin-slate-readonly']
+    paths: ['.github/workflows/goblin-slate-readonly.yml']
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install requests
+      - env:
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+        run: |
+          python - <<'PY'
+          import json
+          from collections import Counter
+          from datetime import datetime
+          from scripts import audit_export
+          audit_export.SQL = """SELECT json_extract(payload,'$.event_id'), json_extract(payload,'$.card'),
+               json_object('direction',json_extract(payload,'$.result.direction'),
+                           'selectable',json_extract(payload,'$.result.selection_allowed'),
+                           'probability',coalesce(json_extract(payload,'$.result.calibrated_probability'),json_extract(payload,'$.result.estimated_hit_probability')))
+               FROM sports_records WHERE namespace='forecast'
+               AND json_extract(payload,'$.created_at') >= '2026-12-15T08:00:00'
+               AND json_extract(payload,'$.created_at') < '2026-12-16T01:17:00'
+               AND lower(json_extract(payload,'$.card.Platform'))='prizepicks'
+               AND instr(lower(json_extract(payload,'$.card.Stat')),'fantasy')>0"""
+          counts=Counter()
+          cutoff=datetime.fromisoformat('2026-12-16T01:16:00+00:00')
+          for event, payload, details in audit_export.read_rows():
+              card=json.loads(payload); row=json.loads(details)
+              start=datetime.fromisoformat(card['Start (UTC)'].replace('Z','+00:00'))
+              key=(str(event),card.get('Game'),start.isoformat(),start>cutoff,card.get('Line Type'))
+              counts[key+('all',)]+=1
+              if card.get('Line Type')=='Goblin' and row['direction']=='MORE' and row['selectable'] and 'MORE' in (card.get('Available Sides') or []) and row['probability'] is not None:
+                  counts[key+('selectable_more',)]+=1
+          print('SLATE_AUDIT',json.dumps([[list(key),n] for key,n in counts.items()]))
+          PY
