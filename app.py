@@ -5162,6 +5162,13 @@ def render_compact_result_summary(st, wins, losses, brier, pushes=None):
 
 def render_goblin_tracker(wf, st, *, allow_save=False):
     from collections import Counter
+    from importlib import reload
+
+    import goblin_tracker
+
+    # A warm Streamlit worker may still hold the manual-only tracker module.
+    if not hasattr(goblin_tracker, 'suggested_pairs'):
+        reload(goblin_tracker)
 
     from goblin_tracker import NAMESPACE, combo_outcome, leg_outcome, playable_rows
     from goblin_tracker import single_summary, snapshot, suggested_pairs

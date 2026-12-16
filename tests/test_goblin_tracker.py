@@ -67,6 +67,9 @@ class TestGoblinTracker(unittest.TestCase):
         self.assertEqual(suggestions, suggested_pairs(reversed(rows), self.now, self.day))
 
     def test_combo_view_suggests_and_saves_a_pair_without_manual_pick_selection(self):
+        from unittest.mock import patch
+
+        import goblin_tracker
         import pandas as pd
         from streamlit.testing.v1 import AppTest
         from test_combo_regression import populated
@@ -87,7 +90,10 @@ class TestGoblinTracker(unittest.TestCase):
         app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / 'app.py'), default_timeout=60).run()
         app.session_state['_sports_lab_offline_records_v1'].update(store.records)
         app.button_group(key='sports_lab_page_buttons').set_value('Combos').run()
-        app.button_group(key='combo_mode').set_value('Goblin Combos').run()
+        # Simulate a worker still holding the old module on the first rerun.
+        with patch.object(goblin_tracker, 'suggested_pairs'):
+            del goblin_tracker.suggested_pairs
+            app.button_group(key='combo_mode').set_value('Goblin Combos').run()
         self.assertFalse(app.exception, list(app.exception))
         save = next(button for button in app.button if button.label == 'Save paper pair')
         self.assertTrue(any('Option 1' in item.value for item in app.markdown))
