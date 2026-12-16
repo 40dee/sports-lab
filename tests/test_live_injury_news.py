@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from pathlib import Path
 
 from injury_news import live_status_for, news_warning, read_live_posts, read_posts, status_for
 from test_combo_regression import Memory
@@ -31,3 +32,18 @@ def test_live_news_snapshot_is_independent_of_projection_inputs():
     store.put("injury_news", "live", {"posts": ["new live eligibility input"]})
     assert read_posts(store) == ["previous projection input"]
     assert read_live_posts(store) == ["new live eligibility input"]
+
+
+def test_streamlit_refreshes_cached_predeployment_injury_module(monkeypatch):
+    import injury_news
+    from streamlit.testing.v1 import AppTest
+
+    helpers = ("card_news_key", "live_status_for", "news_warning", "read_live_posts", "LIVE_SNAPSHOT_KEY")
+    for name in helpers:
+        monkeypatch.delattr(injury_news, name)
+
+    app_path = Path(__file__).resolve().parents[1] / "app.py"
+    dashboard = AppTest.from_file(str(app_path), default_timeout=60).run()
+    assert not dashboard.exception
+    assert injury_news.card_news_key({"Player": "Test Player"}) == ("Test Player", "")
+    assert all(hasattr(injury_news, name) for name in helpers)

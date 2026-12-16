@@ -41,6 +41,20 @@ def _refresh_settings_display():
 
 _refresh_settings_display()
 
+
+def _refresh_injury_news_helpers():
+    """Reload the injury module when a warm Streamlit worker has the old API."""
+    import importlib
+    import injury_news
+
+    live_helpers = ('card_news_key', 'live_status_for', 'news_warning',
+                    'read_live_posts', 'LIVE_SNAPSHOT_KEY')
+    if any(not hasattr(injury_news, name) for name in live_helpers):
+        importlib.reload(injury_news)
+
+
+_refresh_injury_news_helpers()
+
 import numpy as np
 import pandas as pd
 
