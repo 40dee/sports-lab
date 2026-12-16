@@ -314,6 +314,32 @@ class Store:
             return [(key, json.loads(payload)) for key, payload in rows]
         return self._cached_read("items", namespace, None, load)
 
+    def saved_quote_records_for_day(self, day):
+        """Read bounded pages of sportsbook snapshots for the Pacific date."""
+        start = pd.Timestamp(day, tz=SLATE_TIMEZONE)
+        end = start + pd.DateOffset(days=1)
+        lower, upper = [value.tz_convert('UTC').isoformat() for value in (start, end)]
+        postgres = self.remote and not getattr(self, 'endpoint', None)
+        if postgres:
+            # Provider snapshots are saved as UTC ISO timestamps.
+            fetched = "(payload::jsonb->>'fetched_at')"
+            window = fetched + '>=? AND ' + fetched + '<?'
+        else:
+            # SQLite normalizes timestamp offsets, including older ISO strings.
+            fetched = "julianday(json_extract(payload,'$.fetched_at'))"
+            window = fetched + '>=julianday(?) AND ' + fetched + '<julianday(?)'
+        cursor = 'the_odds_api_game_v2:'
+        while True:
+            page = self.query(
+                'SELECT key,payload FROM sports_records WHERE namespace=? '
+                'AND key>? AND key<? AND ' + window + ' ORDER BY key LIMIT 12',
+                ('source', cursor, 'the_odds_api_game_v2;', lower, upper), True,
+            )
+            for cursor, payload in page:
+                yield json.loads(payload)
+            if len(page) < 12:
+                return
+
     def mc_v1_fantasy_items(self, keys):
         namespace = 'monte_carlo_results'
         keys = tuple(sorted(set(keys)))
