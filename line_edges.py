@@ -17,10 +17,7 @@ def stamp(value):
 def saved_quotes(store, day, hour=None, include_cards=False):
     from odds_fallback import MARKETS
     from zoneinfo import ZoneInfo
-    read_day = getattr(store, 'saved_quote_records_for_day', None)
-    if callable(read_day):
-        records = read_day(day)
-    elif callable(getattr(store,'query',None)):
+    if callable(getattr(store,'query',None)):
         records=[json.loads(row[0]) for row in store.query('SELECT payload FROM sports_records WHERE namespace=? AND key LIKE ?',('source','the_odds_api_game_v2:%'),True)]
     else:records=[v for k,v in store.items('source') if k.startswith('the_odds_api_game_v2:')]
     rows=[];captures=[];cards=[]
