@@ -1872,9 +1872,18 @@ def render_combos(wf, st):
     @media(max-width:600px){.combo-leg{grid-template-columns:minmax(0,1fr) 66px 68px;gap:7px;padding:11px 9px;}.combo-player strong{font-size:12px;}.combo-player span{font-size:10px;}[class*="st-key-combo_option_"]{padding:12px!important;}}
     </style>"""),unsafe_allow_html=True)
     st.markdown(ui_html("""<style>[class*="st-key-played_combo_"]{padding:8px!important;gap:4px!important;}[class*="st-key-played_combo_"] button{min-height:28px!important;padding:2px 8px!important;font-size:12px!important;}</style>"""),unsafe_allow_html=True)
-    if st.session_state.get('combo_mode') not in (None, 'Suggestions', 'Played entries', 'Hit rates', 'Goblin Combos'):
+    combo_views = {
+        'Suggestions': 'Suggestions',
+        'Goblin Combos': 'Goblin',
+        'Played entries': 'Played',
+        'Hit rates': 'Hit rates',
+    }
+    if st.session_state.get('combo_mode') is not None and st.session_state['combo_mode'] not in combo_views:
         st.session_state.pop('combo_mode', None)
-    mode=st.segmented_control('Combo view',['Suggestions','Played entries','Hit rates','Goblin Combos'],default='Suggestions',key='combo_mode') or 'Suggestions'
+    mode = st.segmented_control(
+        'Combo view', list(combo_views), default='Suggestions', key='combo_mode',
+        format_func=combo_views.__getitem__, width='stretch',
+    ) or 'Suggestions'
     if mode=='Goblin Combos':
         render_goblin_tracker(wf, st, allow_save=True)
         return
@@ -12842,10 +12851,13 @@ st.markdown("""<style>
 .sl-fantasy-table th,.sl-fantasy-table td {padding:5px 3px;border-bottom:1px solid #1d3242;text-align:right;}
 .sl-fantasy-table th:first-child,.sl-fantasy-table td:first-child {text-align:left;}
 .st-key-sports_lab_page_buttons [data-testid="stButtonGroup"] {flex-wrap:nowrap!important;gap:2px!important;}
+.st-key-combo_mode [data-testid="stButtonGroup"] {flex-wrap:nowrap!important;}
 .st-key-mobile_stat_pills [data-testid="stButtonGroup"] {flex-wrap:nowrap!important;overflow-x:auto;gap:3px!important;}
 @media(max-width:600px){
  .st-key-sports_lab_page_buttons button {font-size:.72rem!important;padding:6px 5px!important;min-height:32px!important;min-width:0!important;}
  .st-key-sports_lab_page_buttons button p {font-size:.72rem!important;white-space:nowrap;}
+ .st-key-combo_mode button {min-width:0!important;padding-inline:4px!important;}
+ .st-key-combo_mode button p {font-size:.8rem!important;white-space:nowrap;}
  .st-key-mobile_stat_pills button {padding:5px 8px!important;flex-shrink:0;}
  .st-key-mobile_stat_pills button p {font-size:.73rem!important;white-space:nowrap;}
  .sl-compact .sl-person h3{font-size:.94rem;}.sl-compact .sl-side{font-size:.72rem;padding:6px;max-width:95px;}
