@@ -1,0 +1,2 @@
+[server]
+websocketPingInterval = 30

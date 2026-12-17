@@ -56,3 +56,11 @@ jobs:
       - name: Export daily saved picks
         if: ${{ success() && steps.capture.outputs.new_board == 'true' }}
         run: python -m scripts.export_daily_picks
+      - name: Publish Moved-Line and Goblin suggestions from saved inputs
+        if: ${{ success() }}
+        continue-on-error: true
+        env:
+          ODDS_API_KEY: ''
+          THE_ODDS_API_KEY: ''
+          PRIZEPICKS_API_KEY: ''
+        run: python app.py --publish-dashboard

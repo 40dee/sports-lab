@@ -90,9 +90,17 @@ class TestGoblinTracker(unittest.TestCase):
         app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / 'app.py'), default_timeout=60).run()
         app.session_state['_sports_lab_offline_records_v1'].update(store.records)
         app.button_group(key='sports_lab_page_buttons').set_value('Combos').run()
-        # Simulate a worker still holding the old module on the first rerun.
-        with patch.object(goblin_tracker, 'suggested_pairs'):
-            del goblin_tracker.suggested_pairs
+        records = app.session_state['_sports_lab_offline_records_v1']
+        rows = []
+        for (namespace, key), frozen in records.items():
+            if namespace == 'forecast':
+                rows.append(dict(self.first, ID=key, Event=frozen['event_id'], Player=frozen['card']['Player'],
+                                 Line=frozen['card']['Line'], **{'Game date': str(day), 'Start (UTC)': tipoff.isoformat(),
+                                 'Created (UTC)': frozen['created_at'], 'Estimated hit probability': .65}))
+        records['combo', 'dashboard:goblin-suggestions'] = {
+            'slate': str(day), 'pairs': goblin_tracker.suggested_pairs(rows, current, str(day)),
+        }
+        with patch.object(goblin_tracker, 'suggested_pairs', side_effect=AssertionError('UI cannot generate pairs')):
             app.button_group(key='combo_mode').set_value('Goblin Combos').run()
         self.assertFalse(app.exception, list(app.exception))
         save = next(button for button in app.button if button.label == 'Save paper pair')

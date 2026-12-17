@@ -26,10 +26,11 @@ class HtmlRenderingTests(unittest.TestCase):
   self.assertTrue(any(k.arg=='key' and k.value.value=='results_view_tabs'
                       for k in results[0].keywords))
  def test_results_pick_log_uses_safe_html_and_pagination(self):
-  node=next(n for n in TREE.body if isinstance(n,ast.FunctionDef) and n.name=='render_results_dashboard')
+  node=next(n for n in TREE.body if isinstance(n,ast.FunctionDef) and n.name=='render_saved_results')
   source=ast.unparse(node)
   self.assertIn('result_table_html(page_rows)',source)
-  self.assertIn('math.ceil(len(visible) / 25)',source)
+  self.assertIn('50 per page',source)
+  self.assertIn('page_number(st, count',source)
   self.assertIn('ui_text(label)',source)
   self.assertIn('ui_text(value)',source)
 if __name__=='__main__':unittest.main()

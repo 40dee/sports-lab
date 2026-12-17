@@ -19,10 +19,15 @@ def test_compare_displays_and_exports_only_analytical_and_mc_v1():
     st = SimpleNamespace(
         session_state={}, spinner=lambda _: nullcontext(), expander=lambda _: nullcontext(),
         markdown=Mock(), caption=Mock(), selectbox=Mock(return_value='All dates'),
-        download_button=Mock(),
+        download_button=Mock(), checkbox=Mock(return_value=True), dataframe=Mock(),
     )
-    with patch('model_comparison.load_comparison', return_value=(frame, 0, 0)):
-        render(object(), st)
+    store = SimpleNamespace(
+        forecast_dates=lambda: ['2026-12-02'],
+        items_by_keys=lambda *_: {},
+    )
+    wf = SimpleNamespace(store=store, research_rows=lambda **_: [])
+    with patch('model_comparison.collect', return_value=(frame, 0, 0)):
+        render(wf, st)
 
     visible = ' '.join(call.args[0] for component in (st.markdown, st.caption)
                        for call in component.call_args_list)
