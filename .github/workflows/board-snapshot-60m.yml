@@ -1,17 +1,12 @@
 name: 60-minute board snapshot research
 on:
-  repository_dispatch:
-    types: [nba-board-wake]
-  workflow_run:
-    workflows: ["Sync Injury News"]
-    types: [completed]
-    branches: [main]
+  # Paid collection is paused. Manual runs can only report on saved data.
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  capture:
-    if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
+  report:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -22,13 +17,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install requests feedparser
-      - run: |
-          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
-            python -m scripts.board_snapshot_60m --report
-          else
-            python -m scripts.board_snapshot_60m
-          fi
+      - run: python -m scripts.board_snapshot_60m --report
         env:
           TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
-          THE_ODDS_API_KEY: ${{ secrets.THE_ODDS_API_KEY }}
