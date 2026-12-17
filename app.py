@@ -271,16 +271,25 @@ class Store:
                 self._read_cache.pop(next((k for k in self._read_cache if k[0] == "get"), next(iter(self._read_cache))))
 
     def _cached_read(self, kind, namespace, key, loader):
-        large_namespaces = {'source'}
-        if (self._read_cache is None or
-                (kind == 'items' and namespace in large_namespaces) or
-                False):
+        if self._read_cache is None or (kind == 'items' and namespace == 'source'):
             return loader()
         import copy
         cache_key = (kind, namespace, key)
         cached = self._read_cache.get(cache_key)
         stamp = time.monotonic()
-        if cached is not None and stamp - cached[0] < (1800 if kind in ('items', 'compact_forecast', 'research_forecast', 'combo_audit') or (kind == 'get' and namespace in {'forecast', 'combo', 'source'} ) or (kind == 'get' and namespace == 'grade' and isinstance(cached[1], dict) and cached[1].get('status') == 'FINAL') else 120):
+        # Up to six full copies used to survive per session as the pregame
+        # cutoff advanced in five-minute steps. Keep just the current window.
+        upcoming = kind == 'compact_forecast' and isinstance(key, tuple)
+        if upcoming:
+            for previous in list(self._read_cache):
+                if previous[:2] == cache_key[:2] and isinstance(previous[2], tuple) and previous != cache_key:
+                    self._read_cache.pop(previous)
+        long_lived = (kind in ('items', 'compact_forecast', 'research_forecast', 'combo_audit')
+                      or (kind == 'get' and namespace in {'forecast', 'combo', 'source'})
+                      or (kind == 'get' and namespace == 'grade' and cached is not None
+                          and isinstance(cached[1], dict) and cached[1].get('status') == 'FINAL'))
+        ttl = 300 if upcoming else (1800 if long_lived else 120)
+        if cached is not None and stamp - cached[0] < ttl:
             return copy.deepcopy(cached[1])
         result = loader()
         self._read_cache[cache_key] = (stamp, copy.deepcopy(result))
@@ -313,6 +322,32 @@ class Store:
             )
             return [(key, json.loads(payload)) for key, payload in rows]
         return self._cached_read("items", namespace, None, load)
+
+    def saved_quote_records_for_day(self, day):
+        """Read bounded pages of sportsbook snapshots for the Pacific date."""
+        start = pd.Timestamp(day, tz=SLATE_TIMEZONE)
+        end = start + pd.DateOffset(days=1)
+        lower, upper = [value.tz_convert('UTC').isoformat() for value in (start, end)]
+        postgres = self.remote and not getattr(self, 'endpoint', None)
+        if postgres:
+            # Provider snapshots are saved as UTC ISO timestamps.
+            fetched = "(payload::jsonb->>'fetched_at')"
+            window = fetched + '>=? AND ' + fetched + '<?'
+        else:
+            # SQLite normalizes timestamp offsets, including older ISO strings.
+            fetched = "julianday(json_extract(payload,'$.fetched_at'))"
+            window = fetched + '>=julianday(?) AND ' + fetched + '<julianday(?)'
+        cursor = 'the_odds_api_game_v2:'
+        while True:
+            page = self.query(
+                'SELECT key,payload FROM sports_records WHERE namespace=? '
+                'AND key>? AND key<? AND ' + window + ' ORDER BY key LIMIT 12',
+                ('source', cursor, 'the_odds_api_game_v2;', lower, upper), True,
+            )
+            for cursor, payload in page:
+                yield json.loads(payload)
+            if len(page) < 12:
+                return
 
     def mc_v1_fantasy_items(self, keys):
         namespace = 'monte_carlo_results'
@@ -420,7 +455,7 @@ class Store:
                 where=' AND '+field+'>=? AND '+field+'<?'
                 bounds=(lower,upper)
             result=[];after=''
-            page_size=1000 if day is not None or research_only else 200
+            page_size=1000 if (day is not None or research_only) and upcoming_after is None else 200
             while True:
                 page=self.query('SELECT key,'+expression+','+portrait+','+spread+' FROM sports_records '
                     'WHERE namespace=? AND key>?'+where+' ORDER BY key LIMIT '+str(page_size),('forecast',after)+bounds,True)
@@ -7152,7 +7187,7 @@ def stat_minutes(value):
 
 # ---------------- PLAYER DISCOVERY ----------------
 
-@st.cache_data(ttl=3600, show_spinner=False)
+@st.cache_data(ttl=3600, max_entries=2, show_spinner=False)
 def load_nba_player_logs(season):
     year = int(season.split("-")[0])
     season_start = datetime(year, 10, 1, tzinfo=timezone.utc)
@@ -7293,7 +7328,7 @@ def normalize_player(name):
     return normalize_player_name(name)
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
+@st.cache_data(ttl=3600, max_entries=1, show_spinner=False)
 def espn_teams():
     data = saved_fetch(ESPN_BASE + "teams", {"limit": 100})
     return [
@@ -7384,7 +7419,7 @@ def parse_player_log(data, player_id, player_name, season):
     return rows
 
 
-@st.cache_data(ttl=900, max_entries=600, show_spinner=False)
+@st.cache_data(ttl=900, max_entries=64, show_spinner=False)
 def fetch_player_history(player_id, player_name, season):
     year = int(season.split("-")[0])
     rows = []
@@ -7757,7 +7792,7 @@ def render_team_scoring(card):
 
 
 # ---------------- TEAM EFFICIENCY ----------------
-@st.cache_data(ttl=3600, show_spinner=False)
+@st.cache_data(ttl=3600, max_entries=3, show_spinner=False)
 def load_team_advanced(season):
     from html.parser import HTMLParser
 
@@ -8003,7 +8038,7 @@ def render_team_advanced(card):
     )
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
+@st.cache_data(ttl=3600, max_entries=1, show_spinner=False)
 def load_position_defense():
     from html.parser import HTMLParser
 
@@ -9502,7 +9537,7 @@ def render_saved_workspace(controls=True):
             )
 
 
-@st.cache_data(ttl=60, show_spinner=False)
+@st.cache_data(ttl=60, max_entries=4, show_spinner=False)
 def kalshi_public(path, params=None):
     # Provider retired; preserve historical compatibility without network calls.
     return {}
@@ -13035,7 +13070,7 @@ def render_native_kalshi_refresh():
             st.error(str(error))
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
+@st.cache_data(ttl=3600, max_entries=4, show_spinner=False)
 def ui_nba_schedule_empty(day):
     """Check the Pacific slate without importing odds or writing forecasts."""
     try:
