@@ -5089,7 +5089,8 @@ def combo_tier_result_rows(combos, grades, tier, policy, ranking_version, all_sa
 
 def render_combo_hit_rates(store, st, date='All dates', research=False):
     st.markdown('**Combo hit rates · 2–6 players**')
-    tier=st.selectbox('Combo line type',['All Playable','Standard','Goblin','Mixed'],key='results_combo_tier_playable_'+str(research))
+    tier = st.selectbox('Combo line type', ['Standard + Goblin', 'All Playable', 'Standard', 'Goblin', 'Mixed'],
+                        key='results_combo_tier_layout_' + str(research))
     audit_reader=getattr(store,'combo_audit_items',None)
     if callable(audit_reader):
         audit=audit_reader(day=None if date=='All dates' else date)
@@ -5099,24 +5100,38 @@ def render_combo_hit_rates(store, st, date='All dates', research=False):
     if date == 'All dates':
         dates = ['All dates'] + sorted({str(c['day']) for c in combos.values() if c.get('day')}, reverse=True)
         date = st.selectbox('Game date (Pacific)', dates, key='combo_hit_rates_date_'+str(research))
-    rows=[{'Combo ID':key,'Day':combo['day'],'Size':combo['size'],
-           'Result':(combo_grades.get(key) or {}).get('state','PENDING')}
-          for key,combo in combos.items() if combo_playable_result_tier(combo,tier)]
+    paired = tier == 'Standard + Goblin'
+    tiers = ('Standard', 'Goblin') if paired else (tier,)
+    rows_by_tier = {label: [] for label in tiers}
+    for key, combo in combos.items():
+        if date != 'All dates' and combo.get('day') != date:
+            continue
+        label = combo_line_type(combo) if paired else tier
+        if label in rows_by_tier and combo_playable_result_tier(combo, label):
+            rows_by_tier[label].append({'Combo ID': key, 'Day': combo['day'], 'Size': combo['size'],
+                'Result': (combo_grades.get(key) or {}).get('state', 'PENDING')})
     st.caption('All unique eligible saved combo IDs across ranking policies and versions. Includes later rebuilds; unsaved candidates are not included. Overlapping combinations are not independent.')
-    if date!='All dates':rows=[r for r in rows if r['Day']==date]
-    summaries = [m for m in combo_hit_rate_summary(rows) if m['Days'] or m['Settled combos'] or m['Pending'] or m['Tie / DNP review']]
+    summaries_by_tier = [combo_hit_rate_summary(rows_by_tier[label]) for label in tiers]
+    summaries = [(label, summary) for group in zip(*summaries_by_tier)
+                 if any(summary['Days'] for summary in group)
+                 for label, summary in zip(tiers, group)]
     if summaries:
         html = '<div class="sl-results-kpi" style="display:block;margin:8px 0 14px">'
-        for i, m in enumerate(summaries):
+        for i, (label, m) in enumerate(summaries):
+            row_label = f"{m['Players']} players · {label}" if paired else f"{m['Players']} players"
             hits, misses = m['Full combo hits'], m['Misses']
             html += '<div style="' + ('border-top:1px solid #334155;margin-top:10px;padding-top:10px' if i else '') + '">'
-            html += '<div style="display:flex;justify-content:space-between;align-items:center"><span>'+ui_text(m['Players'])+' players</span><strong style="font-size:1.1rem">'+ui_text(m['Hit rate'])+'</strong></div>'
+            html += '<div style="display:flex;justify-content:space-between;align-items:center"><span>'+ui_text(row_label)+'</span><strong style="font-size:1.1rem">'+ui_text(m['Hit rate'])+'</strong></div>'
+            if not m['Days']:
+                html += '<span>No saved combos</span></div>'
+                continue
             if m['Settled combos']:
                 html += result_win_loss_bar(hits, misses)
             html += '<div style="display:flex;justify-content:space-between"><span style="color:#22c55e">'+ui_text(hits)+' full hits</span><span style="color:#ef4444">'+ui_text(misses)+' misses</span></div>'
             html += '<span>Settled: '+ui_text(m['Settled combos'])+' · Pending: '+ui_text(m['Pending'])+' · Tie / DNP review: '+ui_text(m['Tie / DNP review'])+' · Days: '+ui_text(m['Days'])+'</span></div>'
         st.markdown(ui_html(html+'</div>'),unsafe_allow_html=True)
-    if not rows:st.caption('No saved combos match these filters yet. No hit rate is invented.')
+    if not summaries:
+        st.caption('No saved combos match these filters yet.')
     st.caption('Standard/Goblin means every leg has that tier; Mixed means Standard and Goblin legs. Hit rate = full combo hits ÷ (full hits + misses). Pending and tie/DNP reviews are separate. Overlapping combos are not independent. Game-date filter applies; singles platform/result filters do not.')
 
 
