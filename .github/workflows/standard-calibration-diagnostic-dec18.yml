@@ -1,0 +1,176 @@
+name: Standard leg calibration diagnostic
+on:
+  push:
+    branches: [research/standard-calibration-dec18]
+    paths: ['.github/workflows/standard-calibration-diagnostic-dec18.yml']
+permissions: {}
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+      TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+    steps:
+      - name: Audit saved probabilities and outcome aggregates with SELECT only
+        run: |
+          python3 - <<'PY'
+          from collections import Counter, defaultdict
+          from math import isclose, isfinite, prod
+          from statistics import mean
+          import json, os, re, urllib.request
+          
+          url = os.environ['TURSO_DATABASE_URL'].replace('libsql://', 'https://', 1).rstrip('/') + '/v2/pipeline'
+          headers = {'Authorization': 'Bearer ' + os.environ['TURSO_AUTH_TOKEN'], 'Content-Type': 'application/json'}
+          def read(sql, args):
+              request = {'requests': [{'type': 'execute', 'stmt': {'sql': sql, 'args': [
+                  {'type': 'text', 'value': arg} for arg in args]}}, {'type': 'close'}]}
+              req = urllib.request.Request(url, data=json.dumps(request).encode(), headers=headers)
+              with urllib.request.urlopen(req, timeout=90) as res:
+                  answer = json.load(res)['results'][0]
+              if answer['type'] != 'ok':
+                  raise RuntimeError(answer.get('error', {}).get('message', 'SELECT failed'))
+              return [[v.get('value') for v in row] for row in answer['response']['result']['rows']]
+          def emit(name, *values):
+              print('AUDIT', name, json.dumps(values, separators=(',', ':')), flush=True)
+          def prob(value):
+              try: p = float(value)
+              except (ValueError, TypeError): return None
+              return p if isfinite(p) and 0 <= p <= 1 else None
+          def eq(p, q):
+              return p is not None and q is not None and isclose(p, q, abs_tol=1e-9, rel_tol=0)
+          def clean(value):
+              return str(value or '').strip().lower()
+          def stat_of(leg):
+              card = leg['card']
+              for text in (card.get('Stat'), card.get('Stat Key'), leg.get('stat_group')):
+                  s = re.sub('[^a-z0-9+]', '', clean(text))
+                  if not s: continue
+                  if 'fantasy' in s: return 'Fantasy'
+                  if s in ('pra', 'pts+reb+ast', 'ast+pts+reb', 'points+rebounds+assists', 'ptsrebsasts', 'pointsreboundsassists', 'pointsreboundsassistscombo', 'playerpointsreboundsassists') or set(s.split('+')) == {'pts','reb','ast'}: return 'PRA'
+                  if s in ('3pm','fg3m','3ptm','threepointersmade','3pointersmade','3ptmade','3pointsmade','threepointers','3pointers','playerthrees','player3pointersmade','threes'): return '3PM'
+                  if s in ('pts','points','playerpoints'): return 'PTS'
+                  if s in ('reb','rebounds','playerrebounds'): return 'REB'
+                  if s in ('ast','assists','playerassists'): return 'AST'
+              return 'Other'
+          def leg_key(leg, stat):
+              c = leg['card']
+              event = leg.get('event_id') or c.get('Event ID') or c.get('Game ID')
+              player = leg.get('player_id') or c.get('Player ID') or c.get('Player')
+              try: line = float(c.get('Line'))
+              except (TypeError, ValueError): line = None
+              if event and player and stat and line is not None:
+                  return (str(event), str(player), clean(c.get('Stat Key')) or stat, line, clean(leg['direction']))
+              return ('forecast', leg.get('forecast_id'))
+          
+          query = """SELECT c.key,c.payload,g.payload FROM sports_records c
+          JOIN sports_records g ON g.namespace='combo_grade' AND c.key=g.key
+          WHERE c.namespace='combo' AND c.key>? AND c.key NOT LIKE 'dashboard:%'
+          AND json_extract(g.payload,'$.state') IN ('ALL_HIT','MISSED')
+          AND json_extract(c.payload,'$.day') BETWEEN '2026-11-23' AND '2026-12-17'
+          ORDER BY c.key LIMIT 100"""
+          entries = []
+          required = set()
+          cursor = ''
+          while True:
+              page = read(query, [cursor])
+              for cursor, payload, grade_payload in page:
+                  c, g = json.loads(payload), json.loads(grade_payload)
+                  legs = c.get('legs') or []
+                  if not 2 <= len(legs) <= 6: continue
+                  if any(clean(leg.get('card', {}).get('Line Type')) not in ('standard','regular')
+                         or clean(leg.get('direction')) not in ('more','less') for leg in legs): continue
+                  outcomes = {leg['forecast_id']: leg.get('outcome') for leg in g.get('legs', [])}
+                  required.update(leg['forecast_id'] for leg in legs if prob(leg.get('model_probability')) is not None)
+                  entries.append((cursor,c,g,outcomes))
+              if len(page) < 100: break
+          emit('cohort', len(entries), len(required))
+          
+          forecasts = {}
+          ids = sorted(required)
+          for i in range(0,len(ids),200):
+              part = ids[i:i+200]
+              fields = ('direction','forecast_model','raw_p_more','raw_p_less','p_more','p_less',
+                        'estimated_hit_probability','legacy_estimated_hit_probability','calibrated_probability')
+              select = ','.join("json_extract(payload,'$.result." + f + "')" for f in fields)
+              for key,*values in read("SELECT key,"+select+" FROM sports_records WHERE namespace='forecast' AND key IN ("+
+                                      ','.join('?' for _ in part)+')',part):
+                  forecasts[key] = dict(zip(fields,values))
+          emit('forecasts_joined',len(forecasts),len(required))
+          
+          def cap_status(leg,p):
+              if p is None: return 'probability_missing'
+              f = forecasts.get(leg['forecast_id'])
+              if not eq(p,.60): return 'non_boundary'
+              if not f: return 'exact60_no_forecast'
+              side = clean(leg['direction'])
+              if clean(f.get('direction')) != side: return 'exact60_direction_mismatch'
+              raw = prob(f.get('raw_p_'+side))
+              estimated = prob(f.get('estimated_hit_probability'))
+              if eq(p,raw): return 'exact60_raw_equal'
+              if raw is not None and raw > .60:
+                  legacy = raw > .65 and (eq(prob(f.get('legacy_estimated_hit_probability')),p) or eq(prob(f.get('p_'+side)),p))
+                  display = raw >= 2/3 and eq(prob(f.get('calibrated_probability')),p)
+                  if legacy and display: return 'exact60_legacy_and_display'
+                  if legacy: return 'exact60_legacy_only'
+                  if display: return 'exact60_display_only'
+                  if eq(estimated,p): return 'exact60_estimate_below_raw'
+                  return 'exact60_unexplained_above_raw'
+              return 'exact60_cap_unverified'
+          
+          def band(p):
+              if p is None: return 'missing'
+              if eq(p,.60): return '=60'
+              if p>.60: return '>60'
+              return '<55' if p<.55 else '55-<60'
+          
+          def metrics(rows):
+              values = [(r[4],r[5]) for r in rows if r[5] is not None]
+              paired = [(p,y) for p,y in values if p is not None]
+              return [len(values),sum(y for _,y in values),round(mean(p for p,_ in paired),6) if paired else None,
+                      round(mean((p-y)**2 for p,y in paired),6) if paired else None]
+          def rollup(label, rows):
+              for name, keys in [('overall',lambda r:(r[6],)), ('stat',lambda r:(r[2],r[6])),
+                                 ('platform',lambda r:(r[3],r[6])), ('cap',lambda r:(r[7],)),
+                                 ('engine',lambda r:(r[8],r[6])), ('revision',lambda r:(r[9],r[6]))]:
+                  groups = defaultdict(list)
+                  for r in rows: groups[keys(r)].append(r)
+                  emit(label,name,[[*key,*metrics(rs)] for key,rs in sorted(groups.items())])
+              for cutoff in ('complete-probability','exclude-exact60'):
+                  subset = [r for r in rows if r[4] is not None and (cutoff != 'exclude-exact60' or r[6]!='=60')]
+                  emit(label,cutoff,metrics(subset))
+          
+          all_legs = []
+          unique = defaultdict(list)
+          joint = defaultdict(list)
+          unknown_stat = Counter()
+          for key,c,g,outcomes in entries:
+              group = []
+              revision = c.get('selection_revision') or c.get('rules_version') or 'unknown'
+              for l in c['legs']:
+                  stat = stat_of(l)
+                  if stat == 'Other': unknown_stat[str(l['card'].get('Stat') or l['card'].get('Stat Key'))] += 1
+                  p = prob(l.get('model_probability')); b = band(p)
+                  o = outcomes.get(l['forecast_id'])
+                  y = int(o=='WIN') if o in ('WIN','LOSS') else None
+                  platform = clean(l['card'].get('Platform') or c.get('platform')) or 'unknown'
+                  f = forecasts.get(l['forecast_id']) or {}
+                  evidence = l.get('proven_edge') or {}
+                  engine = clean(evidence.get('model') or f.get('forecast_model')) or 'unknown'
+                  r = (leg_key(l,stat), c.get('created_at',''), stat, platform, p, y, b, cap_status(l,p), engine, revision, key)
+                  all_legs.append(r); unique[r[0]].append(r); group.append(r)
+              if all(r[4] is not None for r in group):
+                  result = (prod(r[4] for r in group), int(g['state']=='ALL_HIT'))
+                  joint[len(group),'all'].append(result)
+                  if all(r[6]!='=60' for r in group): joint[len(group),'exclude-exact60'].append(result)
+          rollup('appearances',all_legs)
+          conflicts = sum(len({r[5] for r in rs if r[5] is not None})>1 for rs in unique.values())
+          frozen = [min([r for r in rs if r[5] is not None], key=lambda r:(r[1],r[-1]))
+                    for rs in unique.values() if len({r[5] for r in rs if r[5] is not None})==1]
+          rollup('distinct_legs',frozen)
+          emit('distinct_conflicts',conflicts)
+          emit('other_stats',unknown_stat)
+          for (size,scope), recs in sorted(joint.items()):
+              emit('joint',size,scope,len(recs),sum(y for _,y in recs),round(mean(p for p,_ in recs),6))
+          emit('done',len(entries),len(all_legs),len(frozen))
+          PY
