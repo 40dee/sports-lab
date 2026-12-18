@@ -1,0 +1,129 @@
+name: One-time combo performance diagnostic
+on:
+  push:
+    branches: [research/combo-performance-audit-dec18]
+    paths: ['.github/workflows/combo-performance-diagnostic-dec18.yml']
+permissions: {}
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+      TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+    steps:
+      - name: Report aggregates from settled combos using SELECT only
+        run: |
+          python3 - <<'PY'
+          import collections as C, itertools as I, json, math, os, statistics as S, urllib.request
+          url=os.environ['TURSO_DATABASE_URL'].replace('libsql://','https://',1).rstrip('/')+'/v2/pipeline'
+          token=os.environ['TURSO_AUTH_TOKEN']
+          def rows(sql):
+              cursor=''
+              while True:
+                  stmt={'sql':sql,'args':[{'type':'text','value':cursor}]}
+                  request={'requests':[{'type':'execute','stmt':stmt},{'type':'close'}]}
+                  req=urllib.request.Request(url,data=json.dumps(request).encode(),headers={'Authorization':'Bearer '+token,'Content-Type':'application/json'})
+                  with urllib.request.urlopen(req,timeout=60) as res:
+                      reply=json.load(res)['results'][0]
+                  if reply['type'] != 'ok': raise RuntimeError(reply.get('error',{}).get('message','SELECT failed'))
+                  page=reply['response']['result']['rows']
+                  for row in page:
+                      cursor=row[0]['value']
+                      yield [c.get('value') for c in row]
+                  if len(page)<100: return
+          def emit(label,*values): print('AUDIT',label,json.dumps(values,separators=(',',':')),flush=True)
+          def mean(values): return round(S.mean(values),5) if values else None
+          def pvalue(raw):
+              try: n=float(raw)
+              except (TypeError,ValueError): return None
+              return n if 0<=n<=1 else None
+          def clean(x): return str(x or '').strip().lower()
+          def event(leg):
+              for value in (leg.get('event_id'),leg['card'].get('Event ID'),leg['card'].get('Game ID')):
+                  if clean(value) not in ('','none','unknown','nan','null'): return str(value).strip()
+              return ''
+          def identity(leg):
+              card=leg['card']
+              player=str(leg.get('player_id') or card.get('Player ID') or card.get('Player') or '').strip()
+              stat=clean(card.get('Stat Key') or card.get('Stat'))
+              try: line=float(card.get('Line'))
+              except (TypeError,ValueError): line=None
+              eid=event(leg)
+              key=(eid,player,stat,line,clean(leg['direction'])) if eid and player and stat and line is not None else ('forecast',leg.get('forecast_id'))
+              return key,player
+          def tier(legs):
+              if not legs:return ''
+              tiers=set()
+              for l in legs:
+                  t=clean(l.get('card',{}).get('Line Type')); d=clean(l.get('direction'))
+                  if t=='regular':t='standard'
+                  if t not in ('standard','goblin') or d not in ('more','less') or (t=='goblin' and d!='more'):return ''
+                  tiers.add(t)
+              return next(iter(tiers)) if len(tiers)==1 else ''
+          sql="""SELECT c.key,c.payload,g.payload FROM sports_records c JOIN sports_records g ON g.namespace='combo_grade' AND c.key=g.key
+          WHERE c.namespace='combo' AND c.key>? AND c.key NOT LIKE 'dashboard:%'
+          AND json_extract(g.payload,'$.state') IN ('ALL_HIT','MISSED') ORDER BY c.key LIMIT 100"""
+          groups=C.defaultdict(list); rev=C.defaultdict(list); keys={}; days=set()
+          for key,c,g in rows(sql):
+              combo=json.loads(c); grade=json.loads(g); legs=combo.get('legs') or []
+              t=tier(legs); size=len(legs)
+              if not t or not 2<=size<=6:continue
+              day=combo.get('day'); days.add(day)
+              outcomes={l['forecast_id']:l.get('outcome') for l in grade.get('legs',[])}
+              observed=int(grade['state']=='ALL_HIT')
+              items=[]
+              for l in legs:
+                  k,player=identity(l); fid=l.get('forecast_id')
+                  o=outcomes.get(fid)
+                  items.append((k,player,event(l),clean(l.get('team_id')),pvalue(l.get('model_probability')),int(o=='WIN') if o in ('WIN','LOSS') else None))
+              pairs=list(I.combinations(items,2))
+              unknown=sum(not a[2] or not b[2] for a,b in pairs)
+              same=sum(bool(a[2] and a[2]==b[2]) for a,b in pairs)
+              team=sum(bool(a[2] and a[2]==b[2] and a[3] and a[3]==b[3]) for a,b in pairs)
+              valid=all(i[4] is not None for i in items)
+              joint=math.prod(i[4] for i in items) if valid else None
+              rec=(observed,items,joint,unknown,same,team,combo.get('created_at',''),day)
+              groups[t,size].append(rec); keys[key]=(t,size)
+              rev[t,size,combo.get('selection_revision') or combo.get('rules_version') or 'unversioned'].append(rec)
+          emit('dates',sorted(d for d in days if d))
+          for t in ('standard','goblin'):
+              for scope in (*range(2,7),'all'):
+                  records=groups[t,scope] if scope!='all' else [r for n in range(2,7) for r in groups[t,n]]
+                  legs=[item for r in records for item in r[1]]
+                  bins=C.defaultdict(list); identities=C.defaultdict(list); players=C.Counter()
+                  for r in records:
+                      for item in r[1]:
+                          k,player,_,_,p,o=item
+                          name='missing' if p is None else '<55' if p<.55 else '55-<60' if p<.60 else '60+'
+                          bins[name].append(o);identities[k].append((r[6],o,name))
+                          if player:players[player]+=1
+                  unique=[sorted(xs,key=lambda x:x[0])[0] for xs in identities.values() if len({x[1] for x in xs if x[1] is not None})==1]
+                  uniqbins=C.defaultdict(list)
+                  for _,o,b in unique:uniqbins[b].append(o)
+                  count=lambda arr:[len(arr),sum(o is not None for o in arr),sum(o==1 for o in arr)]
+                  if scope=='all':
+                      emit('bins',t,{k:[count(bins[k]),count(uniqbins[k])] for k in sorted(set(bins)|set(uniqbins))})
+                  overlap=sum(any(len(identities[l[0]])>1 for l in r[1]) for r in records)
+                  shared_pairs=sum(r[4] for r in records)
+                  projected=[r for r in records if r[2] is not None]
+                  emit('summary',t,scope,{'n':len(records),'hits':sum(r[0] for r in records),'prob_n':len(projected),
+                    'prob':mean([r[2] for r in projected]),'hit_on_prob_n':mean([r[0] for r in projected]),
+                    'leg':count([i[5] for i in legs]),'unique_leg':count([u[1] for u in unique]),'unique_keys':len(identities),
+                    'keys_reused':sum(len(xs)>1 for xs in identities.values()),'conflict':sum(len({x[1] for x in xs if x[1] is not None})>1 for xs in identities.values()),
+                    'fallback_slots':sum(i[0][0]=='forecast' for i in legs),'loops_with_reused_leg':overlap,
+                    'players':len(players),'top5_player_slots':sum(v for _,v in players.most_common(5)), 'top_player_slots':max(players.values(),default=0),
+                    'same_game_combos':sum(r[4]>0 for r in records),'same_game_hits':sum(r[0] for r in records if r[4]>0),
+                    'no_same_game_known':sum(not r[4] and not r[3] for r in records),'no_same_game_known_hits':sum(r[0] for r in records if not r[4] and not r[3]),
+                    'same_game_pairs':shared_pairs,'same_team_pairs':sum(r[5] for r in records),'pairs':sum(len(r[1])*(len(r[1])-1)//2 for r in records),
+                    'unknown_event_pairs':sum(r[3] for r in records)})
+          for (t,n,v),recs in sorted(rev.items()):
+              emit('revision',t,n,v,len(recs),sum(r[0] for r in recs),sum(r[4]>0 for r in recs),mean([r[2] for r in recs if r[2] is not None]))
+          terms=C.defaultdict(C.Counter)
+          for key,payload in rows("SELECT key,payload FROM sports_records WHERE namespace='combo_actual' AND key>? ORDER BY key LIMIT 100"):
+              entry=json.loads(payload); group=keys.get(entry.get('combo_id'))
+              if group:
+                  terms[group+(entry.get('entry_type'),)][str((entry.get('terms') or {}).get(str(group[1])))]+=1
+          for group,multipliers in sorted(terms.items(),key=str):emit('saved_payout',list(group),dict(multipliers))
+          emit('finished',len(keys))
+          PY
