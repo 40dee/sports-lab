@@ -308,8 +308,8 @@ class Store:
         def load():
             rows = self.query(
                 "SELECT key,payload FROM sports_records "
-                "WHERE namespace=? ORDER BY updated,key",
-                (namespace,), True,
+                "WHERE namespace=? AND (? <> 'combo' OR key <> 'dashboard:goblin-suggestions') ORDER BY updated,key",
+                (namespace, namespace), True,
             )
             return [(key, json.loads(payload)) for key, payload in rows]
         return self._cached_read("items", namespace, None, load)
@@ -347,14 +347,14 @@ class Store:
             else:
                 expr="c.payload"
             grade="g.payload" if recent_limit is not None else field('g','state')
-            sql="SELECT c.key,"+expr+","+grade+" FROM sports_records c LEFT JOIN sports_records g ON g.namespace='combo_grade' AND g.key=c.key WHERE c.namespace='combo'"
+            sql="SELECT c.key,"+expr+","+grade+" FROM sports_records c LEFT JOIN sports_records g ON g.namespace='combo_grade' AND g.key=c.key WHERE c.namespace='combo' AND c.key <> 'dashboard:goblin-suggestions'"
             args=[]
             if day is not None:
                 sql+=" AND "+field('c','day')+"=?";args.append(day)
             out=[]
             if recent_limit is not None:
                 # Fetch only the latest requested records, in small response batches.
-                keys=self.query("SELECT c.key FROM sports_records c WHERE c.namespace='combo'"+(" AND "+field('c','day')+"=?" if day is not None else "")+" ORDER BY "+field('c','created_at')+" DESC,c.key DESC LIMIT ?",tuple(args+[int(recent_limit)]),True)
+                keys=self.query("SELECT c.key FROM sports_records c WHERE c.namespace='combo' AND c.key <> 'dashboard:goblin-suggestions'"+(" AND "+field('c','day')+"=?" if day is not None else "")+" ORDER BY "+field('c','created_at')+" DESC,c.key DESC LIMIT ?",tuple(args+[int(recent_limit)]),True)
                 for offset in range(0,len(keys),10):
                     batch=[key for (key,) in keys[offset:offset+10]]
                     rows=self.query(sql+" AND c.key IN ("+','.join('?' for _ in batch)+")",tuple(args+batch),True)
