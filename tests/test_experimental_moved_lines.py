@@ -93,7 +93,7 @@ def test_moved_line_requires_verified_neighbor_and_strict_threshold():
             assert pick['probability'] == pytest.approx(probability)
 
     names = {'ui_card_header', 'ui_moved_line_card', 'render_experimental_moved_lines', 'track_moved_line_pick',
-             'moved_line_quote_reference', 'calculate_moved_line_picks', 'plays_page', 'precompute_moved_lines'}
+             'moved_line_quote_reference', 'calculate_moved_line_picks', 'plays_page'}
     nodes = [node for node in ast.parse(Path('app.py').read_text()).body
              if isinstance(node, ast.FunctionDef) and node.name in names]
     st = MagicMock()
@@ -108,26 +108,15 @@ def test_moved_line_requires_verified_neighbor_and_strict_threshold():
     store = Memory()
     store.put = MagicMock(wraps=store.put)
     render = namespace['render_experimental_moved_lines']
-    from types import SimpleNamespace
-
+    namespace['calculate_moved_line_picks'].clear()
     rows = [card, dict(card, Line=22), dict(card, Line=21)]
     forecasts = namespace['forecast_index']([])
-    namespace['board_live_injuries'] = lambda *_: {}
-    store.put('board', 'board', {'v4_rows': rows})
-    previews = []
-    store.save_moved_line_preview = lambda _, preview: previews.append(preview)
-    store.moved_line_previews = lambda *args: previews
-    with patch('line_edges.saved_quotes', return_value=(quotes, [])):
-        assert namespace['precompute_moved_lines'](SimpleNamespace(store=store), current) == 2
-    store.put('combo', 'dashboard:goblin-suggestions', {'slate': namespace['slate_day'](current),
-                                                       'moved_published_at': current.isoformat()})
+    render(rows, quotes, {}, set(), current, store, forecasts)
     comparisons = compared.call_count
     assert comparisons > 0
-    store.put.reset_mock()
-    render({}, set(), current, store, forecasts)
-    render({}, set(), stamp('2026-12-11T23:06:00Z'), store, forecasts)
+    render(rows, quotes, {}, set(), stamp('2026-12-11T23:06:00Z'), store, forecasts)
     assert compared.call_count == comparisons
-    assert store.put.call_count == 0
+    assert store.put.call_count == 2
     tracked = {pick['direction']: pick for _, pick in store.items('moved_line_tracker')}
     assert {side: pick['prizepicks_line'] for side, pick in tracked.items()} == {'MORE': 20, 'LESS': 22}
     assert len(store.items('moved_line_tracker')) == 2
@@ -143,7 +132,7 @@ def test_moved_line_requires_verified_neighbor_and_strict_threshold():
     quote_reference = namespace['moved_line_quote_reference']
     assert quote_reference(rows, rows, quotes + [later_quote], current) == stamp(captured)
     assert quote_reference(rows, rows, quotes + [later_quote], stamp('2026-12-11T23:07:00Z')) == stamp('2026-12-11T23:07:00Z')
-    render({}, set(), stamp(card['Start (UTC)']), store, forecasts)
+    render(rows, quotes, {}, set(), stamp(card['Start (UTC)']), store, forecasts)
     assert st.markdown.call_count == 4
 
 

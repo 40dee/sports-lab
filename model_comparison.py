@@ -142,67 +142,36 @@ def matched(frame, models):
     ids=set.intersection(*(set(settled.loc[settled.Model.eq(m),"ID"]) for m in models))
     return settled[settled.ID.isin(ids)&settled.Model.isin(models)]
 
-def comparison_cohorts(wf, dates):
-    from result_scopes import standard_playable_rows
-
-    for day in dates:
-        rows = standard_playable_rows(wf.research_rows(day=day))
-        ids = [row['ID'] for row in rows]
-        grades = wf.store.items_by_keys('grade', ids)
-        mc = wf.store.items_by_keys('monte_carlo_results', ['player-game-mc-v1:' + key for key in ids])
-        frame, _, _ = collect(rows, grades, mc, {})
-        yield frame[frame.Model.isin(MODELS[:2])]
-
-
-def merge_summaries(parts):
-    from dashboard_pages import weighted_average
-
-    counts = ('Settled', 'Wins', 'Losses', 'Pending', 'Excluded', 'Tie', 'DNP',
-              'Insufficient evidence', 'Other')
-    metrics = {field: sum(part.get(field, 0) for part in parts) for field in counts}
-    settled = metrics['Settled']
-    metrics['Accuracy'] = metrics['Wins'] / settled if settled else None
-    for score in ('Brier', 'Raw Brier'):
-        metrics[score] = weighted_average(parts, score, 'Settled')
-    for side in ('MORE', 'LESS'):
-        for suffix in ('picks', 'wins', 'losses'):
-            field = f'{side} {suffix}'
-            metrics[field] = sum(part.get(field, 0) for part in parts)
-        n = metrics[f'{side} picks']
-        metrics[f'{side} share'] = n / settled if settled else None
-        metrics[f'{side} hit rate'] = metrics[f'{side} wins'] / n if n else None
-    return metrics
-
+def load_comparison(wf,state,refresh=False):
+    import time
+    key="_compare_saved_results_v3"
+    saved=state.get(key)
+    if not refresh and saved is not None and time.monotonic()-saved[0]<1800:
+        return saved[1]
+    cache=getattr(wf.store,"_read_cache",None)
+    if isinstance(cache,dict):
+        for k in list(cache):
+            if k[1] in ("forecast","grade","monte_carlo_results","shadow_hybrid","shadow_mc_v2_forecasts"):
+                cache.pop(k,None)
+    result=collect(wf.research_rows(),dict(wf.store.items("grade")),dict(wf.store.items("monte_carlo_results")),dict(wf.store.items("shadow_hybrid")),dict(wf.store.items("shadow_mc_v2_forecasts")))
+    state[key]=(time.monotonic(),result)
+    return result
 
 def render(wf, st):
     st.markdown("### Model Comparison")
     st.caption("Prospective results from December 1, 2026 · Standard playable PrizePicks lines · no historical proxy backtest mixed in.")
-    from collections import defaultdict
-    from dashboard_pages import PAGE_SIZE, cached_rollup, page_number
-
-    models = MODELS[:2]
-    dates = [day for day in wf.store.forecast_dates() if day >= '2026-12-01']
-    date = st.selectbox("Pacific game date", ["All dates"] + dates, key="compare_date")
-    selected = dates if date == "All dates" else [date]
-    def rollup():
-        totals, stat_parts = defaultdict(list), defaultdict(list)
-        count = 0
-        for frame in comparison_cohorts(wf, selected):
-            count += len(frame)
-            for model, group in frame.groupby('Model'):
-                totals[model].append(summarize(group))
-            for (stat, model), group in frame.groupby(['Stat', 'Model']):
-                stat_parts[(stat, model)].append(summarize(group))
-        return totals, stat_parts, count
-
     try:
         with st.spinner("Loading saved model comparisons…"):
-            totals, stat_parts, count = cached_rollup(st, 'compare', tuple(selected), rollup)
-    except Exception:
+            frame, _, _ = load_comparison(wf, st.session_state)
+    except Exception as error:
         import logging
         logging.getLogger(__name__).exception("Saved comparison load failed")
         st.warning("Comparison unavailable. Existing predictions and grades are unchanged.")
         return
+    models = MODELS[:2]
+    frame = frame[frame.Model.isin(models)]
+    date=st.selectbox("Pacific game date",["All dates"]+sorted(frame.Date.unique(),reverse=True),key="compare_date")
+    if date!="All dates":frame=frame[frame.Date.eq(date)]
     st.caption("All eligible predictions · sample sizes and stat coverage differ between models.")
     def fmt(v,kind):
         return "—" if v is None else (f"{v:.2%}" if kind=="pct" else f"{v:.6f}" if kind=="brier" else str(v))
@@ -212,7 +181,7 @@ def render(wf, st):
             html+='<div class="sl-results-kpi"><span>'+escape(str(label))+'</span><strong>'+escape(str(value))+'</strong><span>'+escape(str(detail))+'</span></div>'
         st.markdown(html+'</div>',unsafe_allow_html=True)
     for model in models:
-        metrics=merge_summaries(totals[model])
+        metrics=summarize(frame[frame.Model.eq(model)])
         def metric(key,kind="count"):
             return escape(fmt(metrics[key],kind))
         win_pct=100*metrics["Wins"]/metrics["Settled"] if metrics["Settled"] else 0
@@ -234,15 +203,15 @@ def render(wf, st):
     st.caption("Lower Brier is better. Analytical uses calibrated probabilities. "
                "Monte Carlo V1 uses raw simulated probabilities.")
     st.markdown("#### Performance by stat")
-    if not count:st.info("Waiting for eligible saved predictions in this cohort.")
-    for stat in sorted({stat for stat, _ in stat_parts}):
+    if frame.empty:st.info("Waiting for eligible saved predictions in this cohort.")
+    for stat,group in frame.groupby("Stat"):
         html='<div class="sl-results-kpi" style="display:block;margin:0 0 12px;padding:14px;">'
         html+=f'<strong style="font-size:1.15rem">{escape(str(stat))}</strong>'
         for model in models:
-            parts=stat_parts[(stat, model)]
-            if not parts:
+            model_rows=group[group.Model.eq(model)]
+            if model_rows.empty:
                 continue
-            m=merge_summaries(parts)
+            m=summarize(model_rows)
             win_pct=100*m["Wins"]/m["Settled"] if m["Settled"] else 0
             loss_pct=100-win_pct if m["Settled"] else 0
             html+='<div style="border-top:1px solid #334155;margin-top:10px;padding-top:10px">'
@@ -252,20 +221,5 @@ def render(wf, st):
         st.markdown(html+'</div>',unsafe_allow_html=True)
     st.caption("Pushes and DNPs are excluded from wins and losses.")
     with st.expander("Prediction audit"):
-        if st.checkbox("Load prediction audit", key="compare_load_audit"):
-            page = page_number(st, count, f'compare_audit:{date}', 'Prediction page')
-            start, rows = (page - 1) * PAGE_SIZE, []
-            for frame in comparison_cohorts(wf, selected):
-                if start >= len(frame):
-                    start -= len(frame)
-                    continue
-                rows.extend(frame.iloc[start:start + PAGE_SIZE - len(rows)].to_dict('records'))
-                start = 0
-                if len(rows) == PAGE_SIZE:
-                    break
-            if rows:
-                frame = pd.DataFrame(rows)
-                st.dataframe(frame, hide_index=True, width='stretch')
-                st.download_button("Download this page (CSV)", frame.to_csv(index=False),
-                                   "model_comparison_page.csv", "text/csv", key="compare_audit_csv")
-            st.caption(f"{count} prediction records in selected cohort · 50 per page")
+        st.download_button("Download prediction audit (CSV)",frame.to_csv(index=False),"model_comparison.csv","text/csv",key="compare_audit_csv")
+        st.caption(f"{len(frame)} prediction records in selected cohort.")

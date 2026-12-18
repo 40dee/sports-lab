@@ -125,9 +125,7 @@ class NavigationTests(unittest.TestCase):
             self.assertFalse(app.exception,list(app.exception))
             if page == 'Combos':
                 self.assertTrue(any(item.value=='Combos' for item in app.subheader))
-                self.assertFalse(any(button.label=='Build from saved board' for button in app.button))
-                self.assertTrue(any('Waiting for the board worker to save Standard suggestions' in item.value
-                                    for item in app.info))
+                self.assertTrue(any(button.label=='Build from saved board' for button in app.button))
 
     def test_stale_upcoming_fantasy_remains_visible_for_review(self):
         import pandas as pd

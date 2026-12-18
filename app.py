@@ -4,7 +4,6 @@ No function in this section requests OddsPAPI or places an order.
 from __future__ import annotations
 
 from contextlib import contextmanager
-import gc
 import hashlib
 import json
 import math
@@ -123,36 +122,12 @@ def identity(card):
 
 def compact_forecast(value):
     record={k:v for k,v in value.items() if k!='snapshot'}
-    record['result']={k:v for k,v in (value.get('result') or {}).items() if k not in ('game_context','roster','games')}
+    record['result']={k:v for k,v in (value.get('result') or {}).items() if k not in ('game_context','roster')}
     context=(value.get('result') or {}).get('game_context') or {}
     if context.get('available'):
         record['combo_home_spread']=context.get('home_spread')
     record['portrait']=((value.get('result') or {}).get('roster') or {}).get('athlete',{}).get('headshot') or ((value.get('snapshot') or {}).get('roster') or {}).get('headshot')
     return record
-
-
-def grading_forecast_projection(postgres, payload='payload'):
-    """Keep the frozen identity verification inputs without loading the full forecast evidence."""
-    fields = {
-        'verified_event_id': ('verified_event_id',),
-        'verified_team_id': ('verified_team_id',),
-        'verified_game_roster': ('verified_game_roster',),
-    }
-    def value(path):
-        if postgres:
-            return payload + "::jsonb#>'{snapshot," + ','.join(path) + "}'"
-        return "json_extract(" + payload + ",'$.snapshot." + '.'.join(path) + "')"
-
-    make = 'jsonb_build_object' if postgres else 'json_object'
-    roster = make + "('id'," + value(('roster', 'id')) + ",'displayName'," + value(('roster', 'displayName'))
-    roster += ",'team'," + make + "('id'," + value(('roster', 'team', 'id')) + "))"
-    identity = make + '(' + ','.join("'" + key + "'," + value(path) for key, path in fields.items())
-    identity += ",'roster'," + roster + ')'
-    if postgres:
-        return ("jsonb_set(" + payload + "::jsonb - 'snapshot' #- '{result,game_context}' "
-                "#- '{result,roster}' #- '{result,games}', '{grading_identity}', " + identity + ")::text")
-    return ("json_set(json_remove(" + payload
-            + ",'$.snapshot','$.result.game_context','$.result.roster','$.result.games'), '$.grading_identity', " + identity + ")")
 
 
 class CompactViewStore:
@@ -168,24 +143,6 @@ class CompactViewStore:
             return reader(day=day,upcoming_after=after)
         return [(key,value) for key,value in self.items('forecast')
                 if today_pregame((value.get('card') or {}).get('Start (UTC)'))]
-    def get(self, namespace, key, default=None):
-        if namespace != 'forecast':
-            return self._store.get(namespace, key, default)
-        reader = getattr(self._store, 'compact_forecast_get', None)
-        if callable(reader):
-            return reader(key, default)
-        value = self._store.get(namespace, key)
-        return compact_forecast(value) if value is not None else default
-
-    def grading_forecast(self, key):
-        reader = getattr(self._store, 'query', None)
-        if not callable(reader):
-            return self._store.get('forecast', key)
-        postgres = self.remote and not getattr(self._store, 'endpoint', None)
-        rows = reader("SELECT " + grading_forecast_projection(postgres)
-                      + " FROM sports_records WHERE namespace='forecast' AND key=?", (key,), True)
-        return json.loads(rows[0][0]) if rows else None
-
     def items(self,namespace):
         if namespace!='forecast':return self._store.items(namespace)
         if hasattr(self._store,'forecast_items'):return self._store.forecast_items()
@@ -314,18 +271,20 @@ class Store:
                 self._read_cache.pop(next((k for k in self._read_cache if k[0] == "get"), next(iter(self._read_cache))))
 
     def _cached_read(self, kind, namespace, key, loader):
-        large_namespaces = {'source', 'grade', 'combo', 'combo_grade'}
-        if self._read_cache is None or (kind == 'items' and namespace in large_namespaces):
+        large_namespaces = {'source'}
+        if (self._read_cache is None or
+                (kind == 'items' and namespace in large_namespaces) or
+                False):
             return loader()
         import copy
         cache_key = (kind, namespace, key)
         cached = self._read_cache.get(cache_key)
         stamp = time.monotonic()
-        if cached is not None and stamp - cached[0] < (1800 if kind in ('items', 'compact_forecast', 'research_forecast', 'combo_audit') or (kind == 'get' and namespace in {'forecast', 'combo', 'source'} and key != 'dashboard:goblin-suggestions') or (kind == 'get' and namespace == 'grade' and isinstance(cached[1], dict) and cached[1].get('status') == 'FINAL') else 120):
+        if cached is not None and stamp - cached[0] < (1800 if kind in ('items', 'compact_forecast', 'research_forecast', 'combo_audit') or (kind == 'get' and namespace in {'forecast', 'combo', 'source'} ) or (kind == 'get' and namespace == 'grade' and isinstance(cached[1], dict) and cached[1].get('status') == 'FINAL') else 120):
             return copy.deepcopy(cached[1])
         result = loader()
         self._read_cache[cache_key] = (stamp, copy.deepcopy(result))
-        while len(self._read_cache) > 32:
+        while len(self._read_cache) > 128:
             self._read_cache.pop(next((k for k in self._read_cache if k[0] == "get"), next(iter(self._read_cache))))
         return result
 
@@ -349,8 +308,8 @@ class Store:
         def load():
             rows = self.query(
                 "SELECT key,payload FROM sports_records "
-                "WHERE namespace=? AND (? <> 'combo' OR key <> 'dashboard:goblin-suggestions') ORDER BY updated,key",
-                (namespace, namespace), True,
+                "WHERE namespace=? ORDER BY updated,key",
+                (namespace,), True,
             )
             return [(key, json.loads(payload)) for key, payload in rows]
         return self._cached_read("items", namespace, None, load)
@@ -373,7 +332,7 @@ class Store:
 
         return self._cached_read('mc_v1_fantasy', namespace, keys, load)
 
-    def combo_audit_items(self, day=None, recent_limit=None, *, after=None):
+    def combo_audit_items(self, day=None, recent_limit=None):
         """UI-only joined reads; bounded HTTP pages, compact all-history summaries."""
         def load():
             pg=self.remote and not getattr(self,'endpoint',None)
@@ -388,22 +347,14 @@ class Store:
             else:
                 expr="c.payload"
             grade="g.payload" if recent_limit is not None else field('g','state')
-            sql="SELECT c.key,"+expr+","+grade+" FROM sports_records c LEFT JOIN sports_records g ON g.namespace='combo_grade' AND g.key=c.key WHERE c.namespace='combo' AND c.key <> 'dashboard:goblin-suggestions'"
+            sql="SELECT c.key,"+expr+","+grade+" FROM sports_records c LEFT JOIN sports_records g ON g.namespace='combo_grade' AND g.key=c.key WHERE c.namespace='combo'"
             args=[]
             if day is not None:
                 sql+=" AND "+field('c','day')+"=?";args.append(day)
-            if after is not None:
-                rows = self.query(sql + " AND c.key>? ORDER BY c.key LIMIT 50", tuple(args + [after]), True)
-                out = []
-                for key, payload, state in rows:
-                    combo = json.loads(payload)
-                    combo['size'] = int(combo['size'])
-                    out.append((key, combo, {'state': state} if state else {}))
-                return out
             out=[]
             if recent_limit is not None:
                 # Fetch only the latest requested records, in small response batches.
-                keys=self.query("SELECT c.key FROM sports_records c WHERE c.namespace='combo' AND c.key <> 'dashboard:goblin-suggestions'"+(" AND "+field('c','day')+"=?" if day is not None else "")+" ORDER BY "+field('c','created_at')+" DESC,c.key DESC LIMIT ?",tuple(args+[int(recent_limit)]),True)
+                keys=self.query("SELECT c.key FROM sports_records c WHERE c.namespace='combo'"+(" AND "+field('c','day')+"=?" if day is not None else "")+" ORDER BY "+field('c','created_at')+" DESC,c.key DESC LIMIT ?",tuple(args+[int(recent_limit)]),True)
                 for offset in range(0,len(keys),10):
                     batch=[key for (key,) in keys[offset:offset+10]]
                     rows=self.query(sql+" AND c.key IN ("+','.join('?' for _ in batch)+")",tuple(args+batch),True)
@@ -420,79 +371,13 @@ class Store:
             return out
         return self._cached_read('combo_audit','combo',(day,recent_limit),load)
 
-    def compact_forecast_get(self, key, default=None):
-        return dict(self.forecast_items(keys=(key,))).get(key, default)
-
-    def items_by_keys(self, namespace, keys):
-        keys = tuple(dict.fromkeys(keys))
-        out = {}
-        for offset in range(0, len(keys), 50):
-            batch = keys[offset:offset + 50]
-            rows = self.query('SELECT key,payload FROM sports_records WHERE namespace=? AND key IN ('
-                              + ','.join('?' for _ in batch) + ')', (namespace, *batch), True)
-            out.update((key, json.loads(payload)) for key, payload in rows)
-        return out
-
-    def combo_dates(self):
-        field = ("payload::jsonb->>'day'" if self.remote and not getattr(self, 'endpoint', None)
-                 else "json_extract(payload,'$.day')")
-        rows = self.query("SELECT DISTINCT " + field + " FROM sports_records "
-                          "WHERE namespace='combo' AND key <> 'dashboard:goblin-suggestions'", (), True)
-        return sorted({day for day, in rows if day}, reverse=True)
-
-    def save_moved_line_preview(self, key, preview):
-        if self.remote and not getattr(self, 'endpoint', None):
-            expression = "jsonb_set(payload::jsonb, '{dashboard_preview}', CAST(? AS jsonb))::text"
-        else:
-            expression = "json_set(payload, '$.dashboard_preview', json(?))"
-        self.query("UPDATE sports_records SET payload=" + expression
-                   + " WHERE namespace='moved_line_tracker' AND key=?", (encode(preview), key))
-
-    def moved_line_previews(self, day, published_at, offset=0):
-        postgres = self.remote and not getattr(self, 'endpoint', None)
-        preview = ("(payload::jsonb->'dashboard_preview')::text" if postgres
-                   else "json_extract(payload,'$.dashboard_preview')")
-        date = ("payload::jsonb#>>'{dashboard_preview,day}'" if postgres
-                else "json_extract(payload,'$.dashboard_preview.day')")
-        score = ("(payload::jsonb#>>'{dashboard_preview,pick,Hit if no push}')::double precision" if postgres
-                 else "CAST(json_extract(payload,'$.dashboard_preview.pick.\"Hit if no push\"') AS REAL)")
-        published = ("payload::jsonb#>>'{dashboard_preview,published_at}'" if postgres
-                     else "json_extract(payload,'$.dashboard_preview.published_at')")
-        return [json.loads(value) for value, in self.query(
-            "SELECT " + preview + " FROM sports_records WHERE namespace='moved_line_tracker' AND "
-            + date + "=? AND " + published + "=? ORDER BY " + score + " DESC,key LIMIT 50 OFFSET ?",
-            (day, published_at, offset), True)]
-
-    def forecast_dates(self):
-        postgres = self.remote and not getattr(self, 'endpoint', None)
-        field = ("payload::jsonb#>>'{card,Start (UTC)}'" if postgres
-                 else "json_extract(payload,'$.card.\"Start (UTC)\"')")
-        # UTC hours map unambiguously to Pacific dates including DST transitions.
-        hours = self.query('SELECT DISTINCT substr(' + field + ',1,13) FROM sports_records WHERE namespace=?',
-                           ('forecast',), True)
-        dates = {slate_day(stamp) for (hour,) in hours if hour
-                 and pd.notna(stamp := utc_timestamp(hour + ':00:00Z'))}
-        return sorted(dates, reverse=True)
-
-    def page_items(self, namespace, page=1):
-        rows = self.query(
-            "SELECT key,payload FROM sports_records WHERE namespace=? "
-            "ORDER BY updated DESC,key DESC LIMIT 50 OFFSET ?",
-            (namespace, (page - 1) * 50), True,
-        )
-        return [(key, json.loads(payload)) for key, payload in rows]
-
-    def namespace_count(self, namespace):
-        return int(self.query("SELECT count(*) FROM sports_records WHERE namespace=?",
-                              (namespace,), True)[0][0])
-
-    def forecast_items(self, day=None, metadata_only=False, upcoming_after=None, research_only=False, keys=None):
+    def forecast_items(self, day=None, metadata_only=False, upcoming_after=None, research_only=False):
         def load():
             # Strip bulky evidence inside the database, before network transfer.
             # Keyset pagination bounds each libSQL HTTP response in memory.
             postgres=self.remote and not getattr(self,'endpoint',None)
-            expression=("(payload::jsonb - 'snapshot' #- '{result,game_context}' #- '{result,roster}' #- '{result,games}')::text" if postgres
-                else "json_remove(payload,'$.snapshot','$.result.game_context','$.result.roster','$.result.games')")
+            expression=("(payload::jsonb - 'snapshot' #- '{result,game_context}' #- '{result,roster}')::text" if postgres
+                else "json_remove(payload,'$.snapshot','$.result.game_context','$.result.roster')")
             portrait=("COALESCE(payload::jsonb#>'{result,roster,athlete,headshot}',payload::jsonb#>'{snapshot,roster,headshot}')::text" if postgres
                 else "COALESCE(json_extract(payload,'$.result.roster.athlete.headshot'),json_extract(payload,'$.snapshot.roster.headshot'))")
             spread = ("CASE WHEN payload::jsonb#>>'{result,game_context,available}'='true' THEN payload::jsonb#>>'{result,game_context,home_spread}' END" if postgres
@@ -534,13 +419,8 @@ class Store:
                     else "json_extract(payload,'$.card.\"Start (UTC)\"')")
                 where=' AND '+field+'>=? AND '+field+'<?'
                 bounds=(lower,upper)
-            if keys is not None:
-                if not keys:
-                    return []
-                where += ' AND key IN (' + ','.join('?' for _ in keys) + ')'
-                bounds += tuple(keys)
             result=[];after=''
-            page_size=50
+            page_size=1000 if day is not None or research_only else 200
             while True:
                 page=self.query('SELECT key,'+expression+','+portrait+','+spread+' FROM sports_records '
                     'WHERE namespace=? AND key>?'+where+' ORDER BY key LIMIT '+str(page_size),('forecast',after)+bounds,True)
@@ -554,12 +434,10 @@ class Store:
                     result.append((key,record))
                 if len(page)<page_size:return result
                 after=page[-1][0]
-        if keys is not None or (research_only and day is not None):
-            return load()
         return self._cached_read('research_forecast' if research_only else 'coverage_forecast' if metadata_only else 'compact_forecast','forecast',(day,upcoming_after) if upcoming_after is not None else day,load)
 
-    def research_forecast_items(self, day=None):
-        return self.forecast_items(day=day, research_only=True)
+    def research_forecast_items(self):
+        return self.forecast_items(research_only=True)
 
     def slate_forecast_items(self, day):
         return self.forecast_items(day=day)
@@ -1807,8 +1685,6 @@ def update_combos(store, generate=False, reference=None, quote_mode="verified"):
     current=combo_clock(reference)
     generated=0
     held_reason=None
-    if generate and getattr(store, 'ui_read_projection', False):
-        return {'generated': 0, 'held_reason': 'Waiting for the background combo worker.'}
     if generate:
         allowed,held_reason=combo_board_ready(store,current)
         generate=allowed
@@ -1942,11 +1818,11 @@ def render_combo_research_history(wf, st):
     with st.expander('All saved suggestions — graded legs'):
         reader=getattr(wf.store,'combo_audit_items',None)
         if callable(reader):
-            recent=reader(recent_limit=50)
+            recent=reader(recent_limit=100)
             all_combos={k:c for k,c,g in recent};all_grades={k:g for k,c,g in recent}
         else:
             all_combos=dict(wf.store.items('combo'));all_grades=dict(wf.store.items('combo_grade'))
-        ordered=sorted(all_combos,key=lambda key:all_combos[key]['created_at'],reverse=True)[:50]
+        ordered=sorted(all_combos,key=lambda key:all_combos[key]['created_at'],reverse=True)[:100]
         if ordered:
             chosen=st.selectbox('Saved paper combo',ordered,format_func=lambda key:
                 f"{all_combos[key]['day']} · {all_combos[key]['size']} players · {all_grades.get(key,{}).get('state','PENDING')} · {key[:7]}",key='combo_all_history')
@@ -2015,6 +1891,9 @@ def render_combos(wf, st):
         render_combo_hit_rates(wf.store,st)
         return
     if mode=='Suggestions':
+        try:refresh_combo_health(wf)
+        except Exception as error:
+            st.caption('ESPN eligibility refresh unavailable: '+type(error).__name__+'. Saved checks remain subject to expiry.')
         allowed,note=combo_board_ready(wf.store)
         if not allowed:
             st.info(note if note == NO_NBA_GAMES else 'Today’s picks are waiting for the complete board. '+note)
@@ -2029,8 +1908,43 @@ def render_combos(wf, st):
                 st.warning('Saved-projection paper combos: quoted lines may be stale. Verify each live line, tier and offered side before using an entry. Injury, history, player identity and model direction checks still apply.')
             snapshot=wf.store.get('combo_suggestions',slate_day()+(':'+tier_mode if tier_mode!='mixed' else '')+(':research' if quote_mode=='research' else '')) or {}
             st.caption('Standard or Regular lines, different games, teams and stats, saved probabilities of 50–60%, and an absolute saved spread below 10 points.')
+            if st.button('Build from saved board',key='combo_build'):
+                try:
+                    if quote_mode=='research':combo_research_suggestions(wf.store,tier_mode,size)
+                    else:update_combos(wf.store,generate=True)
+                    st.rerun()
+                except Exception as error:
+                    st.error('Combo build failed: '+type(error).__name__+'. Saved projections were not deleted.')
+            if st.button('Recheck eligible players with ESPN (no odds requests)',key='combo_health_refresh'):
+                try:
+                    saved_board=wf.store.get('board','board') or {}
+                    candidates=[c for c in saved_board.get('v4_rows') or []
+                        if str(c.get('Platform','')).lower()=='prizepicks'
+                        and today_pregame(c.get('Start (UTC)'))]
+                    if not candidates:
+                        st.warning('No upcoming PrizePicks lines are saved for today. ESPN cannot supply PrizePicks prices or tiers.')
+                    else:
+                        # Keep checks limited to current PrizePicks players, not every
+                        # historical or other-platform line in the saved board.
+                        current_health=wf.store.get('health',slate_day()) or {}
+                        subset=refresh_board_health(wf,{'v4_rows':candidates})
+                        merged=dict(current_health.get('players') or {})
+                        merged.update(subset.get('players') or {})
+                        subset['players']=merged
+                        wf.store.put('health',slate_day(),subset)
+                        if quote_mode=='research':combo_research_suggestions(wf.store,tier_mode,size)
+                        else:update_combos(wf.store,generate=True)
+                        st.rerun()
+                except Exception as error:
+                    st.error('ESPN eligibility recheck failed: '+type(error).__name__+'. No paid odds refresh was requested.')
+            if (not snapshot or str(size) not in (snapshot.get('sizes') or {})
+                    or snapshot.get('input_version')!=combo_inputs_version(wf.store)):
+                if quote_mode=='research':snapshot=combo_research_suggestions(wf.store,tier_mode,size)
+                else:
+                    update_combos(wf.store,generate=True)
+                    snapshot=wf.store.get('combo_suggestions',slate_day()+(':'+tier_mode if tier_mode!='mixed' else '')) or {}
             if not snapshot:
-                st.info('Waiting for the board worker to save Standard suggestions.')
+                st.info('No saved Standard suggestions yet. Build from the saved board or wait for the board worker.')
                 return
             st.caption(f"Prepared {snapshot['created_at']} UTC · {snapshot['eligible_players']} eligible players")
             if not snapshot['eligible_players']:
@@ -2049,7 +1963,15 @@ def render_combos(wf, st):
                     st.caption('No rejection reasons recorded. The saved board may be empty; check the Plays tab and board storage.')
         keys=(snapshot.get('sizes') or {}).get(str(size),[])
         if not keys:
-            st.info(f'No saved {size}-player combo passed the builder checks.')
+            current_pool,_=combo_pool(wf.store,tier_mode=tier_mode,quote_mode=quote_mode)
+            games=len({leg['event_id'] for leg in current_pool})
+            stats=len({combo_stat_key(leg['card']) for leg in current_pool})
+            capacity=min(games, stats, len({leg['team_id'] for leg in current_pool}))
+            if capacity<size:
+                st.info(f'{size} legs require {size} different eligible games, stats, and teams. '
+                        f'The current pool has {games} games and {stats} stats.')
+            else:
+                st.info(f'No saved {size}-player combo passed the builder checks. Rebuilding uses saved inputs and does not refresh stale lines.')
             available=[str(n) for n in range(2,7) if (snapshot.get('sizes') or {}).get(str(n))]
             if available:st.caption('Saved suggestions exist for these player counts: '+', '.join(available)+'. Each entry is rechecked before use.')
             st.caption('A larger combo needs additional eligible players and games. Stale lines cannot be made current by rebuilding. Current lines can be confirmed in Settings → Enter current PrizePicks lines without API credits.')
@@ -2057,8 +1979,7 @@ def render_combos(wf, st):
         news_posts = read_live_posts(wf.store)
         reference = combo_clock()
         hidden_out = 0
-        exposure=combo_player_exposure(wf.store,tier_mode,quote_mode,size) if keys else {}
-        for number,key in enumerate(plays_page(keys, "combo_suggestions"),1):
+        for number,key in enumerate(keys,1):
             combo=wf.store.get('combo',key)
             if (not combo or combo.get('selection_revision')!=combo_selection_revision()
                     or not combo_selection_valid(combo['legs'])):
@@ -2077,6 +1998,7 @@ def render_combos(wf, st):
                 st.caption(('Ready for platform review · ' if valid else 'Needs review · ')+note)
                 games=len({leg['event_id'] for leg in combo['legs']})
                 st.caption(f'{games} different games · {size} different stats')
+                exposure=combo_player_exposure(wf.store,tier_mode,quote_mode,size)
                 shared=sum(exposure.get(str(leg['player_id']),0)>0 for leg in combo['legs'])
                 if shared:
                     st.caption(f'Player overlap: {shared} of {size} also appear in other saved sizes or played entries. These slips share outcomes.')
@@ -2117,8 +2039,8 @@ def render_combos(wf, st):
             dates = sorted({combo['day'] for _,combo in saved},reverse=True)
             selected_day = st.selectbox('Played game date',['All dates']+dates,key='played_combo_date')
             saved = [(entry,combo) for entry,combo in saved if selected_day=='All dates' or combo['day']==selected_day]
-            for entry,combo in plays_page(saved, 'played_combos'):
-                grades = {leg['forecast_id']: wf.store.get('grade', leg['forecast_id']) for leg in combo['legs']}
+            grades = dict(wf.store.items('grade')) if saved else {}
+            for entry,combo in saved:
                 grade=combo_directional_grade(combo,grades)
                 outcomes={leg['forecast_id']:leg for leg in grade['legs']}
                 status={'ALL_HIT':('All hit','#22c55e'),'MISSED':('Missed','#ef4444'),'PENDING':('Pending','#9db1c0'),'VOID_REVIEW':('Tie / DNP review','#9db1c0')}.get(grade['state'],('Review','#9db1c0'))
@@ -2139,9 +2061,9 @@ def render_combos(wf, st):
                         html+=f'<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;border-top:1px solid #263b4b;padding:4px 0;font-size:13px;line-height:1.25"><div><strong>{ui_text(ui_name(leg["card"]["Player"]))}</strong><div style="font-size:11px;color:#9db1c0">{ui_text(ui_stat(leg["card"]))} · {ui_text(leg["direction"])} {ui_text(str(leg["card"]["Line"]))}</div></div><div style="text-align:right;color:{color}"><strong>{ui_text(actual)} <span style="font-size:15px;font-weight:800;color:{color}">{mark}</span></strong><div style="font-size:11px">{ui_text(result)}</div></div></div>'
                     st.markdown(ui_html(html),unsafe_allow_html=True)
         if entries:st.markdown('**Entries with stake and payout details**')
-        for key,entry in plays_page(entries, "actual_combos"):
+        for key,entry in entries:
             combo=wf.store.get('combo',entry['combo_id'])
-            grade=wf.store.get('combo_grade',entry['combo_id']) or combo_directional_grade(combo,{leg['forecast_id']: wf.store.get('grade', leg['forecast_id']) for leg in combo['legs']})
+            grade=wf.store.get('combo_grade',entry['combo_id']) or combo_directional_grade(combo,dict(wf.store.items('grade')))
             result=combo_money_result(entry,grade)
             with st.container(border=True):
                 st.markdown(f"**{entry['entry_id']} · {combo['size']} players · {entry['entry_type']}**")
@@ -3052,8 +2974,7 @@ class Workflow:
             # Deduplicate against ALL original forecasts, including settled ones.
             # Otherwise a later duplicate of a settled pick could be graded.
             originals = unique_forecasts(self.store.forecast_items(metadata_only=True)) if candidates else []
-            read = getattr(self.store, "grading_forecast", None)
-            records = [(key, read(key) if callable(read) else self.store.get("forecast", key)) for key, _ in originals
+            records = [(key, self.store.get("forecast", key)) for key, _ in originals
                        if key in candidates and key not in skip_ids
                        and not (self.store.get("audit_error", key) or {}).get("legacy_retired")]
         else:
@@ -3156,7 +3077,7 @@ class Workflow:
                         identities[incident_key] = None
                     if incident_key not in identities:
                         try:
-                            snapshot = frozen.get("snapshot") or frozen.get("grading_identity") or {}
+                            snapshot = frozen.get("snapshot") or {}
                             roster = snapshot.get("verified_game_roster") or []
                             team_id = snapshot.get("verified_team_id")
                             # Frozen roster evidence is preferred; never fetch a current roster
@@ -3180,7 +3101,7 @@ class Workflow:
                             identities[incident_key] = None
                     recovered = identities[incident_key]
                     if recovered is None:
-                        snapshot = frozen.get("snapshot") or frozen.get("grading_identity") or {}
+                        snapshot = frozen.get("snapshot") or {}
                         team_id = str(snapshot.get("verified_team_id") or "")
                         roster = snapshot.get("verified_game_roster") or []
                         competition = (summary.get("header", {}).get("competitions") or [{}])[0]
@@ -3867,15 +3788,13 @@ class Workflow:
 
         return output
 
-    def research_rows(self, across_platforms=False, *, day=None):
+    def research_rows(self, across_platforms=False):
         rows = []
+        grades = dict(self.store.items("grade"))
 
         reader=getattr(self.store,"research_forecast_items",None)
-        records=(reader(day=day) if day is not None else reader()) if callable(reader) else saved_forecast_records(self.store)
-        records = unique_forecasts(records, across_platforms=across_platforms)
-        grades = (self.store.items_by_keys('grade', [key for key, _ in records]) if day is not None
-                  else dict(self.store.items('grade')))
-        for key, frozen in records:
+        records=reader() if callable(reader) else saved_forecast_records(self.store)
+        for key, frozen in unique_forecasts(records, across_platforms=across_platforms):
             grade = grades.get(key)
             card = frozen["card"]
             result = frozen["result"]
@@ -4873,9 +4792,7 @@ def run_grading_pass(wf, time_budget=15, checked_ids=None, force_retry=False):
         wf.store.put('grade', key, {'status': 'EXCLUDED', 'outcome': 'LATE_EXCLUDED',
             'exclusion_reason': 'excluded_missing_data', 'actual': None, 'graded_at': now(),
             'note': 'Unresolved more than 72 hours after game start.'}, immutable=True)
-    expression = (grading_forecast_projection(postgres, 'f.payload')
-                  if getattr(wf.store, 'ui_read_projection', False) else 'f.payload')
-    rows = wf.store.query("SELECT f.key," + expression + base + " AND " + field + ">=?", (cutoff,), True)
+    rows = wf.store.query("SELECT f.key,f.payload" + base + " AND " + field + ">=?", (cutoff,), True)
     forecasts = unique_forecasts([(key, json.loads(payload)) for key, payload in rows])
     original_engine = wf.e
     engine = dict(original_engine)
@@ -5183,43 +5100,30 @@ def render_combo_hit_rates(store, st, date='All dates', research=False):
     st.markdown('**Combo hit rates · 2–6 players**')
     tier = st.selectbox('Combo line type', ['Standard + Goblin', 'All Playable', 'Standard', 'Goblin', 'Mixed'],
                         key='results_combo_tier_layout_' + str(research))
-    dates = store.combo_dates()
+    audit_reader=getattr(store,'combo_audit_items',None)
+    if callable(audit_reader):
+        audit=audit_reader(day=None if date=='All dates' else date)
+        combos={k:c for k,c,g in audit}; combo_grades={k:g for k,c,g in audit}
+    else:
+        combos=dict(store.items('combo'));combo_grades=dict(store.items('combo_grade'))
     if date == 'All dates':
-        date = st.selectbox('Game date (Pacific)', ['All dates'] + dates, key='combo_hit_rates_date_'+str(research))
+        dates = ['All dates'] + sorted({str(c['day']) for c in combos.values() if c.get('day')}, reverse=True)
+        date = st.selectbox('Game date (Pacific)', dates, key='combo_hit_rates_date_'+str(research))
     paired = tier == 'Standard + Goblin'
     tiers = ('Standard', 'Goblin') if paired else (tier,)
-    counts = {}
-    days = {}
-    cursor = ''
-    while True:
-        page = store.combo_audit_items(day=None if date == 'All dates' else date, after=cursor)
-        for key, combo, grade in page:
-            label = combo_line_type(combo) if paired else tier
-            if label in tiers and combo_playable_result_tier(combo, label):
-                grouping = (label, combo['size'])
-                state = grade.get('state', 'PENDING')
-                states = counts.setdefault(grouping, {})
-                states[state] = states.get(state, 0) + 1
-                days.setdefault(grouping, set()).add(combo['day'])
-        if len(page) < 50:
-            break
-        cursor = page[-1][0]
-
-    def summary(label, size):
-        group = (label, size)
-        states = counts.get(group, {})
-        hits = states.get('ALL_HIT', 0)
-        misses = states.get('MISSED', 0)
-        decided = hits + misses
-        return {'Players': size, 'Full combo hits': hits, 'Misses': misses,
-                'Settled combos': decided, 'Hit rate': f'{hits/decided:.1%}' if decided else '—',
-                'Pending': states.get('PENDING', 0), 'Tie / DNP review': states.get('VOID_REVIEW', 0),
-                'Days': len(days.get(group, ()))}
-
+    rows_by_tier = {label: [] for label in tiers}
+    for key, combo in combos.items():
+        if date != 'All dates' and combo.get('day') != date:
+            continue
+        label = combo_line_type(combo) if paired else tier
+        if label in rows_by_tier and combo_playable_result_tier(combo, label):
+            rows_by_tier[label].append({'Combo ID': key, 'Day': combo['day'], 'Size': combo['size'],
+                'Result': (combo_grades.get(key) or {}).get('state', 'PENDING')})
     st.caption('All unique eligible saved combo IDs across ranking policies and versions. Includes later rebuilds; unsaved candidates are not included. Overlapping combinations are not independent.')
-    summaries = [(label, summary(label, size)) for size in range(2, 7)
-                 if any((label, size) in counts for label in tiers)
-                 for label in tiers]
+    summaries_by_tier = [combo_hit_rate_summary(rows_by_tier[label]) for label in tiers]
+    summaries = [(label, summary) for group in zip(*summaries_by_tier)
+                 if any(summary['Days'] for summary in group)
+                 for label, summary in zip(tiers, group)]
     if summaries:
         html = '<div class="sl-results-kpi" style="display:block;margin:8px 0 14px">'
         for i, (label, m) in enumerate(summaries):
@@ -5291,8 +5195,9 @@ def render_goblin_tracker(wf, st, *, allow_save=False):
         reload(goblin_tracker)
 
     from goblin_tracker import NAMESPACE, combo_outcome, leg_outcome, playable_rows
-    from goblin_tracker import single_summary, snapshot
+    from goblin_tracker import single_summary, snapshot, suggested_pairs
 
+    rows = playable_rows(wf.research_rows())
     st.markdown('### Fantasy Goblin MORE')
     if allow_save:
         from injury_news import live_status_for, read_live_posts
@@ -5300,11 +5205,9 @@ def render_goblin_tracker(wf, st, *, allow_save=False):
         now = combo_clock()
         day = slate_day(now)
         posts = read_live_posts(wf.store)
-        saved = wf.store.get('combo', 'dashboard:goblin-suggestions') or {}
-        suggestions = [legs for legs in saved.get('pairs', ()) if saved.get('slate') == day
-                       and all(today_pregame(row['Start (UTC)'], now)
-                               and live_status_for(posts, row['Player'], row['Start (UTC)'], now) != 'OUT'
-                               for row in legs)]
+        eligible = [row for row in rows
+                    if live_status_for(posts, row['Player'], row['Start (UTC)'], now) != 'OUT']
+        suggestions = suggested_pairs(eligible, now, day)
         st.caption('Paper suggestions ranked by saved model probabilities. Each pair uses two different games.')
         if not suggestions:
             st.info('Waiting for eligible saved Fantasy Goblin MORE picks from two upcoming games.')
@@ -5326,56 +5229,33 @@ def render_goblin_tracker(wf, st, *, allow_save=False):
                 except ValueError as error:
                     st.warning(str(error))
 
-    from dashboard_pages import PAGE_SIZE, page_number, weighted_average
-
     pairs = [pair for _, pair in wf.store.items(NAMESPACE)]
-    forecast_dates = wf.store.forecast_dates() if not allow_save else []
-    dates = set(forecast_dates) | {pair['day'] for pair in pairs}
+    dates = {row['Game date'] for row in rows} | {pair['day'] for pair in pairs}
     selected = st.selectbox('Game date (Pacific)', ['All dates'] + sorted(dates, reverse=True),
                             key='goblin_date_' + ('combos' if allow_save else 'compare'))
     if selected != 'All dates':
+        rows = [row for row in rows if row['Game date'] == selected]
         pairs = [pair for pair in pairs if pair['day'] == selected]
 
     if not allow_save:
-        models = (('Analytical', None), ('Monte Carlo V1', 'player-game-mc-v1'))
-        dates = forecast_dates if selected == 'All dates' else [selected]
-        def cohorts():
-            for day in dates:
-                yield playable_rows(wf.research_rows(day=day))
-
-        def summarize_singles(rows):
-            wins, losses, pending, review, brier = single_summary(rows)
-            valid = sum(leg_outcome({'status': row.get('Grade status'), 'outcome': row.get('Outcome')}) in ('WIN', 'LOSS')
-                        and (number := ui_number(row.get('Estimated hit probability'))) is not None and 0 <= number <= 1
-                        for row in rows)
-            return dict(wins=wins, losses=losses, pending=pending, review=review, brier=brier, valid=valid)
-
-        summaries = []
-        by_model = {label: [] for label, _ in models}
-        count = 0
-        for rows in cohorts():
-            count += len(rows)
-            summaries.append(summarize_singles(rows))
+        wins, losses, pending, review, brier = single_summary(rows)
+        render_compact_result_summary(st, wins, losses, brier)
+        st.caption(f'{pending} pending · {review} ties, DNPs or exclusions')
+        if rows:
+            models = (('Analytical', None), ('Monte Carlo V1', 'player-game-mc-v1'))
+            records, brier_by_model = [], {}
             for label, version in models:
                 model_rows = [row for row in rows if (
                     row.get('Forecast model') == version if version
-                    else row.get('Forecast model') in (None, 'minutes-rates-matchup-v1'))]
+                    else row.get('Forecast model') in (None, 'minutes-rates-matchup-v1')
+                )]
                 if model_rows:
-                    by_model[label].append(summarize_singles(model_rows))
-        totals = {key: sum(summary[key] for summary in summaries) for key in ('wins', 'losses', 'pending', 'review')}
-        render_compact_result_summary(st, totals['wins'], totals['losses'], weighted_average(summaries, 'brier', 'valid'))
-        st.caption(f"{totals['pending']} pending · {totals['review']} ties, DNPs or exclusions")
-        records = [(label, sum(row['wins'] for row in parts), sum(row['losses'] for row in parts))
-                   for label, parts in by_model.items() if parts]
-        if records:
-            render_result_record_cards(st, records,
-                                       brier_by_label={label: weighted_average(parts, 'brier', 'valid')
-                                                       for label, parts in by_model.items()})
-        with st.expander('Individual Pick Log'):
-            if count and st.checkbox('Load Goblin picks', key='load_goblin_picks'):
-                from dashboard_pages import paginated
-                page = page_number(st, count, f'goblin_pick_page:{selected}')
-                rows, _ = paginated(cohorts(), (page - 1) * PAGE_SIZE, lambda row: True)
+                    model_wins, model_losses, _, _, score = single_summary(model_rows)
+                    records.append((label, model_wins, model_losses))
+                    brier_by_model[label] = score if math.isfinite(score) else None
+            if records:
+                render_result_record_cards(st, records, brier_by_label=brier_by_model)
+            with st.expander('Individual Pick Log'):
                 st.dataframe([{'Player': row['Player'], 'Date': row['Game date'], 'MORE line': row['Line'],
                                'Model': row.get('Forecast model'),
                                'Result': leg_outcome({'status': row.get('Grade status'), 'outcome': row.get('Outcome')})}
@@ -5385,32 +5265,26 @@ def render_goblin_tracker(wf, st, *, allow_save=False):
     if not pairs:
         st.info('No saved paper pairs for this date.')
         return
-    counts = Counter()
+    grades = dict(wf.store.items('grade'))
     entries = []
-    pairs.sort(key=lambda pair: pair['created_at'], reverse=True)
-    page = page_number(st, len(pairs), f'goblin_combo_page:{allow_save}:{selected}')
-    for offset in range(0, len(pairs), PAGE_SIZE):
-        batch = pairs[offset:offset + PAGE_SIZE]
-        grades = wf.store.items_by_keys('grade', [leg['forecast_id'] for pair in batch for leg in pair['legs']])
-        for pair in batch:
-            outcome = combo_outcome(pair, grades)
-            counts[outcome] += 1
-            if offset == (page - 1) * PAGE_SIZE:
-                entries.append({'Date': pair['day'],
-                                'Legs': ' / '.join(f"{leg['player']} MORE {leg['line']}" for leg in pair['legs']),
-                                'Leg grades': ' / '.join(leg_outcome(grades.get(leg['forecast_id']) or {})
-                                                          for leg in pair['legs']),
-                                'Result': outcome})
+    counts = Counter()
+    for pair in sorted(pairs, key=lambda pair: pair['created_at'], reverse=True):
+        outcome = combo_outcome(pair, grades)
+        counts[outcome] += 1
+        entries.append({'Date': pair['day'],
+                        'Legs': ' / '.join(f"{leg['player']} MORE {leg['line']}" for leg in pair['legs']),
+                        'Leg grades': ' / '.join(leg_outcome(grades.get(leg['forecast_id']) or {})
+                                                  for leg in pair['legs']),
+                        'Result': outcome})
     hits, misses = counts['Full hit'], counts['Miss']
     render_result_record_cards(st, [('2-pick paper pairs', hits, misses)], brier_by_label=None)
     st.caption(f'{hits + misses} settled · {counts["Pending"]} pending · {counts["Review"]} tie, DNP or exclusion review')
     st.dataframe(entries, hide_index=True, width='stretch')
 
 
-def render_direction_confidence_cards(st, rows=None, *, breakdowns=None):
+def render_direction_confidence_cards(st, rows):
     from result_scopes import results_breakdowns
-    if breakdowns is None:
-        breakdowns = results_breakdowns(rows)
+    breakdowns = results_breakdowns(rows)
     directions = {r['Direction']: r for r in breakdowns['direction']}
     st.markdown('##### MORE vs LESS')
     render_result_record_cards(st, [(side, directions.get(side, {}).get('Wins', 0),
@@ -5428,7 +5302,7 @@ def render_direction_confidence_cards(st, rows=None, *, breakdowns=None):
     st.caption(f'Gold: 50% to below 65%; High: 65% and above. {unavailable} settled picks with unavailable confidence excluded from confidence cards.')
 
 
-def standard_prop_records(rows):
+def render_standard_prop_cards(st, rows):
     from result_scopes import results_breakdowns
     groups = {}
     for row in rows:
@@ -5438,6 +5312,7 @@ def standard_prop_records(rows):
         if '+' in label:
             label = ' + '.join(sorted(part.strip() for part in label.split('+')))
         groups.setdefault(label, []).append(row)
+    st.markdown('#### Standard Props Breakdown')
     order = ('PTS', 'REB', 'AST', '3PM', 'STL', 'BLK', 'TOV', 'AST + PTS + REB')
     labels = list(order) + sorted(set(groups) - set(order))
     records = []
@@ -5445,12 +5320,7 @@ def standard_prop_records(rows):
         directions = results_breakdowns(groups.get(label, []))['direction']
         records.append(('PRA' if label == 'AST + PTS + REB' else label,
                         sum(r['Wins'] for r in directions), sum(r['Losses'] for r in directions)))
-    return records
-
-
-def render_standard_prop_cards(st, rows=None, *, records=None):
-    st.markdown('#### Standard Props Breakdown')
-    render_result_record_cards(st, standard_prop_records(rows) if records is None else records)
+    render_result_record_cards(st, records)
     st.caption('Standard selectable pregame props only, excluding Fantasy Score. Date and platform filters apply; only final MORE/LESS wins and losses count.')
 
 
@@ -5473,12 +5343,13 @@ def result_brier_card_html(brier):
             + ui_text(label) + '</span></div>')
 
 
-def fantasy_results_summary(rows):
-    from result_scopes import results_breakdowns
-
+def render_fantasy_results(st, rows):
+    """Read-only Standard Fantasy Score performance, independent of raw scope."""
     frame = pd.DataFrame(rows)
+    st.markdown('#### Fantasy Score · Standard only')
     if frame.empty:
-        return None
+        st.info('No saved Standard Fantasy Score predictions match these filters.')
+        return
     settled = frame[frame['Outcome'].isin(['WIN', 'LOSS']) & frame['Grade status'].eq('FINAL')]
     wins = int(settled['Outcome'].eq('WIN').sum())
     losses = len(settled) - wins
@@ -5486,25 +5357,15 @@ def fantasy_results_summary(rows):
     probabilities = pd.to_numeric(settled['Estimated hit probability'], errors='coerce') if 'Estimated hit probability' in settled else pd.Series(index=settled.index, dtype=float)
     valid = probabilities.between(0, 1)
     brier = ((probabilities[valid] - settled.loc[valid, 'Outcome'].eq('WIN').astype(float)) ** 2).mean()
-    daily = pd.DataFrame(results_daily_summary(settled))
-    if not daily.empty:
-        daily['Cumulative hit rate'] = daily['Wins'].cumsum() / daily['Settled picks'].cumsum()
-    return dict(wins=wins, losses=losses, pushes=pushes, brier=brier if valid.any() else None, valid=int(valid.sum()),
-                daily=daily.to_dict('records'), breakdowns=results_breakdowns(settled.to_dict('records')))
-
-
-def render_fantasy_results(st, rows=None, *, summary=None):
-    st.markdown('#### Fantasy Score · Standard only')
-    if rows is not None:
-        summary = fantasy_results_summary(rows)
-    if summary is None:
-        st.info('No saved Standard Fantasy Score predictions match these filters.')
-        return
-    render_compact_result_summary(st, summary['wins'], summary['losses'], summary['brier'], summary['pushes'])
-    if not summary['daily']:
+    metrics = [('Wins', wins), ('Losses', losses), ('Pushes', pushes),
+               ('Settled picks', len(settled)), ('Hit rate', f'{wins/len(settled):.1%}' if len(settled) else '—')]
+    render_compact_result_summary(st, wins, losses, brier, pushes)
+    if settled.empty:
         st.info('Fantasy Score graphs appear after Standard picks settle.')
         return
-    st.vega_lite_chart({'data':{'values':summary['daily']},'height':210,
+    daily = pd.DataFrame(results_daily_summary(settled))
+    daily['Cumulative hit rate'] = daily['Wins'].cumsum() / daily['Settled picks'].cumsum()
+    st.vega_lite_chart({'data':{'values':daily.to_dict('records')},'height':210,
         'background':'transparent','config':{'view':{'stroke':None},'axis':{'gridColor':'#1a2d3d','domainColor':'#1e3547','labelColor':'#9db1c0'}},
         'encoding':{'x':{'field':'Date','type':'ordinal','sort':'ascending','title':None,'axis':{'labelAngle':0,'labelOverlap':True}}},
         'layer':[{'mark':{'type':'area','line':{'color':'#23e689','strokeWidth':2.5},'color':{'x1':1,'y1':1,'x2':1,'y2':0,'gradient':'linear','stops':[{'offset':0,'color':'#23e68905'},{'offset':1,'color':'#23e68944'}]},'point':{'filled':True,'fill':'#23e689','size':65}},
@@ -5512,8 +5373,8 @@ def render_fantasy_results(st, rows=None, *, summary=None):
             'tooltip':[{'field':'Date'},{'field':'Hit rate','format':'.1%'},{'field':'Cumulative hit rate','format':'.1%'},{'field':'Settled picks'},{'field':'Wins'},{'field':'Losses'}]}},
             {'mark':{'type':'line','color':'#38bdf8','strokeDash':[4,3]},'encoding':{'y':{'field':'Cumulative hit rate','type':'quantitative','scale':{'domain':[0,1]},'title':'Daily hit rate'}}}]},use_container_width=True)
     st.caption('Green: daily hit rate. Dashed blue: cumulative hit rate.')
-    render_direction_confidence_cards(st, breakdowns=summary['breakdowns'])
-    st.caption(f'Brier score uses {summary["valid"]} settled picks with valid frozen probabilities. Pushes, pending, DNP and excluded picks do not count toward hit rate. No paid requests.')
+    render_direction_confidence_cards(st, settled.to_dict('records'))
+    st.caption(f'Brier score uses {int(valid.sum())} settled picks with valid frozen probabilities. Pushes, pending, DNP and excluded picks do not count toward hit rate. No paid requests.')
 
 
 SHADOW_VERSION = "hybrid-proxy-v2"
@@ -5806,12 +5667,9 @@ def shadow_capture(wf):
             skip(card,reason)
     return counts
 
-def moved_line_results(store, records=None):
-    if records is None:
-        records = list(store.items('moved_line_tracker'))
-        grades = dict(store.items('grade')) if records else {}
-    else:
-        grades = store.items_by_keys('grade', [pick['forecast_id'] for _, pick in records])
+def moved_line_results(store):
+    records = list(store.items('moved_line_tracker'))
+    grades = dict(store.items('grade')) if records else {}
     forecast_indexes = {}
     reference = combo_clock()
     rows = []
@@ -5831,8 +5689,7 @@ def moved_line_results(store, records=None):
                 forecast_indexes[day] = forecast_index(forecasts)
             frozen = saved_prediction(forecast_indexes[day], card) or {}
             event_id = frozen.get('event_id')
-            forecast_id = frozen.get('id')
-            grade = (grades.get(forecast_id) or (store.get('grade', forecast_id) if forecast_id else None)) or {}
+            grade = grades.get(frozen.get('id')) or {}
 
         outcome, exclusion = 'Pending', ''
         if event_id and grade.get('event_id') and str(grade['event_id']) != str(event_id):
@@ -5855,42 +5712,25 @@ def moved_line_results(store, records=None):
 
 
 def render_moved_line_performance(store, st):
-    from dashboard_pages import PAGE_SIZE, page_number
-    from model_comparison import merge_summaries, summarize
+    from model_comparison import summarize
 
     st.markdown('#### Moved-Line Performance')
-    st.caption('Tracks pregame Moved-Line +EV picks saved by the dashboard or board worker. Accuracy and Brier use settled wins and losses.')
-    labels = {'Direction': ('MORE', 'LESS'), 'Stat': ('PRA', 'PTS')}
-    count = store.namespace_count('moved_line_tracker')
-    page = page_number(st, count, 'moved_performance_page', 'Pick log page') if st.checkbox(
-        'Load individual Moved-Line results', key='moved_load_results') else None
-    summaries = {column: {label: [] for label in values} for column, values in labels.items()}
-    partials = []
-    shown = None
-    for number in range(1, (count + PAGE_SIZE - 1) // PAGE_SIZE + 1):
-        frame = moved_line_results(store, store.page_items('moved_line_tracker', number))
-        partials.append(summarize(frame))
-        for column, values in labels.items():
-            for label in values:
-                summaries[column][label].append(summarize(frame[frame[column].eq(label)]))
-        if number == page:
-            shown = frame
-    overall = merge_summaries(partials)
+    st.caption('Tracks plays first shown in Moved-Line +EV before tipoff. Accuracy and Brier use settled wins and losses.')
+    frame = moved_line_results(store)
+    overall = summarize(frame)
     render_compact_result_summary(st, overall['Wins'], overall['Losses'], overall['Brier'], overall['Tie'])
     st.caption(f"{overall['Pending']} awaiting a verified result · {overall['Excluded'] - overall['Tie']} other exclusions")
-    if not count:
+    if frame.empty:
         st.info('No Moved-Line plays have been tracked yet.')
 
     for heading, column, labels in [('MORE vs LESS', 'Direction', ('MORE', 'LESS')),
                                      ('PRA vs PTS', 'Stat', ('PRA', 'PTS'))]:
         st.markdown(f'##### {heading}')
-        group = {label: merge_summaries(summaries[column][label]) for label in labels}
+        summaries = {label: summarize(frame[frame[column].eq(label)]) for label in labels}
         render_result_record_cards(
-            st, [(label, summary['Wins'], summary['Losses']) for label, summary in group.items()],
-            brier_by_label={label: summary['Brier'] for label, summary in group.items()},
+            st, [(label, summary['Wins'], summary['Losses']) for label, summary in summaries.items()],
+            brier_by_label={label: summary['Brier'] for label, summary in summaries.items()},
         )
-    if shown is not None:
-        st.dataframe(shown, hide_index=True, width='stretch')
 
 
 def render_results_dashboard(wf, st, audit_mode=False):
@@ -5908,35 +5748,182 @@ def render_results_dashboard(wf, st, audit_mode=False):
         if results_view == 'Moved-Line Performance':
             render_moved_line_performance(wf.store, st)
             return
-    if not audit_mode:
-        render_saved_results(wf, st, results_view)
-        return
-    dates = wf.store.forecast_dates()
-    if not dates:
-        st.info('No saved forecasts loaded.')
-        return
-    date = st.selectbox('Game date (Pacific)', dates, key='audit_results_date')
-    research = wf.research_rows(day=date)
+    research = wf.research_rows()
     if not research:
         st.info('No saved forecasts loaded. Restore a full workspace backup in Settings.')
         return
     frame = pd.DataFrame(research)
-    errors = wf.store.items_by_keys('audit_error', [row['ID'] for row in research])
-    checks = dict(wf.store.items('grade_run'))
-    current = pd.Timestamp.now(tz='UTC')
-    details = [audit_pending_detail(row, errors, checks, current) for row in research]
-    frame['Pending reason'] = [item[0] for item in details]
-    frame['Retry after (UTC)'] = [item[1] for item in details]
-    scope = st.selectbox('Audit scope', ['All research (raw)', 'Standard playable (1 per stat)'],
-                         key='audit_results_scope')
-    if scope == 'Standard playable (1 per stat)':
-        from result_scopes import standard_playable_rows
-        ids = {row['ID'] for row in standard_playable_rows(research)}
-        visible = frame[frame['ID'].isin(ids)]
+    if results_view == 'Audits':
+        errors = dict(wf.store.items('audit_error'))
+        checks = dict(wf.store.items('grade_run'))
+        current = pd.Timestamp.now(tz='UTC')
+        details = [audit_pending_detail(row, errors, checks, current) for row in research]
+        frame['Pending reason'] = [item[0] for item in details]
+        frame['Retry after (UTC)'] = [item[1] for item in details]
     else:
-        visible = frame
+        frame['Pending reason'] = ''
+        frame['Retry after (UTC)'] = ''
+    dates = ['All dates'] + sorted(frame['Game date'].dropna().unique().tolist(), reverse=True)
+    scope = 'Standard playable (1 per stat)'
+    platform = 'All platforms' if audit_mode else 'prizepicks'
+    outcome = 'All results'
+    if audit_mode:
+        scope = st.selectbox('Audit scope', ['All research (raw)', 'Standard playable (1 per stat)'], key='audit_results_scope')
+    date = st.selectbox('Game date (Pacific)', dates, key='audit_results_date' if audit_mode else 'results_date')
+    from result_scopes import standard_playable_rows
+    if scope=='Standard playable (1 per stat)':
+        ids={row['ID'] for row in standard_playable_rows(research)}
+        visible=frame[frame['ID'].isin(ids)].copy()
+    else:
+        visible=frame.copy()
+    if audit_mode:
+        st.caption('Raw research includes other tiers and passes; standard scope uses earliest selectable frozen lines.')
+    if date != 'All dates': visible = visible[visible['Game date'] == date]
+    if platform != 'All platforms': visible = visible[visible['Platform'] == platform]
+    if outcome != 'All results': visible = visible[visible['Outcome'] == outcome]
+    # Saved evidence only: browsing never calls a provider to classify pending rows.
+    raw_reader = getattr(wf.store, 'forecast_items', None)
+    raw_count = len(list(raw_reader(metadata_only=True))) if callable(raw_reader) else len(list(wf.store.items('forecast')))
+    pending_rows = visible[visible['Outcome'].eq('PENDING')].to_dict('records')
+    errors_for_counts = dict(wf.store.items('audit_error')) if pending_rows else {}
+    count_now = pd.Timestamp.now(tz='UTC')
+    upcoming = overdue = unverified = 0
+    for row in pending_rows:
+        start = pd.to_datetime(row.get('Start (UTC)'), utc=True, errors='coerce')
+        error = errors_for_counts.get(str(row['ID'])) or {}
+        if pd.notna(start) and start > count_now:
+            upcoming += 1
+        elif not error.get('resolved') and str(error.get('reason','')).startswith('Final game:'):
+            overdue += 1
+        else:
+            unverified += 1
+    diagnostic = (f"Total Raw DB Records: {raw_count} | Deduplicated research: {len(frame)} | "
+                  f"Filtered/Deduplicated UI Records: {len(visible)} | Pending: {len(pending_rows)} | "
+                  f"Pending (Upcoming): {upcoming} | Overdue Unsettled (saved final evidence): {overdue} | "
+                  f"Pending (unverified or not final): {unverified}")
+    print("RESULTS_PENDING_RECONCILIATION " + diagnostic, flush=True)
+    if audit_mode:
+        st.caption(diagnostic)
+    wins, losses, pending = (int(visible['Outcome'].eq(value).sum()) for value in ('WIN', 'LOSS', 'PENDING'))
+    metrics=[('Settled picks',wins+losses),('Wins',wins),('Losses',losses),
+             ('Hit rate',f'{wins/(wins+losses):.1%}' if wins+losses else '—')]
+    if results_view == 'Overview':
+        # Display-only Overall Brier, using the same formula as Fantasy.
+        from result_scopes import timestamp
+        settled = visible[visible['Outcome'].isin(['WIN', 'LOSS']) & visible['Grade status'].eq('FINAL')]
+        settled = settled[settled.apply(lambda row: bool(
+            timestamp(row.get('Created (UTC)')) and timestamp(row.get('Start (UTC)'))
+            and timestamp(row.get('Created (UTC)')) < timestamp(row.get('Start (UTC)'))
+            and row.get('Pick') in ('MORE', 'LESS')), axis=1)] if not settled.empty else settled
+        probabilities = pd.to_numeric(settled['Estimated hit probability'], errors='coerce') if 'Estimated hit probability' in settled else pd.Series(index=settled.index, dtype=float)
+        valid = probabilities.between(0, 1)
+        brier = ((probabilities[valid] - settled.loc[valid, 'Outcome'].eq('WIN').astype(float)) ** 2).mean()
+        render_compact_result_summary(st, wins, losses, brier)
+        st.caption(f'Overall Brier: {int(valid.sum())} final pregame picks with valid saved probabilities. Rating labels are display thresholds, not a separate calibration test.')
+        daily = results_daily_summary(visible)
+        if wins + losses:
+            st.vega_lite_chart({'data': {'values': daily}, 'height': 210,
+                'background':'transparent', 'config':{'view':{'stroke':None},'axis':{'gridColor':'#1a2d3d','domainColor':'#1e3547','labelColor':'#9db1c0'}},
+                'layer':[{'mark':{'type':'area','line':{'color':'#23e689','strokeWidth':2.5},'color':{'x1':1,'y1':1,'x2':1,'y2':0,'gradient':'linear','stops':[{'offset':0,'color':'#23e68905'},{'offset':1,'color':'#23e68944'}]},'point':{'filled':True,'fill':'#23e689','size':65}},
+                'encoding': {'x': {'field':'Date', 'type':'ordinal', 'sort':'ascending', 'title':None,
+                                  'axis':{'labelAngle':0, 'labelOverlap':True}},
+                    'y': {'field':'Hit rate', 'type':'quantitative', 'scale':{'domain':[0,1]},
+                          'axis':{'format':'.0%'}, 'title':'Daily hit rate'},
+                    'tooltip':[{'field':'Date'}, {'field':'Hit rate', 'format':'.1%'},
+                               {'field':'Settled picks'}, {'field':'Wins'}, {'field':'Losses'}]}},
+                    {'data':{'values':[{'Breakeven':.542}]},'mark':{'type':'rule','color':'#8ca7b5','strokeDash':[5,5],'strokeWidth':1},
+                     'encoding':{'y':{'field':'Breakeven','type':'quantitative'}}}]}, use_container_width=True)
+        else:
+            st.info('No wins or losses match these filters yet. The graph appears after picks settle.')
+        st.caption('Hit rate = wins ÷ (wins + losses). Hover for daily sample sizes. Ties, DNP and excluded picks do not count. This is not ROI.')
 
-    st.caption(f"Filtered/Deduplicated UI Records: {len(visible)} · {date} (Pacific)")
+        render_direction_confidence_cards(st, visible.to_dict('records'))
+        st.caption('Uses the scope, date, platform and result filters above. Only FINAL pregame wins and losses count. Confidence uses original saved probabilities.')
+
+        fantasy = [row for row in standard_playable_rows(research)
+                   if 'fantasy' in str(row.get('Stat', '')).lower()]
+        if date != 'All dates':
+            fantasy = [row for row in fantasy if row.get('Game date') == date]
+        if platform != 'All platforms':
+            fantasy = [row for row in fantasy if row.get('Platform') == platform]
+        st.caption('Standard selectable pregame Fantasy Score only. Date and platform filters apply; outcome and raw scope filters do not affect performance metrics.')
+        render_fantasy_results(st, fantasy)
+        standard = [row for row in standard_playable_rows(research)
+                    if (date == 'All dates' or row.get('Game date') == date)
+                    and (platform == 'All platforms' or row.get('Platform') == platform)]
+        render_standard_prop_cards(st, standard)
+
+    elif results_view == 'Sharp +EV':
+        from result_scopes import sharp_market_breakdowns
+        sharp_rows = sharp_market_breakdowns(visible.to_dict('records'))
+        st.caption('Frozen pregame sportsbook quotes. Sharp and Pinnacle buckets use the offered sharp side; aligned/opposition buckets use the frozen model side.')
+        sharp_lookup = {row['Category']: row for row in sharp_rows}
+        sharp_labels = ('🔥 Sharp +EV (54%+ · sharp side)',
+                        '✓ Sharp aligned (53.5%+ · model side)',
+                        '🎯 Pinnacle-backed (53.5%+ · sharp side)',
+                        '⚠️ Sharp opposition (<49% · model side)')
+        sharp_cards = '<div class="sl-results-kpi" style="display:block;margin:8px 0 14px;padding:14px"><strong>Sharp Market Performance</strong>'
+        for i, label in enumerate(sharp_labels):
+            row = sharp_lookup.get(label, {})
+            settled = int(row.get('Settled', 0))
+            wins_bucket = int(row.get('Wins', 0))
+            losses_bucket = int(row.get('Losses', 0))
+            rate = wins_bucket / settled if settled else None
+            color = '#23e689' if rate is not None and rate >= .542 else '#e04f5f' if rate is not None and rate < .5 else '#f3f8ff'
+            value = f'{rate:.1%}' if rate is not None else '—'
+            sharp_cards += '<div style="border-top:1px solid #334155;margin-top:10px;padding-top:10px">'
+            sharp_cards += f'<div style="display:flex;justify-content:space-between;gap:8px;align-items:center"><span>{ui_text(label)}</span><strong style="color:{color};font-size:1.1rem">{ui_text(value)}</strong></div>'
+            if settled:
+                sharp_cards += result_win_loss_bar(wins_bucket, losses_bucket)
+            sharp_cards += f'<div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap"><span><span style="color:#22c55e;display:inline">{wins_bucket}W</span>–<span style="color:#ef4444;display:inline">{losses_bucket}L</span></span><span>{settled} settled</span></div></div>'
+        st.markdown(ui_html(sharp_cards + '</div>'), unsafe_allow_html=True)
+        st.download_button('Download Sharp +EV CSV',
+                           pd.DataFrame(sharp_rows, columns=['Category','Settled','Wins','Losses','Hit rate']).to_csv(index=False),
+                           'nba_sharp_market.csv', 'text/csv', key='results_sharp_csv')
+
+    if not audit_mode:
+        with st.expander('Individual Pick Log', expanded=False):
+            load_pick_log = st.checkbox('Load individual picks', key='load_individual_pick_log')
+        if load_pick_log:
+            outcome = st.selectbox('Result', ['All results', 'WIN', 'LOSS', 'PENDING', 'TIE', 'DNP', 'LATE_EXCLUDED', 'EXCLUDED_INSUFFICIENT_EVIDENCE'], key='results_outcome')
+            if outcome != 'All results':
+                visible = visible[visible['Outcome'] == outcome]
+        else:
+            return
+        with st.expander('View pick results', expanded=True):
+            if len(visible):
+                pages = max(1, math.ceil(len(visible)/25))
+                filters = (date, platform, outcome, scope)
+                if st.session_state.get('_results_filters') != filters or st.session_state.get('results_page', 1) > pages:
+                    st.session_state.pop('results_page', None)
+                    st.session_state['_results_filters'] = filters
+                page = st.selectbox('Results page', options=list(range(1, pages + 1)), format_func=lambda n: f'Page {n} of {pages}', key='results_page')
+                page_rows = visible.iloc[(page-1)*25:page*25].to_dict('records')
+                st.markdown(ui_html(result_table_html(page_rows)), unsafe_allow_html=True)
+                st.caption(f'{len(visible)} matching picks · 25 per page')
+            else:
+                st.info('No results match these filters.')
+        st.download_button('Download full audit CSV', frame.to_csv(index=False), 'nba_audit.csv', 'text/csv')
+        with st.expander('Player breakdown · line vs projection vs actual'):
+            if len(visible):
+                names = sorted(visible['Player'].dropna().unique().tolist())
+                player = st.selectbox('Player', names, format_func=ui_name, key='results_graph_player')
+                selected = visible[visible['Player'] == player].copy()
+                selected['Prop family'] = selected['Stat'].map(compact_result_stat).map(
+                    lambda label: ' + '.join(sorted(part.strip() for part in label.split('+'))))
+                stat = st.selectbox('Prop', sorted(selected['Prop family'].unique().tolist()), key='results_graph_stat')
+                bars = results_comparison_rows(selected[selected['Prop family'] == stat])
+                if bars:
+                    st.vega_lite_chart({'data':{'values':bars}, 'height':240,'background':'transparent','config':{'view':{'stroke':None},'axis':{'gridColor':'#1a2d3d','labelColor':'#cbd9e2'},'legend':{'labelColor':'#cbd9e2'}}, 'mark':{'type':'bar', 'cornerRadiusEnd':6},
+                        'encoding':{'y':{'field':'Pick','type':'nominal','sort':None,'title':None,'axis':{'labelLimit':230}},
+                            'yOffset':{'field':'Series','sort':['Line','Projection','Actual']},
+                            'x':{'field':'Value','type':'quantitative','title':stat},
+                            'color':{'field':'Series','type':'nominal','scale':{'domain':['Line','Projection','Actual'],
+                                'range':['#64748b','#38bdf8','#23e689']},'legend':{'orient':'top','title':None}},
+                            'tooltip':[{'field':'Pick'},{'field':'Series'},{'field':'Value','format':'.2f'},
+                                       {'field':'Direction'},{'field':'Outcome'}]}}, use_container_width=True)
+                    st.caption('Latest six matching picks. Each row keeps its original platform and line. Missing actuals are omitted.')
+
     if audit_mode:
         all_groups = results_attention_groups(visible)
         waiting = {'Not started', 'Awaiting final'}
@@ -5982,165 +5969,6 @@ def render_results_dashboard(wf, st, audit_mode=False):
                 st.caption('Rechecks unresolved picks from saved forecasts. No paid odds scan. Technical error details are in Settings → Diagnostics.')
                 if active: st.info('Checking unresolved picks…')
 
-
-
-def results_summary(visible):
-    from result_scopes import results_breakdowns, sharp_market_breakdowns
-
-    wins, losses = (int(visible['Outcome'].eq(value).sum()) for value in ('WIN', 'LOSS'))
-    from result_scopes import timestamp
-    settled = visible[visible['Outcome'].isin(['WIN', 'LOSS']) & visible['Grade status'].eq('FINAL')]
-    settled = settled[settled.apply(lambda row: bool(
-        timestamp(row.get('Created (UTC)')) and timestamp(row.get('Start (UTC)'))
-        and timestamp(row.get('Created (UTC)')) < timestamp(row.get('Start (UTC)'))
-        and row.get('Pick') in ('MORE', 'LESS')), axis=1)] if not settled.empty else settled
-    probabilities = pd.to_numeric(settled['Estimated hit probability'], errors='coerce') if 'Estimated hit probability' in settled else pd.Series(index=settled.index, dtype=float)
-    valid = probabilities.between(0, 1)
-    brier = ((probabilities[valid] - settled.loc[valid, 'Outcome'].eq('WIN').astype(float)) ** 2).mean()
-    rows = visible.to_dict('records')
-    return dict(wins=wins, losses=losses, brier=brier if valid.any() else None, valid=int(valid.sum()),
-                daily=results_daily_summary(visible), breakdowns=results_breakdowns(rows),
-                fantasy=fantasy_results_summary([row for row in rows if 'fantasy' in str(row.get('Stat', '')).lower()]),
-                props=standard_prop_records(rows), sharp=sharp_market_breakdowns(rows))
-
-
-def merge_result_summaries(parts):
-    from dashboard_pages import merge_counts, weighted_average
-
-    def breakdowns(reports):
-        return {category: merge_counts((part['breakdowns'][category] for part in reports),
-                                       label, ('Wins', 'Losses', 'Settled picks'))
-                for category, label in (('direction', 'Direction'), ('confidence', 'Saved confidence'))}
-
-    daily = sorted((day for part in parts for day in part['daily']), key=lambda day: day['Date'])
-    fantasy_parts = [part['fantasy'] for part in parts if part['fantasy'] is not None]
-    fantasy = None
-    if fantasy_parts:
-        fantasy_daily = sorted((day for part in fantasy_parts for day in part['daily']), key=lambda day: day['Date'])
-        wins = settled = 0
-        for day in fantasy_daily:
-            wins += day['Wins']
-            settled += day['Settled picks']
-            day['Cumulative hit rate'] = wins / settled
-        fantasy = dict(daily=fantasy_daily, brier=weighted_average(fantasy_parts, 'brier', 'valid'),
-                       breakdowns=breakdowns(fantasy_parts),
-                       **{field: sum(part[field] for part in fantasy_parts)
-                          for field in ('wins', 'losses', 'pushes', 'valid')})
-    props = {}
-    for part in parts:
-        for label, won, lost in part['props']:
-            totals = props.setdefault(label, [0, 0])
-            totals[0] += won
-            totals[1] += lost
-    sharp = merge_counts((part['sharp'] for part in parts), 'Category', ('Settled', 'Wins', 'Losses'))
-    for row in sharp:
-        row['Hit rate'] = row['Wins'] / row['Settled']
-    return dict(daily=daily, fantasy=fantasy, props=[(label, *totals) for label, totals in props.items()],
-                sharp=sharp, breakdowns=breakdowns(parts), brier=weighted_average(parts, 'brier', 'valid'),
-                **{field: sum(part[field] for part in parts) for field in ('wins', 'losses', 'valid')})
-
-
-def results_slate_rows(wf, day):
-    from result_scopes import standard_playable_rows
-
-    return standard_playable_rows(wf.research_rows(day=day))
-
-
-def render_saved_results(wf, st, results_view):
-    from dashboard_pages import cached_rollup, page_number, paginated, PAGE_SIZE
-    from collections import Counter
-
-    dates = wf.store.forecast_dates()
-    date = st.selectbox('Game date (Pacific)', ['All dates'] + dates, key='results_date')
-    selected_dates = dates if date == 'All dates' else [date]
-
-    def rollup():
-        summaries = []
-        counts = Counter()
-        for day in selected_dates:
-            rows = results_slate_rows(wf, day)
-            if rows:
-                counts.update(row['Outcome'] for row in rows)
-                summaries.append(results_summary(pd.DataFrame(rows)))
-        gc.collect()
-        return merge_result_summaries(summaries), counts
-
-    summary, counts = cached_rollup(st, 'results', tuple(selected_dates), rollup)
-    if results_view == 'Overview':
-        wins, losses, daily = summary['wins'], summary['losses'], summary['daily']
-        render_compact_result_summary(st, wins, losses, summary['brier'])
-        st.caption(f"Overall Brier: {summary['valid']} final pregame picks with valid saved probabilities.")
-        if wins + losses:
-            st.vega_lite_chart({'data': {'values': daily}, 'height': 210,
-                'background':'transparent', 'config':{'view':{'stroke':None},'axis':{'gridColor':'#1a2d3d','domainColor':'#1e3547','labelColor':'#9db1c0'}},
-                'layer':[{'mark':{'type':'area','line':{'color':'#23e689','strokeWidth':2.5},'color':{'x1':1,'y1':1,'x2':1,'y2':0,'gradient':'linear','stops':[{'offset':0,'color':'#23e68905'},{'offset':1,'color':'#23e68944'}]},'point':{'filled':True,'fill':'#23e689','size':65}},
-                'encoding': {'x': {'field':'Date', 'type':'ordinal', 'sort':'ascending', 'title':None,
-                                  'axis':{'labelAngle':0, 'labelOverlap':True}},
-                    'y': {'field':'Hit rate', 'type':'quantitative', 'scale':{'domain':[0,1]},
-                          'axis':{'format':'.0%'}, 'title':'Daily hit rate'},
-                    'tooltip':[{'field':'Date'}, {'field':'Hit rate', 'format':'.1%'},
-                               {'field':'Settled picks'}, {'field':'Wins'}, {'field':'Losses'}]}},
-                    {'data':{'values':[{'Breakeven':.542}]},'mark':{'type':'rule','color':'#8ca7b5','strokeDash':[5,5],'strokeWidth':1},
-                     'encoding':{'y':{'field':'Breakeven','type':'quantitative'}}}]}, use_container_width=True)
-        else:
-            st.info('No wins or losses match these filters yet. The graph appears after picks settle.')
-        st.caption('Hit rate = wins ÷ (wins + losses). Hover for daily sample sizes. Ties, DNP and excluded picks do not count. This is not ROI.')
-
-        render_direction_confidence_cards(st, breakdowns=summary['breakdowns'])
-        render_fantasy_results(st, summary=summary['fantasy'])
-        render_standard_prop_cards(st, records=summary['props'])
-    else:
-        sharp_rows = summary['sharp']
-        st.caption('Frozen pregame sportsbook quotes. Sharp and Pinnacle buckets use the offered sharp side; aligned/opposition buckets use the frozen model side.')
-        sharp_lookup = {row['Category']: row for row in sharp_rows}
-        sharp_labels = ('🔥 Sharp +EV (54%+ · sharp side)',
-                        '✓ Sharp aligned (53.5%+ · model side)',
-                        '🎯 Pinnacle-backed (53.5%+ · sharp side)',
-                        '⚠️ Sharp opposition (<49% · model side)')
-        sharp_cards = '<div class="sl-results-kpi" style="display:block;margin:8px 0 14px;padding:14px"><strong>Sharp Market Performance</strong>'
-        for i, label in enumerate(sharp_labels):
-            row = sharp_lookup.get(label, {})
-            settled = int(row.get('Settled', 0))
-            wins_bucket = int(row.get('Wins', 0))
-            losses_bucket = int(row.get('Losses', 0))
-            rate = wins_bucket / settled if settled else None
-            color = '#23e689' if rate is not None and rate >= .542 else '#e04f5f' if rate is not None and rate < .5 else '#f3f8ff'
-            value = f'{rate:.1%}' if rate is not None else '—'
-            sharp_cards += '<div style="border-top:1px solid #334155;margin-top:10px;padding-top:10px">'
-            sharp_cards += f'<div style="display:flex;justify-content:space-between;gap:8px;align-items:center"><span>{ui_text(label)}</span><strong style="color:{color};font-size:1.1rem">{ui_text(value)}</strong></div>'
-            if settled:
-                sharp_cards += result_win_loss_bar(wins_bucket, losses_bucket)
-            sharp_cards += f'<div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap"><span><span style="color:#22c55e;display:inline">{wins_bucket}W</span>–<span style="color:#ef4444;display:inline">{losses_bucket}L</span></span><span>{settled} settled</span></div></div>'
-        st.markdown(ui_html(sharp_cards + '</div>'), unsafe_allow_html=True)
-        st.download_button('Download Sharp +EV CSV',
-                           pd.DataFrame(sharp_rows, columns=['Category','Settled','Wins','Losses','Hit rate']).to_csv(index=False),
-                           'nba_sharp_market.csv', 'text/csv', key='results_sharp_csv')
-
-    with st.expander('Individual Pick Log'):
-        if st.checkbox('Load individual picks', key='load_individual_pick_log'):
-            outcome = st.selectbox('Result', ['All results', 'WIN', 'LOSS', 'PENDING', 'TIE', 'DNP',
-                                               'LATE_EXCLUDED', 'EXCLUDED_INSUFFICIENT_EVIDENCE'], key='results_outcome')
-            count = sum(counts.values()) if outcome == 'All results' else counts[outcome]
-            page_key = f'results_page:{date}:{outcome}'
-            page = page_number(st, count, page_key, 'Results page')
-            page_rows, _ = paginated((results_slate_rows(wf, day) for day in selected_dates),
-                                     (page - 1) * PAGE_SIZE,
-                                     lambda row: outcome == 'All results' or row['Outcome'] == outcome,
-                                     count_all=False) if count else ([], 0)
-            if page_rows:
-                st.markdown(ui_html(result_table_html(page_rows)), unsafe_allow_html=True)
-                st.download_button('Download this page (CSV)', pd.DataFrame(page_rows).to_csv(index=False),
-                                   'nba_results_page.csv', 'text/csv')
-                st.caption(f"{count} matching picks · 50 per page")
-                players = sorted({row['Player'] for row in page_rows})
-                player = st.selectbox('Player breakdown on this page', players, format_func=ui_name)
-                selected = pd.DataFrame([row for row in page_rows if row['Player'] == player])
-                prop = st.selectbox('Prop', sorted(selected['Stat'].unique()))
-                bars = results_comparison_rows(selected[selected['Stat'] == prop])
-                if bars:
-                    st.bar_chart(pd.DataFrame(bars), x='Pick', y='Value', color='Series', stack=False)
-            else:
-                st.info('No results match these filters.')
 
 
 def render_workflow(wf, st, rows, mode="settings"):
@@ -7348,7 +7176,7 @@ def stat_minutes(value):
 
 # ---------------- PLAYER DISCOVERY ----------------
 
-@st.cache_data(ttl=3600, max_entries=3, show_spinner=False)
+@st.cache_data(ttl=3600, show_spinner=False)
 def load_nba_player_logs(season):
     year = int(season.split("-")[0])
     season_start = datetime(year, 10, 1, tzinfo=timezone.utc)
@@ -7489,7 +7317,7 @@ def normalize_player(name):
     return normalize_player_name(name)
 
 
-@st.cache_data(ttl=3600, max_entries=3, show_spinner=False)
+@st.cache_data(ttl=3600, show_spinner=False)
 def espn_teams():
     data = saved_fetch(ESPN_BASE + "teams", {"limit": 100})
     return [
@@ -7580,7 +7408,7 @@ def parse_player_log(data, player_id, player_name, season):
     return rows
 
 
-@st.cache_data(ttl=900, max_entries=50, show_spinner=False)
+@st.cache_data(ttl=900, max_entries=600, show_spinner=False)
 def fetch_player_history(player_id, player_name, season):
     year = int(season.split("-")[0])
     rows = []
@@ -7953,7 +7781,7 @@ def render_team_scoring(card):
 
 
 # ---------------- TEAM EFFICIENCY ----------------
-@st.cache_data(ttl=3600, max_entries=5, show_spinner=False)
+@st.cache_data(ttl=3600, show_spinner=False)
 def load_team_advanced(season):
     from html.parser import HTMLParser
 
@@ -8199,7 +8027,7 @@ def render_team_advanced(card):
     )
 
 
-@st.cache_data(ttl=3600, max_entries=3, show_spinner=False)
+@st.cache_data(ttl=3600, show_spinner=False)
 def load_position_defense():
     from html.parser import HTMLParser
 
@@ -9625,7 +9453,6 @@ def render_saved_workspace(controls=True):
                         len(remote.get("v4_rows") or []) != len(st.session_state.get("v4_rows") or []))):
                 st.session_state.update(validate_board(remote))
                 st.session_state["_ui_side_metadata_revision"]=remote.get("_side_metadata_revision")
-                gc.collect()
         elif "v4_rows" not in st.session_state:
             local = workspace_load("board")
             if local:
@@ -9699,7 +9526,7 @@ def render_saved_workspace(controls=True):
             )
 
 
-@st.cache_data(ttl=60, max_entries=5, show_spinner=False)
+@st.cache_data(ttl=60, show_spinner=False)
 def kalshi_public(path, params=None):
     # Provider retired; preserve historical compatibility without network calls.
     return {}
@@ -10116,55 +9943,6 @@ class OfflineSessionStore:
 
     def items(self, namespace):
         return [(key, value) for (ns, key), value in self.records.items() if ns == namespace]
-
-    def forecast_dates(self):
-        return sorted({slate_day(stamp) for ns, key in self.records
-                       if ns == 'forecast' and pd.notna(stamp := utc_timestamp(
-                           self.records[ns, key].get('card', {}).get('Start (UTC)')))}, reverse=True)
-
-    def forecast_items(self, day=None, metadata_only=False, upcoming_after=None):
-        records = []
-        for (namespace, key), value in self.records.items():
-            if namespace != 'forecast':
-                continue
-            stamp = utc_timestamp(value.get('card', {}).get('Start (UTC)'))
-            if day is not None and (pd.isna(stamp) or slate_day(stamp) != day):
-                continue
-            if upcoming_after is not None and (pd.isna(stamp) or stamp < utc_timestamp(upcoming_after)):
-                continue
-            records.append((key, compact_forecast(value)))
-        return records
-
-    def research_forecast_items(self, day=None):
-        return self.forecast_items(day=day)
-
-    def items_by_keys(self, namespace, keys):
-        return {key: self.records[namespace, key] for key in keys if (namespace, key) in self.records}
-
-    def namespace_count(self, namespace):
-        return sum(ns == namespace for ns, _ in self.records)
-
-    def page_items(self, namespace, page=1):
-        from itertools import islice
-
-        records = ((key, value) for (ns, key), value in self.records.items() if ns == namespace)
-        return list(islice(records, (page - 1) * 50, page * 50))
-
-    def combo_dates(self):
-        return sorted({combo['day'] for _, combo in self.items('combo') if combo.get('day')}, reverse=True)
-
-    def combo_audit_items(self, day=None, recent_limit=None, *, after=None):
-        combos = [(key, combo, self.get('combo_grade', key, {}))
-                  for key, combo in self.items('combo')
-                  if key != 'dashboard:goblin-suggestions' and (day is None or combo.get('day') == day)]
-        if after is not None:
-            return sorted((item for item in combos if item[0] > after), key=lambda item: item[0])[:50]
-        if recent_limit is not None:
-            return sorted(combos, key=lambda item: item[1].get('created_at', ''), reverse=True)[:recent_limit]
-        return combos
-
-    def moved_line_previews(self, day, published_at, offset=0):
-        return []
 
     def export(self):
         return encode({"format": "sports-lab-workspace-v2", "records": [
@@ -10635,11 +10413,9 @@ def render_fantasy_plays(wf, st):
     [data-baseweb="popover"] [role="option"]:hover,[data-baseweb="popover"] [role="option"][aria-selected="true"]{background:#342744!important;color:#fff!important;}
     </style>''', unsafe_allow_html=True)
     reader=getattr(wf.store,'forecast_items',None)
-    history_view = mode in ('Saved forecasts', 'Results')
-    dates = wf.store.forecast_dates() if history_view else []
-    selected_slate = st.selectbox('Saved fantasy slate (Pacific)', dates, key='fantasy_saved_slate') if dates else slate_day()
-    records = reader(day=selected_slate) if callable(reader) else wf.store.items('forecast')
-    grades = wf.store.items_by_keys('grade', [key for key, _ in records])
+    records = (wf.store.items('forecast') if st.session_state.get('fantasy_view_buttons_v2') in ('Saved forecasts','Results')
+               else reader(day=slate_day()) if callable(reader) else wf.store.items('forecast'))
+    grades = dict(wf.store.items('grade'))
     board = wf.store.get('board', 'board') or {}
     rows = board.get('v4_rows') or st.session_state.get('v4_rows', [])
     summary, saved = fantasy_saved_summary(rows, records, grades)
@@ -11795,9 +11571,8 @@ if "--maintenance" in sys.argv:
 
 # Worker commands exit above. Browser lists use compact read projections only;
 # original forecast evidence is fetched individually when opening a pick.
-if '--publish-dashboard' not in sys.argv:
-    workflow_store=CompactViewStore(workflow_store)
-    workflow.store=workflow_store
+workflow_store=CompactViewStore(workflow_store)
+workflow.store=workflow_store
 
 # Optional password for this shared personal workspace.
 
@@ -11808,7 +11583,7 @@ _password = (
     or setting("APP_PASSWORD", "")
 )
 
-if _password and "--publish-dashboard" not in sys.argv:
+if _password:
     entered = st.text_input("App password", type="password")
     if not hmac.compare_digest(entered, _password):
         st.stop()
@@ -11862,10 +11637,12 @@ def ui_matches_family(a, b):
 
 
 def ui_matched_forecast(card, frozen=None, forecasts=None):
-    """Resolve semantic matches using saved compact forecasts."""
+    """Resolve semantic matches, then hydrate by their immutable original ID."""
     if frozen is None:
         lookup=forecasts if forecasts is not None else forecast_index(saved_forecast_records(workflow_store,card.get('Start (UTC)')))
         frozen=saved_prediction(lookup,card)
+    if frozen and frozen.get('id') and not frozen.get('mc_v1_shadow'):
+        return workflow_store.get('forecast',frozen['id']) or frozen
     return frozen or {}
 
 
@@ -12286,7 +12063,7 @@ def ui_recent_chart(card, history, frozen=None):
         st.info('No verified pregame game log is available for this player.')
         return
     if frozen is None:
-        frozen = saved_prediction(forecast_index(saved_forecast_records(workflow_store, card.get('Start (UTC)'))),card) or {}
+        frozen = saved_prediction(forecast_index(saved_forecast_records(workflow_store)),card) or {}
     result = frozen.get('result') or {}
     direction = result.get('direction')
     if direction not in ('MORE','LESS'):
@@ -12662,6 +12439,7 @@ def moved_line_quote_reference(cards, rows, saved_rows, reference):
     return latest
 
 
+@st.cache_data(ttl=300, max_entries=8, show_spinner=False)
 def calculate_moved_line_picks(cards, rows, saved_rows, quote_reference):
     from line_edges import experimental_moved_line
     from market_compare import matchup_key
@@ -12696,80 +12474,44 @@ def plays_page(records, view_key, per_page=50):
     return records[start:start + per_page]
 
 
-def precompute_moved_lines(wf, reference):
-    from injury_news import card_news_key, read_live_posts
-    from line_edges import saved_quotes
-
-    store = wf.store
-    day = slate_day(reference)
-    board = store.get('board', 'board') or {}
-    rows = board.get('v4_rows') or []
-    players = (store.get('health', day) or {}).get('players', {})
-    injuries = board_live_injuries(rows, read_live_posts(store), reference)
-    cards = [card for card in rows
-             if card.get('Decoded') and today_pregame(card.get('Start (UTC)'), reference)
-             and injuries.get(card_news_key(card)) != 'OUT'
-             and not (players.get(player_health_key(card)) or {}).get('blocked')]
-    saved_rows = saved_quotes(store, day)[0] if cards else []
-    quote_reference = moved_line_quote_reference(cards, rows, saved_rows, reference)
-    ranked = calculate_moved_line_picks(cards, rows, saved_rows, quote_reference) if cards else []
-    forecasts = forecast_index(saved_forecast_records(store, reference)) if ranked else {}
-    for signature, (card, pick) in ranked:
-        track_moved_line_pick(store, signature, card, pick, saved_prediction(forecasts, card) or {}, reference)
-        key = hashlib.sha256(encode(signature).encode()).hexdigest()
-        store.save_moved_line_preview(key, {'day': day, 'published_at': reference.isoformat(),
-                                           'card': card, 'pick': pick})
-    return len(ranked)
-
-
-def render_experimental_moved_lines(health, blocked_news, reference, store, forecasts, warnings=None, *, board=None):
+def render_experimental_moved_lines(rows, saved_rows, health, blocked_news, reference, store, forecasts, warnings=None):
     from injury_news import card_news_key
 
-    st.caption("Experimental Pinnacle estimate for Standard PTS and PRA. Hit probability is conditional on no push.")
-    from dashboard_pages import page_number, PAGE_SIZE
-
+    st.caption("Experimental Pinnacle estimate for Standard PTS and PRA. "
+               "Hit probability is conditional on no push.")
     players = health.get('players', {})
-    day = slate_day(reference)
-    saved = store.get('combo', 'dashboard:goblin-suggestions') or {}
-    published_at = saved.get('moved_published_at') if saved.get('slate') == day else None
-    if not published_at:
-        st.info('Waiting for the board worker to publish Moved-Line picks.')
-        return
-
-    def cohorts():
-        offset = 0
-        while True:
-            rows = store.moved_line_previews(day, published_at, offset)
-            yield rows
-            if len(rows) < PAGE_SIZE:
-                return
-            offset += PAGE_SIZE
-
-    current_lines = {identity(card) for card in board} if board is not None else None
-
-    def selectable(row):
-        card = row['card']
-        return ((current_lines is None or identity(card) in current_lines)
-                and today_pregame(card.get('Start (UTC)'), reference)
-                and card_news_key(card) not in blocked_news
-                and not (players.get(player_health_key(card)) or {}).get('blocked'))
-
-    from dashboard_pages import paginated
-    key = 'moved_line_page'
-    current = st.session_state.get(key, 1)
-    visible, count = paginated(cohorts(), (current - 1) * PAGE_SIZE, selectable)
-    if not count:
+    cards = [card for card in rows
+             if card.get('Decoded') and today_pregame(card.get('Start (UTC)'), reference)
+             and card_news_key(card) not in blocked_news
+             and not (players.get(player_health_key(card)) or {}).get('blocked')]
+    quote_reference = moved_line_quote_reference(cards, rows, saved_rows, reference)
+    ranked = calculate_moved_line_picks(cards, rows, saved_rows, quote_reference) if cards else []
+    if not ranked:
         st.info('No upcoming Standard PTS or PRA lines meet the experimental threshold.')
         return
-    selected = page_number(st, count, key)
-    if selected != current:
-        visible, _ = paginated(cohorts(), (selected - 1) * PAGE_SIZE, selectable)
-    visible = [(row['card'], row['pick']) for row in visible]
+    offline = getattr(store, 'offline', False)
+    tracking_failed = False
+    day = slate_day(reference)
+    tracked_day, tracked = st.session_state.get('_ui_moved_line_tracked', (None, set()))
+    if tracked_day != day:
+        tracked = set()
+        st.session_state['_ui_moved_line_tracked'] = (day, tracked)
+    visible = plays_page(ranked, 'moved_line')
     for offset in range(0, len(visible), 2):
-        for column, (card, pick) in zip(st.columns(2, gap='small'), visible[offset:offset + 2]):
+        for column, (signature, (card, pick)) in zip(st.columns(2, gap='small'), visible[offset:offset + 2]):
             with column:
                 frozen = saved_prediction(forecasts, card) or {}
                 ui_moved_line_card(card, pick, frozen, (warnings or {}).get(card_news_key(card), ''))
+                if not offline and signature not in tracked:
+                    try:
+                        track_moved_line_pick(store, signature, card, pick, frozen, reference)
+                        tracked.add(signature)
+                    except Exception:
+                        tracking_failed = True
+    if offline:
+        st.warning('Moved-Line picks cannot be tracked while database access is offline.')
+    elif tracking_failed:
+        st.warning('Some Moved-Line picks could not be saved for tracking. Reopen this view to retry.')
 
 
 def ui_saved_quote_rows():
@@ -12806,7 +12548,6 @@ def ui_board(page):
     rows = st.session_state.get('v4_rows', [])
     reference = combo_clock()
     forecasts = forecast_index(saved_forecast_records(workflow_store, reference))
-    gc.collect()
     if page == 'Plays' and is_fantasy_plays_view():
         forecasts = fantasy_plays_index(workflow_store, rows, forecasts, reference)
     health = workflow_store.get('health', slate_day()) or {}
@@ -12841,7 +12582,8 @@ def ui_board(page):
         view='Top plays' if board_choice=='Model picks' else 'All props'
         market_choice=st.segmented_control('Market',['All','Sharp aligned','Sharp 54%+','Moved-Line +EV'],default='All',key='plays_clean_market',width='stretch') or 'All'
         if market_choice == 'Moved-Line +EV':
-            render_experimental_moved_lines(health, blocked_news, reference, workflow_store, forecasts, warnings, board=rows)
+            render_experimental_moved_lines(rows, ui_saved_quote_rows(),
+                                            health, blocked_news, reference, workflow_store, forecasts, warnings)
             return
         market_filter={'All':'All','Sharp aligned':'✓ Sharp aligned (53.5%+)','Sharp 54%+':'🔥 Sharp +EV (54%+)'}[market_choice]
     stat_choice=st.segmented_control('Stat',['All','PTS','REB','AST','PRA','3PM','Fantasy'],default='All',key='plays_clean_stat',width='stretch') or 'All'
@@ -13320,7 +13062,7 @@ def render_native_kalshi_refresh():
             st.error(str(error))
 
 
-@st.cache_data(ttl=300, max_entries=5, show_spinner=False)
+@st.cache_data(ttl=3600, show_spinner=False)
 def ui_nba_schedule_empty(day):
     """Check the Pacific slate without importing odds or writing forecasts."""
     try:
@@ -13343,30 +13085,6 @@ def ui_nba_schedule_empty(day):
 
 # Navigation uses a normal app rerun so Streamlit removes the previous page's
 # trailing blocks. Only the lightweight status poll is a timed fragment.
-def publish_live_dashboard(wf):
-    from goblin_tracker import playable_rows, suggested_pairs
-    from injury_news import live_status_for, read_live_posts
-
-    reference = combo_clock()
-    day = slate_day(reference)
-    posts = read_live_posts(wf.store)
-    rows = playable_rows(wf.research_rows(day=day))
-    eligible = [row for row in rows
-                if live_status_for(posts, row['Player'], row['Start (UTC)'], reference) != 'OUT']
-    pairs = suggested_pairs(eligible, reference, day)
-    moved = precompute_moved_lines(wf, reference)
-    wf.store.put('combo', 'dashboard:goblin-suggestions',
-                 {'slate': day, 'pairs': pairs, 'moved_published_at': reference.isoformat()})
-    return {'goblin_pairs': len(pairs), 'moved_line_picks': moved}
-
-
-if '--publish-dashboard' in sys.argv:
-    if not _database_online or not workflow_store.remote:
-        raise SystemExit('Permanent database unavailable; dashboard precompute skipped.')
-    print(encode(publish_live_dashboard(workflow)))
-    raise SystemExit(0)
-
-
 def render_app_pages():
     st.markdown("## ▥ SPORTS :green[LAB]")
     if st.button("Refresh", key="dashboard_hard_refresh", help="Reload saved dashboard data without paid odds requests."):
@@ -13375,7 +13093,6 @@ def render_app_pages():
             cache.clear()
         st.session_state.pop('_ui_board_poll_stamp', None)
         st.session_state.pop('_compare_saved_results_v3', None)
-        st.session_state.pop('_dashboard_rollups', None)
         for cache_key in ('_ui_saved_quote_rows', '_ui_quote_revision', 'calculated_board',
                           '_prepared_full_backup', '_prepared_history_cache_backup', 'deep_history'):
             st.session_state.pop(cache_key, None)
@@ -13405,7 +13122,7 @@ def render_app_pages():
     with page_body.container():
         loading = st.empty()
         loading.caption("Opening " + app_page + "…")
-        if app_page in ("Plays", "Settings"):
+        if app_page!="Compare":
             render_saved_workspace(controls=False)
         if app_page=="Settings":
             board_settings=st.expander("Board & Quotas",expanded=False)
@@ -13469,7 +13186,7 @@ def render_app_pages():
 
 
 
-@st.fragment(run_every=30)
+@st.fragment(run_every=15)
 def poll_saved_board_updates():
     """Poll live tabs only; throttle completed-board database checks."""
     if st.session_state.get('sports_lab_page','Plays') not in ('Plays','Combos'):
@@ -13507,7 +13224,7 @@ def poll_saved_board_updates():
     if publication or initial_progress:
         if isinstance(cache,dict):
             namespaces={'board','coverage','health','combo_suggestions','combo_model','automation',
-                        'board_run','board_download','preparation','combo'}
+                        'board_run','board_download','preparation'}
             for key in list(cache):
                 if key[1] in namespaces or (key[1]=='forecast' and key[0] in
                         ('compact_forecast','coverage_forecast','research_forecast')):

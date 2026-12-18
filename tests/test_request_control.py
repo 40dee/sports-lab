@@ -269,7 +269,7 @@ class CompactReadTests(unittest.TestCase):
  tearDown=RequestTests.tearDown
  def test_compact_list_excludes_bulk_but_preserves_original_and_photo(self):
   large={'id':'1','card':{'Player':'A'},'result':{'projection':22.5,'direction':'MORE',
-    'game_context':{'large':'x'*200000},'games':'x'*200000,'roster':{'large':'x'*200000}},'snapshot':{'roster':{'headshot':{'href':'https://example.com/photo.png'},'large':'x'*200000}}}
+    'game_context':{'large':'x'*200000}},'snapshot':{'roster':{'headshot':{'href':'https://example.com/photo.png'},'large':'x'*200000}}}
   self.store.put('forecast','1',large)
   self.store.put('forecast','2',dict(large,id='2'))
   view=env['CompactViewStore'](self.store)
@@ -277,10 +277,7 @@ class CompactReadTests(unittest.TestCase):
   self.assertNotIn('snapshot',summary);self.assertNotIn('game_context',summary['result'])
   self.assertEqual(summary['portrait']['href'],'https://example.com/photo.png')
   self.assertLess(len(json.dumps(summary)),1000)
-  self.assertNotIn('games', summary['result'])
-  self.assertNotIn('roster', summary['result'])
-  self.assertEqual(view.get('forecast','1'),summary)
-  self.assertEqual(self.store.get('forecast','1'),large)
+  self.assertEqual(view.get('forecast','1'),large)
   self.assertEqual(view.export(),self.store.export())
  def test_keyset_pagination_and_compact_cache_invalidation(self):
   for i in range(205):self.store.put('forecast',str(i),{'id':str(i),'result':{'projection':float(i)}})
