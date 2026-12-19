@@ -16,13 +16,16 @@ def test_persisted_cap_spans_sizes_modes_and_rebuilds():
     assert all(saved[key] == combo for key, combo in first.items())
     usage = Counter(leg for combo in saved.values() for leg in legs_key(combo))
     assert max(usage.values()) <= 3
-    assert 10 * max(usage.values()) <= 3 * len(saved)
+    assert len(saved) <= min(15, (18 + 1) // 2)
+    assert len(usage) >= 12
 
 
-def test_small_slate_cannot_save_a_batch_above_30_percent():
-    store = populated(6)
+def test_thin_slate_saves_its_only_valid_combo():
+    store = populated(2)
     env['update_combos'](store, True, REF)
-    assert not saved_portfolio(store, '2026-11-09')
+    saved = saved_portfolio(store, '2026-11-09')
+    assert len(saved) == 1
+    assert next(iter(saved.values()))['size'] == 2
 
 
 def test_verified_check_can_build_before_final_hour_without_extending_freshness():

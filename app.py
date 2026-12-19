@@ -1228,7 +1228,7 @@ def combo_player_exposure(store, tier_mode, quote_mode, size, reference=None):
     return counts
 
 
-def combo_candidates(pool, size, policy, exposure=None, *, tier_mode="mixed", option_count=3):
+def combo_candidates(pool, size, policy, exposure=None, *, tier_mode="mixed", option_count=3, rotate_players=False):
     import heapq
     if tier_mode not in ('standard', 'mixed', 'goblin', 'demon'):
         raise ValueError('Unknown combo tier mode')
@@ -1275,7 +1275,8 @@ def combo_candidates(pool, size, policy, exposure=None, *, tier_mode="mixed", op
             if counts:
                 best=-rank(leaders[0])[0]
                 comparable=[indexes for indexes in next_beam if math.isclose(-rank(indexes)[0],best)]
-                leaders+=heapq.nsmallest(128,comparable,key=lambda indexes:(reuse(indexes),rank(indexes)))
+                rotation_pool=next_beam if rotate_players and selected else comparable
+                leaders+=heapq.nsmallest(128,rotation_pool,key=lambda indexes:(reuse(indexes),rank(indexes)))
             by_game={}
             for indexes in next_beam:
                 game=pool[indexes[-1]]['event_id']
@@ -1288,7 +1289,8 @@ def combo_candidates(pool, size, policy, exposure=None, *, tier_mode="mixed", op
         if not eligible:break
         best=max(-rank(indexes)[0] for indexes in eligible)
         comparable=[indexes for indexes in eligible if math.isclose(-rank(indexes)[0],best)]
-        chosen=min(comparable,key=lambda indexes:(reuse(indexes),rank(indexes)))
+        rotation_pool=eligible if rotate_players and selected else comparable
+        chosen=min(rotation_pool,key=lambda indexes:(reuse(indexes),rank(indexes)))
         selected.append(chosen)
     return [[pool[j] for j in indexes] for indexes in selected]
 
@@ -1359,7 +1361,7 @@ def combo_inputs_version(store, reference=None):
     health=store.get('health',slate_day(current)) or {}
     prep=store.get('preparation','last') or {}
     return [combo_rules_version(),store.get('combo_ranking','mode','original'),(store.get('pick_reliability_evaluation','latest') or {}).get('input_digest'),board.get('v4_scan_at'),health.get('checked_at'),prep.get('updated_at') or prep.get('run_at'),
-            prep.get('ready'),int(current.timestamp()//300),board.get('_side_metadata_revision'),'standard-portfolio-v1',combo_selection_revision()]
+            prep.get('ready'),int(current.timestamp()//300),board.get('_side_metadata_revision'),'standard-portfolio-v2',combo_selection_revision()]
 
 
 def refresh_combo_health(wf, board=None, reference=None):
@@ -1395,7 +1397,8 @@ def combo_save_standard_suggestions(store, current, quote_mode, *, forecast_look
         policies_by_size[size] = {}
         exposure = combo_player_exposure(store, 'standard', quote_mode, size, current)
         for policy in (active,) + tuple(p for p in COMBO_POLICIES if p != active):
-            options = combo_candidates(pool, size, policy, exposure, tier_mode='standard', option_count=6)
+            options = combo_candidates(pool, size, policy, exposure, tier_mode='standard',
+                                       option_count=6, rotate_players=True)
             snapshots = [combo_snapshot(legs, policy, current) for legs in options]
             for combo in snapshots:
                 combo['quote_mode'] = quote_mode

@@ -6,6 +6,7 @@ from hashlib import sha256
 import json
 
 MAX_LEG_USES = 3
+MAX_SLATE_COMBOS = 15
 
 
 def legs_key(combo):
@@ -29,46 +30,53 @@ def portfolio_id(combo):
 
 
 def choose_additions(saved, candidates):
-    """Keep the candidate order, trying tighter ceilings for small portfolios."""
+    """Pick the highest score first, then rotate through sizes, players and games."""
     used = Counter(leg for combo in saved.values() for leg in legs_key(combo))
     proposals = {}
-    groups = {}
+    available_legs = set(used)
     for combo in candidates:
+        legs = legs_key(combo)
+        available_legs.update(legs)
         key = portfolio_id(combo)
-        if key in saved or key in proposals:
+        if key not in saved and (key not in proposals or combo["ranking_score"] > proposals[key][0]["ranking_score"]):
+            proposals[key] = (combo, legs)
+
+    # Budget one combo for every two distinct legs, rounded up for thin slates.
+    limit = min(MAX_SLATE_COMBOS, (len(available_legs) + 1) // 2)
+    sizes = {combo["size"] for combo in saved.values()}
+    players = Counter()
+    games = Counter()
+    for (game, player, *_), count in used.items():
+        players[player] += count
+        games[game] += count
+
+    def priority(key):
+        combo, legs = proposals[key]
+        score = -combo["ranking_score"]
+        if not sizes:
+            return (score, key)
+        size = combo["size"]
+        return (
+            size in sizes,
+            sum(used[leg] for leg in legs) / size,
+            sum(players[leg[1]] for leg in legs) / size,
+            sum(games[leg[0]] for leg in legs) / size,
+            score,
+            key,
+        )
+
+    additions = {}
+    while proposals and len(saved) + len(additions) < limit:
+        key = min(proposals, key=priority)
+        combo, legs = proposals.pop(key)
+        if any(used[leg] >= MAX_LEG_USES for leg in legs):
             continue
-        proposals[key] = (combo, legs_key(combo))
-        groups.setdefault(combo["size"], []).append(key)
-    if not proposals:
-        return {}
-
-    sizes = sorted(groups, reverse=True)
-    orderings = [list(proposals)]
-    for size_order in (sizes, list(reversed(sizes))):
-        for offset in range(len(sizes)):
-            rotated = size_order[offset:] + size_order[:offset]
-            orderings.append([
-                groups[size][i] for i in range(max(map(len, groups.values())))
-                for size in rotated if i < len(groups[size])
-            ])
-
-    best, best_value = {}, (0, 0)
-    for ceiling in range(MAX_LEG_USES, max(1, max(used.values(), default=0)) - 1, -1):
-        for order in orderings:
-            additions = {}
-            counts = used.copy()
-            for key in order:
-                combo, legs = proposals[key]
-                if any(counts[leg] >= ceiling for leg in legs):
-                    continue
-                additions[key] = dict(combo, id=key)
-                counts.update(legs)
-            if not additions or 10 * max(counts.values()) > 3 * (len(saved) + len(additions)):
-                continue
-            value = (len({combo["size"] for combo in additions.values()}), len(additions))
-            if value > best_value:
-                best, best_value = additions, value
-    return best
+        additions[key] = dict(combo, id=key)
+        sizes.add(combo["size"])
+        used.update(legs)
+        players.update(leg[1] for leg in legs)
+        games.update(leg[0] for leg in legs)
+    return additions
 
 
 def saved_portfolio(store, day):
