@@ -80,7 +80,12 @@ credential = os.environ.get('ODDS_API_KEY')
 try:
     account = requests.get('https://api.oddspapi.io/v4/account', params={'apiKey':credential}, timeout=20) if credential else None
     if account is None or account.status_code != 200:
-        emit('PRODUCTION_ODDSPAPI', state='unavailable', http_status=account.status_code if account is not None else None)
+        cached = read('SELECT payload FROM sports_records WHERE namespace=? AND key=?', ('odds_status','account'))
+        saved = json.loads(cached[0][0]) if cached else {}
+        matching = bool(credential and saved.get('credential') == sha256(credential.encode()).hexdigest())
+        emit('PRODUCTION_ODDSPAPI', state='unavailable', http_status=account.status_code if account is not None else None,
+             cached_same_key=matching, cached_checked_at=saved.get('checked_at') if matching else None,
+             cached_provider_remaining=max(0,saved['limit']-saved['used']) if matching else None)
     else:
         body = account.json()
         active = [s for s in body['subscriptions'] if s.get('is_active') is True]
@@ -114,9 +119,19 @@ for cache_key in ('pp_fantasy_daily_v1','pp_fantasy_compact_v1'):
          complete=feed.get('pagination_complete'), pages=feed.get('pages_downloaded'),
          records=len(feed.get('items') or []),
          event_dates=Counter(str((item.get('event') or {}).get('starts_at',''))[:10] for item in (feed.get('items') or [])))
-emit('SAVED_BOARD_METADATA', scan_at=board.get('v4_scan_at'),
-     slate_dates=Counter(str(row.get('Start (UTC)',''))[:10] for row in (board.get('v4_rows') or [])),
-     incident_errors=saved_record('automation',incident_day).get('errors'))
+incident = saved_record('automation',incident_day)
+capture_at = pd.Timestamp('2026-12-19T21:45:47Z')
+def upcoming(stamp):
+    start = pd.to_datetime(stamp, utc=True, errors='coerce')
+    return pd.notna(start) and start > capture_at and start.tz_convert(zone).date().isoformat() == incident_day
+
+feed = saved_record('source','pp_fantasy_daily_v1')
+today_items = [item for item in (feed.get('items') or []) if upcoming((item.get('event') or {}).get('starts_at'))]
+today_rows = [row for row in (board.get('v4_rows') or []) if upcoming(row.get('Start (UTC)'))]
+emit('INCIDENT_GAME_MATCH', capture_at=capture_at, scan_at=board.get('v4_scan_at'),
+     future_feed_rows=len(today_items), future_board_rows=len(today_rows),
+     future_feed_games=sorted({str((item.get('event') or {}).get('starts_at')) for item in today_items}),
+     errors=incident.get('errors'))
 
 for day, board_run in records('board_run','2026-12-'):
     stamp = pd.to_datetime(board_run.get('started_at'),utc=True,errors='coerce')
@@ -134,6 +149,7 @@ for day, board_run in records('board_run','2026-12-'):
          verified_written=sum(c.get('quote_mode')=='verified' for c in combo_records.values()),
          total_saved=total,distinct_saved_legs=len(hits),max_leg_uses=max(hits.values(),default=0),
          minimum_distinct_candidate_legs=max(0,2*total-1),
+         verified_slate_budget=verified.get('slate_budget'), verified_candidate_legs=verified.get('distinct_candidate_legs'),
          budget_proven_from_saved_legs=total<=min(15,(len(hits)+1)//2),
          eligible_players=verified.get('eligible_players'),excluded=verified.get('excluded'))
 
