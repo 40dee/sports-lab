@@ -46,6 +46,24 @@ def primary_exhausted(account, budget):
     return bool(account and budget and int(budget.get('remaining', -1)) == 0)
 
 
+def saved_remaining_credits(store, api_key, current):
+    """Read the current key's quota and reservations without calling the provider."""
+    if not api_key:
+        return None
+    fingerprint = hashlib.sha256(api_key.encode()).hexdigest()[:20]
+    month = current.strftime('%Y-%m')
+    status = store.get('source', 'the_odds_api_quota:' + fingerprint) or {}
+    checked = stamp(status.get('checked_at'))
+    reported = status.get('credits_remaining') if checked and checked.strftime('%Y-%m') == month else None
+    reserved = int(store.get('request_budget', month + ':the_odds_api:' + fingerprint, 0) or 0)
+    local_remaining = max(0, 500 - reserved)
+    return min(reported, local_remaining) if reported is not None else local_remaining if reserved else None
+
+
+class FallbackCreditsUnavailable(ValueError):
+    pass
+
+
 def reserve(store, key, current, remaining_hint, cost=COST, daily_allowance=None):
     from daily_capture import require_capture
     require_capture(store,current.astimezone(ZoneInfo('America/Los_Angeles')).date().isoformat())
@@ -64,16 +82,16 @@ def reserve(store, key, current, remaining_hint, cost=COST, daily_allowance=None
     days=calendar.monthrange(current.year,current.month)[1]-current.day+1
     daily_cap=min(24,max(0,(500-monthly+today)//max(1,days))) if daily_allowance is None else min(500,max(0,int(daily_allowance)))
     if monthly+cost>500 or today+cost>daily_cap:
-        raise ValueError('Free fallback credit allowance reached; saved plays retained.')
+        raise FallbackCreditsUnavailable('Free fallback credit allowance reached; saved plays retained.')
     rows=store.query('INSERT INTO sports_records VALUES (?,?,?,?) ON CONFLICT(namespace,key) DO UPDATE SET '
         'payload=CAST(CAST(sports_records.payload AS INTEGER)+? AS TEXT),updated=excluded.updated '
         'WHERE CAST(sports_records.payload AS INTEGER)+?<=? RETURNING payload',
         ('request_budget',day,str(cost),current.isoformat(),cost,cost,daily_cap),fetch=True)
-    if not rows:raise ValueError('Free fallback daily credit allowance reached; saved plays retained.')
+    if not rows:raise FallbackCreditsUnavailable('Free fallback daily credit allowance reached; saved plays retained.')
     rows=store.query('UPDATE sports_records SET payload=CAST(CAST(payload AS INTEGER)+? AS TEXT),updated=? '
         'WHERE namespace=? AND key=? AND CAST(payload AS INTEGER)+?<=500 RETURNING payload',
         (cost,current.isoformat(),'request_budget',month,cost),fetch=True)
-    if not rows:raise ValueError('Free fallback monthly credit allowance reached; saved plays retained.')
+    if not rows:raise FallbackCreditsUnavailable('Free fallback monthly credit allowance reached; saved plays retained.')
     return {'daily_cap':daily_cap,'reserved_today':today+cost,'reserved_month':int(rows[0][0])}
 
 
@@ -333,6 +351,8 @@ def download(store, api_key, current=None, get=None, markets=None, *, clock=None
             covered+=bool(fantasy_count)
             progress()
         report.update(state='received' if rows else 'no_current_lines')
+    except FallbackCreditsUnavailable as error:
+        report.update(state='partial' if rows else 'skipped_credit_limit', note=str(error))
     except ValueError as error:
         report.update(state='partial' if rows else 'paused',note=str(error))
     finalize_coverage(report)
