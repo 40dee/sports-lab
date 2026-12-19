@@ -1,0 +1,154 @@
+name: Standard v3-only settlement and eligibility audit
+on:
+  push:
+    branches: [research/v3-standard-settlement-dec18]
+    paths: ['.github/workflows/v3-standard-settlement-dec18.yml']
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Audit frozen legs and stored quote history using SELECT only
+        env:
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          from collections import Counter, defaultdict
+          from math import isclose, isfinite, prod
+          from statistics import mean
+          import json, os, re, urllib.request
+          
+          url = os.environ['TURSO_DATABASE_URL'].replace('libsql://', 'https://', 1).rstrip('/') + '/v2/pipeline'
+          headers = {'Authorization': 'Bearer ' + os.environ['TURSO_AUTH_TOKEN'], 'Content-Type': 'application/json'}
+          def read(sql, args):
+              request = {'requests': [{'type': 'execute', 'stmt': {'sql': sql, 'args': [
+                  {'type': 'text', 'value': arg} for arg in args]}}, {'type': 'close'}]}
+              req = urllib.request.Request(url, data=json.dumps(request).encode(), headers=headers)
+              with urllib.request.urlopen(req, timeout=90) as res:
+                  answer = json.load(res)['results'][0]
+              if answer['type'] != 'ok':
+                  raise RuntimeError(answer.get('error', {}).get('message', 'SELECT failed'))
+              return [[v.get('value') for v in row] for row in answer['response']['result']['rows']]
+          def emit(name, *values):
+              print('AUDIT', name, json.dumps(values, separators=(',', ':')), flush=True)
+          def prob(value):
+              try: p = float(value)
+              except (ValueError, TypeError): return None
+              return p if isfinite(p) and 0 <= p <= 1 else None
+          def eq(p, q):
+              return p is not None and q is not None and isclose(p, q, abs_tol=1e-9, rel_tol=0)
+          def clean(value):
+              return str(value or '').strip().lower()
+          def stat_of(leg):
+              card = leg['card']
+              for text in (card.get('Stat'), card.get('Stat Key'), leg.get('stat_group')):
+                  s = re.sub('[^a-z0-9+]', '', clean(text))
+                  if not s: continue
+                  if 'fantasy' in s: return 'Fantasy'
+                  if s in ('pra', 'pts+reb+ast', 'ast+pts+reb', 'points+rebounds+assists', 'ptsrebsasts', 'pointsreboundsassists', 'pointsreboundsassistscombo', 'playerpointsreboundsassists') or set(s.split('+')) == {'pts','reb','ast'}: return 'PRA'
+                  if s in ('3pm','fg3m','3ptm','threepointersmade','3pointersmade','3ptmade','3pointsmade','threepointers','3pointers','playerthrees','player3pointersmade','threes'): return '3PM'
+                  if s in ('pts','points','playerpoints'): return 'PTS'
+                  if s in ('reb','rebounds','playerrebounds'): return 'REB'
+                  if s in ('ast','assists','playerassists'): return 'AST'
+              return 'Other'
+          def leg_key(leg, stat):
+              c = leg['card']
+              event = leg.get('event_id') or c.get('Event ID') or c.get('Game ID')
+              player = leg.get('player_id') or c.get('Player ID') or c.get('Player')
+              try: line = float(c.get('Line'))
+              except (TypeError, ValueError): line = None
+              if event and player and stat and line is not None:
+                  return (str(event), str(player), clean(c.get('Stat Key')) or stat, line, clean(leg['direction']))
+              return ('forecast', leg.get('forecast_id'))
+          
+          
+          
+          from datetime import datetime
+          from zoneinfo import ZoneInfo
+          from math import prod
+          from statistics import mean
+          from functools import lru_cache
+          zone=ZoneInfo('America/Los_Angeles')
+          def stamp(s):return datetime.fromisoformat(str(s).replace('Z','+00:00'))
+          revision='cross-game-unique-stat-50-to-60-spread-under-10'
+          cut=stamp('2026-12-19T00:22:30.185Z')
+          def scan(sql,limit):
+              cursor=''
+              while True:
+                  page=read(sql,[cursor])
+                  for cursor,*data in page:yield cursor,*data
+                  if len(page)<limit:break
+          items=[];later=0
+          for key,payload,state in scan("""SELECT c.key,c.payload,json_extract(g.payload,'$.state')
+          FROM sports_records c LEFT JOIN sports_records g ON g.namespace='combo_grade' AND c.key=g.key
+          WHERE c.namespace='combo' AND c.key>? AND c.key NOT LIKE 'dashboard:%'
+          AND json_extract(c.payload,'$.day') BETWEEN '2026-12-12' AND '2026-12-18'
+          AND json_extract(c.payload,'$.rules_version')='proven-edges-v3'
+          AND json_extract(c.payload,'$.selection_revision')='cross-game-unique-stat-50-to-60-spread-under-10'
+          ORDER BY c.key LIMIT 80""",80):
+              c=json.loads(payload); ls=c.get('legs') or []
+              if not 2<=len(ls)<=6 or any(clean(l.get('card',{}).get('Line Type')) not in ('standard','regular') or clean(l.get('direction')) not in ('more','less') for l in ls):continue
+              if stamp(c.get('created_at'))>cut:
+                  later+=1;continue
+              items.append((c,state or 'NO_GRADE'))
+          emit('scope',len(items),later,cut.isoformat())
+          inventory=defaultdict(dict); by_pass=defaultdict(lambda:defaultdict(dict))
+          sizes=defaultdict(list); per_day=defaultdict(Counter); score_diff=0; out_of_mid=0
+          for c,state in items:
+              d=c['day']; ls=c['legs']; n=len(ls)
+              ps=[prob(l.get('model_probability')) for l in ls]
+              joint=prod(ps) if all(p is not None for p in ps) else None
+              if joint is not None and not eq(joint,prob(c.get('ranking_score'))):score_diff+=1
+              if any(p is None or not .55<=p<=.60 for p in ps):out_of_mid+=1
+              sizes[n].append((state,joint));per_day[d][n]+=1
+              for l in ls:
+                  ident=leg_key(l,stat_of(l))
+                  inventory[d][ident]=l
+                  by_pass[d][c['created_at']][ident]=l
+          emit('score_checks',score_diff,out_of_mid)
+          for n,rows in sorted(sizes.items()):
+              states=Counter(s for s,p in rows)
+              settled=[(s,p) for s,p in rows if s in ('ALL_HIT','MISSED')]
+              est=[p for s,p in settled if p is not None]
+              allp=[p for s,p in rows if p is not None]
+              emit('performance',n,len(rows),states,len(settled),len(est),mean(est) if est else None,mean(allp) if allp else None)
+          def stat_key(l):
+              return clean(l['card'].get('Stat Key'))
+          def constraints(l):
+              return str(l.get('event_id') or ''),str(l.get('team_id') or ''),str(l.get('player_id') or ''),stat_of(l),stat_key(l)
+          def capacity(rows):
+              combos=tuple(sorted(set(constraints(l) for l in rows)))
+              groups=defaultdict(list)
+              for game,team,player,stat,key in combos:
+                  if game and team and player:groups[stat].append((game,team,player,key))
+              stat_groups=tuple(sorted(groups,key=lambda s:len(groups[s])))
+              @lru_cache(maxsize=None)
+              def explore(i,gs,ts,ps,ks):
+                  if i==len(stat_groups) or len(gs)>=6:return len(gs)
+                  cap=min(6,len(gs)+len(stat_groups)-i)
+                  best=len(gs)
+                  for game,team,player,key in groups[stat_groups[i]]:
+                      if game in gs or team in ts or player in ps or (key and key in ks):continue
+                      best=max(best,explore(i+1,gs|{game},ts|{team},ps|{player},ks|({key} if key else set())))
+                      if best==cap:return best
+                  return max(best,explore(i+1,gs,ts,ps,ks))
+              return explore(0,frozenset(),frozenset(),frozenset(),frozenset())
+          for d, rows in sorted(inventory.items()):
+              names=Counter(stat_of(l) for l in rows.values())
+              g={constraints(l)[0] for l in rows.values() if constraints(l)[0]}
+              ps={constraints(l)[2] for l in rows.values() if constraints(l)[2]}
+              passes={t:capacity(ls.values()) for t,ls in by_pass[d].items()}
+              emit('slate',d,len(rows),len(ps),len(g),names,dict(per_day[d]),len(passes),max(passes.values(),default=0),capacity(rows.values()))
+          for k,p in read("""SELECT key, payload FROM sports_records WHERE namespace='combo_suggestions'
+          AND (key LIKE '%:standard' OR key LIKE '%:standard:research') AND substr(key,1,10) BETWEEN ? AND '2026-12-18'
+          ORDER BY key""",['2026-12-12']):
+              c=json.loads(p)
+              emit('snapshot',k,c.get('created_at'),c.get('eligible_players'),{n:len(v or []) for n,v in (c.get('sizes') or {}).items()},c.get('excluded'),(c.get('input_version') or [])[-1:])
+          emit('done',len(items))
+          PY
