@@ -1,0 +1,256 @@
+name: Standard five-leg concentration and freshness audit
+on:
+  push:
+    branches: [research/v3-five-freshness-dec18]
+    paths: ['.github/workflows/v3-five-freshness-dec18.yml']
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install timestamp parser
+        run: python3 -m pip install pandas
+      - name: Audit frozen legs and stored quote history using SELECT only
+        env:
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          from collections import Counter, defaultdict
+          from math import isclose, isfinite, prod
+          from statistics import mean
+          import json, os, re, urllib.request
+          
+          url = os.environ['TURSO_DATABASE_URL'].replace('libsql://', 'https://', 1).rstrip('/') + '/v2/pipeline'
+          headers = {'Authorization': 'Bearer ' + os.environ['TURSO_AUTH_TOKEN'], 'Content-Type': 'application/json'}
+          def read(sql, args):
+              request = {'requests': [{'type': 'execute', 'stmt': {'sql': sql, 'args': [
+                  {'type': 'text', 'value': arg} for arg in args]}}, {'type': 'close'}]}
+              req = urllib.request.Request(url, data=json.dumps(request).encode(), headers=headers)
+              with urllib.request.urlopen(req, timeout=90) as res:
+                  answer = json.load(res)['results'][0]
+              if answer['type'] != 'ok':
+                  raise RuntimeError(answer.get('error', {}).get('message', 'SELECT failed'))
+              return [[v.get('value') for v in row] for row in answer['response']['result']['rows']]
+          def emit(name, *values):
+              print('AUDIT', name, json.dumps(values, separators=(',', ':')), flush=True)
+          def prob(value):
+              try: p = float(value)
+              except (ValueError, TypeError): return None
+              return p if isfinite(p) and 0 <= p <= 1 else None
+          def eq(p, q):
+              return p is not None and q is not None and isclose(p, q, abs_tol=1e-9, rel_tol=0)
+          def clean(value):
+              return str(value or '').strip().lower()
+          def stat_of(leg):
+              card = leg['card']
+              for text in (card.get('Stat'), card.get('Stat Key'), leg.get('stat_group')):
+                  s = re.sub('[^a-z0-9+]', '', clean(text))
+                  if not s: continue
+                  if 'fantasy' in s: return 'Fantasy'
+                  if s in ('pra', 'pts+reb+ast', 'ast+pts+reb', 'points+rebounds+assists', 'ptsrebsasts', 'pointsreboundsassists', 'pointsreboundsassistscombo', 'playerpointsreboundsassists') or set(s.split('+')) == {'pts','reb','ast'}: return 'PRA'
+                  if s in ('3pm','fg3m','3ptm','threepointersmade','3pointersmade','3ptmade','3pointsmade','threepointers','3pointers','playerthrees','player3pointersmade','threes'): return '3PM'
+                  if s in ('pts','points','playerpoints'): return 'PTS'
+                  if s in ('reb','rebounds','playerrebounds'): return 'REB'
+                  if s in ('ast','assists','playerassists'): return 'AST'
+              return 'Other'
+          def leg_key(leg, stat):
+              c = leg['card']
+              event = leg.get('event_id') or c.get('Event ID') or c.get('Game ID')
+              player = leg.get('player_id') or c.get('Player ID') or c.get('Player')
+              try: line = float(c.get('Line'))
+              except (TypeError, ValueError): line = None
+              if event and player and stat and line is not None:
+                  return (str(event), str(player), clean(c.get('Stat Key')) or stat, line, clean(leg['direction']))
+              return ('forecast', leg.get('forecast_id'))
+          
+          
+          
+          from datetime import datetime
+          from zoneinfo import ZoneInfo
+          from math import prod
+          from statistics import mean
+          from functools import lru_cache
+          zone=ZoneInfo('America/Los_Angeles')
+          def stamp(s):return datetime.fromisoformat(str(s).replace('Z','+00:00'))
+          revision='cross-game-unique-stat-50-to-60-spread-under-10'
+          cut=stamp('2026-12-19T00:22:30.185Z')
+          def scan(sql,limit):
+              cursor=''
+              while True:
+                  page=read(sql,[cursor])
+                  for cursor,*data in page:yield cursor,*data
+                  if len(page)<limit:break
+          items=[];later=0
+          for key,payload,state in scan("""SELECT c.key,c.payload,g.payload
+          FROM sports_records c LEFT JOIN sports_records g ON g.namespace='combo_grade' AND c.key=g.key
+          WHERE c.namespace='combo' AND c.key>? AND c.key NOT LIKE 'dashboard:%'
+          AND json_extract(c.payload,'$.day') BETWEEN '2026-12-12' AND '2026-12-18'
+          AND json_extract(c.payload,'$.rules_version')='proven-edges-v3'
+          AND json_extract(c.payload,'$.selection_revision')='cross-game-unique-stat-50-to-60-spread-under-10'
+          ORDER BY c.key LIMIT 80""",80):
+              c=json.loads(payload); ls=c.get('legs') or []
+              if not 2<=len(ls)<=6 or any(clean(l.get('card',{}).get('Line Type')) not in ('standard','regular') or clean(l.get('direction')) not in ('more','less') for l in ls):continue
+              if stamp(c.get('created_at'))>cut:
+                  later+=1;continue
+              items.append((key,c,json.loads(state) if state else {}))
+          
+          from statistics import mean, median, pstdev
+          from itertools import combinations
+          outcome_slots=defaultdict(list); exposures=defaultdict(Counter); outcomes=defaultdict(lambda: defaultdict(set))
+          combo_failures=defaultdict(dict); game_map={}
+          for key,c,g in items:
+              size=len(c['legs']); state=g.get('state')
+              if size not in (4,5,6) or state not in ('ALL_HIT','MISSED'):continue
+              solved={l['forecast_id']:l.get('outcome') for l in g.get('legs',[])}
+              fails=set()
+              for l in c['legs']:
+                  k=leg_key(l,stat_of(l)); p=prob(l.get('model_probability')); o=solved.get(l['forecast_id'])
+                  if o not in ('WIN','LOSS') or p is None:raise ValueError('Incomplete settled leg')
+                  game=str(l.get('event_id') or l['card'].get('Game ID'))
+                  game_map[k]=game
+                  outcome_slots[size].append((k,p,o))
+                  exposures[size][k]+=1;outcomes[size][k].add(o)
+                  if o=='LOSS':fails.add(k)
+              if (state=='MISSED')!=bool(fails):raise ValueError('Inconsistent combo grade')
+              combo_failures[size][key]=(c['day'],fails)
+          def summarize(v):
+              return [len(v), min(v),median(v),max(v),mean(v),pstdev(v),
+                  dict(Counter('55–<57.5' if p<.575 else '57.5–<59' if p<.59 else '59–<60' if p<.60 else '=60' for p in v))]
+          for n, slots in sorted(outcome_slots.items()):
+              by=defaultdict(list)
+              for k,p,o in slots:by[k].append(p)
+              emit('probability',n,summarize([p for _,p,_ in slots]),summarize([mean(ps) for ps in by.values()]),
+                   sum(o=='WIN' for _,_,o in slots))
+          five=combo_failures[5]; ff=Counter(k for day,fs in five.values() for k in fs); missed_games=Counter(game_map[k] for day,fs in five.values() for k in fs)
+          pair_overlap=Counter(len(a[1]&b[1]) for a,b in combinations(five.values(),2))
+          same_failure_set=Counter(frozenset(fs) for d,fs in five.values())
+          conflict=sum(len(v)!=1 for v in outcomes[5].values())
+          emit('five',len(five),len(exposures[5]),len(set(game_map[k] for k in exposures[5])),len(ff),len(missed_games),
+               sum(ff.values()),sum(v>1 for v in ff.values()),sum(any(ff[k]>1 for k in fs) for d,fs in five.values()),
+               dict(sorted(Counter(len(fs) for d,fs in five.values()).items())),pair_overlap,conflict)
+          emit('failed_leg_frequency',Counter(ff.values()))
+          emit('identical_failure_sets',len(same_failure_set),sorted(same_failure_set.values(),reverse=True)[:15],
+               sum(v for v in same_failure_set.values() if v>1))
+          top=ff.most_common()
+          for count in (1,3,5):
+              selected=set(k for k,v in top[:count])
+              emit('top_failure_overlap',count,[v for _,v in top[:count]],sum(bool(selected&fs) for d,fs in five.values()))
+          for d in sorted({d for d,_ in five.values()}):
+              day=[v for dd,v in five.values() if dd==d]; k=set.union(*day)
+              emit('five_date',d,len(day),len(k),len({game_map[x] for x in k}),dict(sorted(Counter(len(v) for v in day).items())))
+          emit('five_complete',len(items))
+          
+          # Replay the production pre-freshness filters and the production freshness helper with saved inputs only.
+          import ast, hashlib, re
+          from decimal import Decimal
+          import numpy as np
+          import pandas as pd
+          from pathlib import Path
+          source=ast.parse(Path('app.py').read_text())
+          functions=defaultdict(list)
+          for node in source.body:
+              if isinstance(node,ast.FunctionDef):functions[node.name].append(node)
+          needed=('json_safe','encode','identity','utc_timestamp','market_signature','unique_forecasts','forecast_index',
+                  'saved_prediction','combo_clock','slate_day','today_pregame','saved_forecast_records','market_columns',
+                  'fantasy_weights','line_freshness','combo_rules_version','combo_pool')
+          SLATE_TIMEZONE='America/Los_Angeles'
+          for fname in needed:
+              if fname=='market_columns':
+                  exec(compile(ast.Module(body=[functions[fname][0]],type_ignores=[]),'app.py','exec'))
+                  _base_market_columns=market_columns
+              if fname=='combo_pool':
+                  node=functions[fname][-1]
+                  loop=next(n for n in node.body if isinstance(n,ast.For))
+                  last=next(i for i,n in enumerate(loop.body) if isinstance(n,ast.If) and 'line_freshness' in ast.unparse(n.test))
+                  loop.body=loop.body[:last+1]
+                  idx=node.body.index(loop)
+                  node.body=node.body[:idx+1]+ast.parse('return excluded').body
+              node=functions[fname][-1]
+              exec(compile(ast.fix_missing_locations(ast.Module(body=[node],type_ignores=[])),'app.py','exec'))
+          
+          target=stamp('2026-12-19T00:31:57.716528+00:00')
+          def one(ns,key):
+              result=read('SELECT payload,updated FROM sports_records WHERE namespace=? AND key=?',[ns,key])
+              return (json.loads(result[0][0]),result[0][1]) if result else ({},None)
+          snapshot,_=one('combo_suggestions','2026-12-18:standard')
+          research,_=one('combo_suggestions','2026-12-18:standard:research')
+          target_saved=stamp(snapshot['created_at'])==target
+          emit('snapshots',snapshot.get('created_at'),snapshot.get('excluded'),snapshot.get('input_version'),research.get('created_at'),research.get('eligible_players'))
+          m=read("""SELECT updated,json_extract(payload,'$.v4_scan_at'),json_extract(payload,'$._side_metadata_revision'),
+          json_array_length(payload,'$.v4_rows') FROM sports_records WHERE namespace='board' AND key='board'""",[])
+          emit('board_meta',m)
+          def optional_after(v):
+              try:return stamp(v)>target
+              except (ValueError,TypeError):return False
+          checks={}
+          check_updated=0
+          for k,p,upd in read("SELECT key,payload,updated FROM sports_records WHERE namespace='odds_refresh'",[]):
+              x=json.loads(p)
+              if optional_after(x.get('attempted_at')) or optional_after(upd):check_updated+=1;continue
+              checks[k]=x
+          news,news_updated=one('injury_news','live')
+          emit('mutable_metadata',len(checks),check_updated,news_updated)
+          combo_time=pd.Timestamp(target)
+          day=pd.Timestamp('2026-12-18',tz=SLATE_TIMEZONE)
+          lower=day.tz_convert('UTC').isoformat(); upper=(day+pd.DateOffset(days=1)).tz_convert('UTC').isoformat()
+          fc=[]
+          for key,payload in scan("""SELECT key,json_object('id',json_extract(payload,'$.id'),'created_at',json_extract(payload,'$.created_at'),
+          'event_id',json_extract(payload,'$.event_id'),'card',json_remove(json_extract(payload,'$.card'),'$.Sportsbook Quotes','$.Portrait'))
+          FROM sports_records WHERE namespace='forecast' AND key>?
+          AND json_extract(payload,'$.card."Start (UTC)"')>= '"""+lower+"""'
+          AND json_extract(payload,'$.card."Start (UTC)"')< '"""+upper+"""' ORDER BY key LIMIT 100""",100):
+              f=json.loads(payload)
+              if optional_after(f.get('created_at')):continue
+              fc.append((key,f))
+          cards=[]
+          # Each provider board row must be retained for counts, even when duplicated.
+          for _,payload in scan("""SELECT printf('%08d',j.key),json_remove(j.value,'$.Sportsbook Quotes','$.Portrait')
+          FROM sports_records b,json_each(b.payload,'$.v4_rows') j
+          WHERE b.namespace='board' AND b.key='board' AND printf('%08d',j.key)>?
+          AND lower(json_extract(j.value,'$.Platform'))='prizepicks'
+          AND lower(json_extract(j.value,'$."Line Type"')) IN ('standard','regular')
+          AND json_extract(j.value,'$."Start (UTC)"')>= '"""+lower+"""'
+          AND json_extract(j.value,'$."Start (UTC)"')< '"""+upper+"""'
+          ORDER BY printf('%08d',j.key) LIMIT 100""",100):
+              cards.append(json.loads(payload))
+          class ReadOnly:
+              def get(self,ns,key):
+                  if ns=='board' and key=='board':return {'v4_rows':cards}
+                  if ns=='injury_news' and key=='live':return news
+                  return {}
+              def items(self,ns):
+                  if ns=='odds_refresh':return list(checks.items())
+                  raise ValueError('Unexpected namespace')
+              def slate_forecast_items(self,d):return fc
+          raw_freshness=line_freshness
+          reasons=Counter(); near=Counter(); reached=Counter()
+          def line_freshness(c,ref,rc):
+              result,detail=raw_freshness(c,ref,rc)
+              lead=(utc_timestamp(c.get('Start (UTC)'))-ref).total_seconds()
+              mode='within_1h' if lead<=3600 else 'over_1h'
+              reached['all']+=1
+              if result:reason='passed_freshness'
+              elif detail.startswith('Required'):reason='failed_newer_game_check'
+              elif detail.startswith('Native'):reason='newer_native_game_check'
+              elif detail.startswith('Quote capture time'):reason='missing_timestamp'
+              elif detail.startswith('Saved quote captured'):
+                  ts=utc_timestamp(c.get('Tier Fetched At') if c.get('Tier Source')=='prizepicksapi.com' else c.get('Odds checked (UTC)'))
+                  observed=utc_timestamp(c.get('Tier Observed At'))
+                  if c.get('Tier Source')=='prizepicksapi.com' and pd.notna(ts) and pd.notna(observed):ts=min(ts,observed)
+                  reason='future_timestamp' if ts>ref else ('over_30m_within_1h' if lead<=3600 else 'over_2h_over_1h')
+              else:reason='other'
+              reasons[reason]+=1
+              near[mode,reason]+=1
+              return result,detail
+          other=combo_pool(ReadOnly(),combo_time,tier_mode='standard',quote_mode='verified')
+          match=bool(m and target_saved and snapshot.get('input_version',[None]*10)[3]==m[0][1]
+                     and snapshot.get('input_version',[None]*10)[8]==m[0][2])
+          emit('replay',match,len(cards),len(fc),dict(reached),dict(reasons),[[*k,v] for k,v in sorted(near.items())],other)
+          emit('done',len(items))
+          PY
