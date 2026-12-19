@@ -1381,7 +1381,7 @@ def refresh_combo_health(wf, board=None, reference=None):
 
 
 def combo_save_standard_suggestions(store, current, quote_mode, *, forecast_lookup=None, include_mixed=False):
-    from standard_combo_portfolio import portfolio_id, save_portfolio
+    from standard_combo_portfolio import legs_key, portfolio_id, save_portfolio, slate_combo_budget
 
     day = slate_day(current)
     pool, excluded = combo_pool(
@@ -1413,7 +1413,10 @@ def combo_save_standard_suggestions(store, current, quote_mode, *, forecast_look
         if option < len(snapshots)
     ]
     saved, generated = save_portfolio(store, day, candidates, current.isoformat(), encode)
+    candidate_legs = {leg for combo in list(saved.values()) + candidates for leg in legs_key(combo)}
     suggestions = {
+        'slate_budget': slate_combo_budget(len(candidate_legs)),
+        'distinct_candidate_legs': len(candidate_legs),
         'created_at': current.isoformat(), 'day': day, 'eligible_players': len(pool),
         'excluded': excluded, 'sizes': {}, 'tier_mode': 'standard', 'quote_mode': quote_mode,
         'input_version': combo_inputs_version(store, current),
@@ -11196,8 +11199,9 @@ def import_daily_prizepicks_board(wf, board, ledger, day):
                 ledger['native_import']={'downloaded_records':len(downloaded),'imported_rows':count,
                     'pagination_complete':bool(saved_feed.get('pagination_complete')),
                     'source_status':saved_feed.get('source_status','unknown')}
-            except (ValueError, TypeError, KeyError):
+            except (ValueError, TypeError, KeyError) as error:
                 errors.append('Saved PrizePicks pages could not be matched to upcoming games; existing board retained.')
+                print('PRIZEPICKS_MATCH_FAILURE', type(error).__name__, 'records', len(downloaded), flush=True)
         wf.store.put('board', 'board', board)
     wf.store.put('automation',day,ledger)
     return board,errors
@@ -11322,12 +11326,31 @@ def newer_quote_rows(previous, incoming, family):
             (pd.notna(observed(card)) and observed(card)>=latest[family(card)])]
 
 
+def regular_capture_credit_status(store, reference):
+    from odds_fallback import saved_remaining_credits
+    from sportsbook_capture import credit_ceiling
+
+    remaining = saved_remaining_credits(store, setting('THE_ODDS_API_KEY',''), reference)
+    minimum = credit_ceiling(regular_capture_markets())
+    if remaining is not None and remaining < minimum:
+        return {
+            'capture_state': 'skipped_credit_limit',
+            'provider': 'The Odds API',
+            'credits_remaining': remaining,
+            'minimum_game_credits': minimum,
+        }
+    return {}
+
+
+def regular_capture_markets():
+    from odds_fallback import BOARD_MARKETS, FANTASY_MARKETS
+
+    return tuple(m for m in BOARD_MARKETS if m not in FANTASY_MARKETS and not m.endswith('_alternate'))
+
+
 def run_quota_fallback(wf, budget_seconds=1200):
-    from odds_fallback import download, BOARD_MARKETS, FANTASY_MARKETS, COVERAGE_VERSION, prune_unavailable_lines
-    regular_markets=tuple(
-        m for m in BOARD_MARKETS
-        if m not in FANTASY_MARKETS and not m.endswith('_alternate')
-    )
+    from odds_fallback import download, COVERAGE_VERSION, prune_unavailable_lines
+    regular_markets = regular_capture_markets()
     board_run_stage(wf.store,'importing')
     day=slate_day();board=wf.store.get('board','board') or {}
     saved_status=wf.store.get('source','the_odds_api_fallback_latest') or {}
@@ -11336,6 +11359,9 @@ def run_quota_fallback(wf, budget_seconds=1200):
         rows=[];status=dict(saved_status,http_requests=0,games_requested=0,reused_snapshot=True)
     else:
         rows,status=download(wf.store,setting('THE_ODDS_API_KEY',''),markets=regular_markets)
+    if status.get('state') == 'skipped_credit_limit':
+        board_run_stage(wf.store, 'skipped_credit_limit', False)
+        return {'capture_state': 'skipped_credit_limit', 'fallback': status}
     refreshed=[]
     quote_report={'http_requests':0,'events_updated':[],'errors':[],'state':'daily_cache_only'}
     status=dict(status,targeted_refresh=quote_report)
@@ -11426,7 +11452,12 @@ def automatic_board_run_with_fallback(wf, refresh=True, budget_seconds=1200):
 
 def daily_cached_board_run(wf, budget_seconds=None, capture_due=True):
     from daily_capture import claim_capture, close_capture
+    if not capture_due:
+        return {'capture_state': 'not_due'}
     day=slate_day();store=wf.store
+    credit_status = regular_capture_credit_status(store, pd.Timestamp.now(tz='UTC'))
+    if credit_status:
+        return credit_status
     store.put('board_capture_policy','enabled',True)
     ledger=store.get('automation',day) or {}
     board=store.get('board','board') or {}
@@ -11435,7 +11466,7 @@ def daily_cached_board_run(wf, budget_seconds=None, capture_due=True):
     if ledger.get('last_run') and board.get('v4_rows') and pd.notna(stamp) and slate_day(stamp)==day:
         store.put('board_capture_policy','enabled',True)
         close_capture(store,day,now())
-    if not capture_due or not claim_capture(store,day,now()):
+    if not claim_capture(store,day,now()):
         # Interrupted imports remain closed, even if no finish was recorded.
         if store.get('daily_board_capture',day):close_capture(store,day,now())
         refresh_combo_health(wf,board)
@@ -11569,13 +11600,22 @@ if '--auto-board' in sys.argv:
                   'earliest_start_pt',earliest_start_pt,
                   'capture_due',bool(explicit_refresh),
                   'capture_state',capture_state,flush=True)
-        before_scan = (workflow_store.get('board','board') or {}).get('v4_scan_at')
-        report = daily_cached_board_run(workflow,capture_due=explicit_refresh or not scheduled)
-        after_scan = (workflow_store.get('board','board') or {}).get('v4_scan_at')
+        capture_due = explicit_refresh or not scheduled
+        if capture_due:
+            before_scan = (workflow_store.get('board','board') or {}).get('v4_scan_at')
+            report = daily_cached_board_run(workflow)
+            after_scan = (workflow_store.get('board','board') or {}).get('v4_scan_at')
+        else:
+            before_scan = after_scan = None
+            report = {'capture_state': 'not_due'}
+        skipped = report.get('capture_state') in ('not_due', 'skipped_credit_limit')
         if os.getenv('GITHUB_OUTPUT'):
             with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
                 output.write('new_board=' + str(bool(after_scan and after_scan != before_scan)).lower() + '\n')
+                output.write('capture_skipped=' + str(skipped).lower() + '\n')
         print(encode(report))
+        if report.get('capture_state') == 'skipped_credit_limit':
+            print('::warning::The Odds API free quota cannot fund a regular-props capture. Board generation skipped.', flush=True)
         coverage = report.get('coverage') or {}
         if report.get('feed_partial') or report.get('fantasy_partial'):
             print('::warning::Provider feed is incomplete. A successful worker run does not confirm full slate coverage.', flush=True)

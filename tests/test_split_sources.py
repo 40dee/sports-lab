@@ -9,14 +9,13 @@ import odds_fallback
 TREE=ast.parse(Path('app.py').read_text())
 class SplitSourcesTests(unittest.TestCase):
     def test_regular_request_has_no_fantasy_markets(self):
-        node=next(n for n in TREE.body if isinstance(n,ast.FunctionDef) and n.name=='run_quota_fallback')
-        assignment=next(n for n in node.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='regular_markets' for t in n.targets))
-        env={'BOARD_MARKETS':odds_fallback.BOARD_MARKETS,'FANTASY_MARKETS':odds_fallback.FANTASY_MARKETS}
-        exec(compile(ast.Module(body=[assignment],type_ignores=[]),'app.py','exec'),env)
-        self.assertTrue(env['regular_markets'])
-        self.assertFalse(set(env['regular_markets']) & set(odds_fallback.FANTASY_MARKETS))
-        self.assertEqual(len(env['regular_markets']),5)
-        self.assertFalse(any(m.endswith('_alternate') for m in env['regular_markets']))
+        node=next(n for n in TREE.body if isinstance(n,ast.FunctionDef) and n.name=='regular_capture_markets')
+        env={}
+        exec(compile(ast.Module(body=[node],type_ignores=[]),'app.py','exec'),env)
+        markets=env['regular_capture_markets']()
+        self.assertFalse(set(markets) & set(odds_fallback.FANTASY_MARKETS))
+        self.assertEqual(len(markets),5)
+        self.assertFalse(any(m.endswith('_alternate') for m in markets))
 
     def test_native_capture_requests_only_nba_fantasy_score(self):
         node=next(n for n in TREE.body if isinstance(n,ast.FunctionDef) and n.name=='import_daily_prizepicks_board')
