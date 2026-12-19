@@ -19,7 +19,7 @@ class BoardCompletionTests(unittest.TestCase):
         self.assertFalse(fixture.env['combo_board_ready'](store,fixture.REF)[0])
 
     def test_pending_game_does_not_enter_combos_or_hold_other_games(self):
-        store=fixture.populated(6)
+        store=fixture.populated(18)
         missing=[k for k,v in store.items('forecast') if v['event_id']=='0']
         for key in missing:del store.records['forecast',key]
         store.put('board_run','2026-11-09',{'stage':'finished','import_complete':False})
@@ -98,7 +98,7 @@ class BoardCompletionTests(unittest.TestCase):
         st.info.assert_not_called()
 
     def test_board_worker_builds_only_standard_combos(self):
-        store=fixture.populated(6);board=store.get('board','board')
+        store=fixture.populated(18);board=store.get('board','board')
         for card in list(board['v4_rows']):
             original=store.get('forecast',fixture.env['identity'](card))
             for tier,line in [('Goblin',10.5),('Demon',30.5)]:
