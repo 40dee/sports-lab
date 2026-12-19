@@ -46,12 +46,22 @@ class DailyWorkerTests(unittest.TestCase):
         env={'slate_day':lambda *args:day,'now':lambda:stamp,'pd':pd,
              'utc_timestamp':lambda v:pd.to_datetime(v,utc=True,errors='coerce'),
              'odds_account_snapshot':Mock(side_effect=ValueError('No account')),
+             'regular_capture_credit_status':Mock(return_value={}),
              'automatic_board_run_with_fallback':provider,
              'prepare_saved_board':Mock(return_value={'ready':1}),
              'board_coverage':Mock(return_value={'ready':1}),'update_combos':Mock(return_value={}),
              'refresh_combo_health':Mock(return_value={})}
         exec(compile(ast.Module(body=[node],type_ignores=[]),'app.py','exec'),env)
         store=Store();wf=SimpleNamespace(store=store)
+        self.assertEqual(env['daily_cached_board_run'](wf,capture_due=False),{'capture_state':'not_due'})
+        env['regular_capture_credit_status'].assert_not_called()
+        env['prepare_saved_board'].assert_not_called()
+        self.assertIsNone(store.get('daily_board_capture',day))
+        env['regular_capture_credit_status'].return_value = {'capture_state':'skipped_credit_limit'}
+        self.assertEqual(env['daily_cached_board_run'](wf), {'capture_state':'skipped_credit_limit'})
+        self.assertIsNone(store.get('daily_board_capture',day))
+        provider.assert_not_called()
+        env['regular_capture_credit_status'].return_value = {}
         self.assertEqual(env['daily_cached_board_run'](wf),{'capture':'done'})
         env['daily_cached_board_run'](wf);provider.assert_called_once()
         self.assertEqual(store.get('daily_board_capture',day)['state'],'closed')
