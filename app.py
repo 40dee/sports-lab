@@ -1067,11 +1067,11 @@ def combo_edge_pair_allowed(a, b):
             and combo_stat_key(a['card']) != combo_stat_key(b['card']))
 
 
-def combo_pool(store, reference=None, tier_mode="mixed", quote_mode="verified"):
+def combo_pool(store, reference=None, tier_mode="mixed", quote_mode="verified", *, forecast_lookup=None):
     current = combo_clock(reference)
     board = store.get('board', 'board') or {}
     health = (store.get('health', slate_day(current)) or {}).get('players') or {}
-    index = forecast_index(saved_forecast_records(store,current))
+    index = forecast_lookup if forecast_lookup is not None else forecast_index(saved_forecast_records(store,current))
     line_checks=dict(store.items('odds_refresh'))
     ranking_context={'version':combo_rules_version(),'basis':'Product of saved leg probabilities'}
     from injury_news import card_news_key, live_status_for, read_live_posts
@@ -1228,7 +1228,7 @@ def combo_player_exposure(store, tier_mode, quote_mode, size, reference=None):
     return counts
 
 
-def combo_candidates(pool, size, policy, exposure=None, *, tier_mode="mixed"):
+def combo_candidates(pool, size, policy, exposure=None, *, tier_mode="mixed", option_count=3):
     import heapq
     if tier_mode not in ('standard', 'mixed', 'goblin', 'demon'):
         raise ValueError('Unknown combo tier mode')
@@ -1246,7 +1246,7 @@ def combo_candidates(pool, size, policy, exposure=None, *, tier_mode="mixed"):
     def rank(indexes):
         if indexes not in ranks:ranks[indexes]=(-combo_rank([pool[j] for j in indexes],policy),indexes)
         return ranks[indexes]
-    for option in range(3):
+    for option in range(option_count):
         counts=dict(exposure)
         for old in selected:
             for j in old:
@@ -1359,7 +1359,7 @@ def combo_inputs_version(store, reference=None):
     health=store.get('health',slate_day(current)) or {}
     prep=store.get('preparation','last') or {}
     return [combo_rules_version(),store.get('combo_ranking','mode','original'),(store.get('pick_reliability_evaluation','latest') or {}).get('input_digest'),board.get('v4_scan_at'),health.get('checked_at'),prep.get('updated_at') or prep.get('run_at'),
-            prep.get('ready'),int(current.timestamp()//300),board.get('_side_metadata_revision'),combo_selection_revision()]
+            prep.get('ready'),int(current.timestamp()//300),board.get('_side_metadata_revision'),'standard-portfolio-v1',combo_selection_revision()]
 
 
 def refresh_combo_health(wf, board=None, reference=None):
@@ -1378,29 +1378,75 @@ def refresh_combo_health(wf, board=None, reference=None):
     return health
 
 
+def combo_save_standard_suggestions(store, current, quote_mode, *, forecast_lookup=None, include_mixed=False):
+    from standard_combo_portfolio import portfolio_id, save_portfolio
+
+    day = slate_day(current)
+    pool, excluded = combo_pool(
+        store, current, tier_mode='standard', quote_mode=quote_mode, forecast_lookup=forecast_lookup,
+    )
+    policies_by_size, active_by_size = {}, {}
+    for size in range(6, 1, -1):
+        model = store.get('combo_model', str(size)) or {}
+        active = model.get('policy', 'balanced-v1')
+        if active not in COMBO_POLICIES:
+            active = 'balanced-v1'
+        active_by_size[size] = active
+        policies_by_size[size] = {}
+        exposure = combo_player_exposure(store, 'standard', quote_mode, size, current)
+        for policy in (active,) + tuple(p for p in COMBO_POLICIES if p != active):
+            options = combo_candidates(pool, size, policy, exposure, tier_mode='standard', option_count=6)
+            snapshots = [combo_snapshot(legs, policy, current) for legs in options]
+            for combo in snapshots:
+                combo['quote_mode'] = quote_mode
+            policies_by_size[size][policy] = snapshots
+
+    # Give each size and policy a chance before considering their later options.
+    candidates = [
+        snapshots[option]
+        for option in range(6)
+        for policies in policies_by_size.values()
+        for snapshots in policies.values()
+        if option < len(snapshots)
+    ]
+    saved, generated = save_portfolio(store, day, candidates, current.isoformat(), encode)
+    suggestions = {
+        'created_at': current.isoformat(), 'day': day, 'eligible_players': len(pool),
+        'excluded': excluded, 'sizes': {}, 'tier_mode': 'standard', 'quote_mode': quote_mode,
+        'input_version': combo_inputs_version(store, current),
+    }
+    for size, policies in policies_by_size.items():
+        keys_by_policy = {
+            policy: [key for combo in snapshots if (key := portfolio_id(combo)) in saved][:3]
+            for policy, snapshots in policies.items()
+        }
+        suggestions['sizes'][str(size)] = keys_by_policy[active_by_size[size]]
+        if include_mixed and quote_mode == 'verified' and all(len(keys) == 3 for keys in keys_by_policy.values()):
+            store.put('combo_cohort', day + ':' + str(size), {
+                'day': day, 'size': size, 'created_at': current.isoformat(), 'policies': keys_by_policy,
+            }, immutable=True)
+    suffix = ':research' if quote_mode == 'research' else ''
+    store.put('combo_suggestions', day + ':standard' + suffix, suggestions)
+    if include_mixed:
+        store.put('combo_suggestions', day + suffix, dict(suggestions, tier_mode='mixed'))
+    return suggestions, generated
+
+
 def combo_research_suggestions(store, tier_mode, size, reference=None):
-    """Build only the requested paper view; never spend odds credits or alter live suggestions."""
-    if tier_mode not in ('standard','goblin','demon','mixed') or size not in range(2,7):
+    """Build paper suggestions from saved inputs without paying for quotes."""
+    if tier_mode not in ('standard', 'mixed', 'goblin', 'demon') or size not in range(2, 7):
         raise ValueError('Choose a supported combo tier and 2–6 players.')
-    current=combo_clock(reference)
-    pool,excluded=combo_pool(store,current,tier_mode=tier_mode,quote_mode='research')
-    key=slate_day(current)+(':'+tier_mode if tier_mode!='mixed' else '')+':research'
-    prior=store.get('combo_suggestions',key) or {}
-    sizes=dict(prior.get('sizes') or {}) if prior.get('input_version')==combo_inputs_version(store,current) else {}
-    policy=(store.get('combo_model',str(size)) or {}).get('policy','balanced-v1')
-    if policy not in COMBO_POLICIES:policy='balanced-v1'
-    keys=[]
-    for legs in combo_candidates(pool,size,policy,combo_player_exposure(store,tier_mode,'research',size,current),tier_mode=tier_mode):
-        combo=combo_snapshot(legs,policy,current)
-        combo['quote_mode']='research'
-        store.put('combo',combo['id'],combo,immutable=True)
-        keys.append(combo['id'])
-    sizes[str(size)]=keys
-    snapshot={'created_at':current.isoformat(),'day':slate_day(current),'eligible_players':len(pool),
-              'excluded':excluded,'sizes':sizes,'tier_mode':tier_mode,'quote_mode':'research',
-              'input_version':combo_inputs_version(store,current)}
-    store.put('combo_suggestions',key,snapshot)
-    return snapshot
+    current = combo_clock(reference)
+    if tier_mode not in ('standard', 'mixed'):
+        pool, excluded = combo_pool(store, current, tier_mode=tier_mode, quote_mode='research')
+        return {'created_at': current.isoformat(), 'day': slate_day(current),
+                'eligible_players': len(pool), 'excluded': excluded, 'sizes': {str(size): []},
+                'tier_mode': tier_mode, 'quote_mode': 'research',
+                'input_version': combo_inputs_version(store, current)}
+    suggestions, _ = combo_save_standard_suggestions(
+        store, current, 'research', include_mixed=tier_mode == 'mixed',
+    )
+    return suggestions if tier_mode == 'standard' else dict(suggestions, tier_mode='mixed')
 
 
 def combo_live_check(store, combo, reference=None):
@@ -1689,28 +1735,7 @@ def update_combos(store, generate=False, reference=None, quote_mode="verified"):
         allowed,held_reason=combo_board_ready(store,current)
         generate=allowed
     if generate:
-        for tier_mode in ('mixed','standard'):
-            pool, excluded=combo_pool(store,current,tier_mode=tier_mode,quote_mode=quote_mode)
-            suggestions={'created_at':current.isoformat(),'day':slate_day(current),
-                         'eligible_players':len(pool),'excluded':excluded,'sizes':{},'tier_mode':tier_mode,'quote_mode':quote_mode,
-                         'input_version':combo_inputs_version(store,current)}
-            for size in range(2,7):
-                models=store.get('combo_model',str(size)) or {'policy':'balanced-v1'}
-                policies={}
-                for policy in COMBO_POLICIES:
-                    snapshots=[combo_snapshot(legs,policy,current) for legs in combo_candidates(pool,size,policy,combo_player_exposure(store,tier_mode,quote_mode,size,current),tier_mode=tier_mode)]
-                    for snapshot in snapshots:
-                        store.put('combo',snapshot['id'],snapshot,immutable=True)
-                        generated+=1
-                    policies[policy]=[s['id'] for s in snapshots]
-                suggestions['sizes'][str(size)]=policies[models['policy']]
-                # Subsequent sizes must see this pass's selections, not only the prior pass.
-                store.put('combo_suggestions',slate_day(current)+(':'+tier_mode if tier_mode!='mixed' else '')+(':research' if quote_mode=='research' else ''),suggestions)
-                # First complete paired daily cohort is frozen, never cherry-picked later.
-                if quote_mode=='verified' and tier_mode=='mixed' and all(len(v)==3 for v in policies.values()):
-                    store.put('combo_cohort',slate_day(current)+':'+str(size),
-                        {'day':slate_day(current),'size':size,'created_at':current.isoformat(),'policies':policies},immutable=True)
-            store.put('combo_suggestions',slate_day(current)+(':'+tier_mode if tier_mode!='mixed' else '')+(':research' if quote_mode=='research' else ''),suggestions)
+        _, generated = combo_save_standard_suggestions(store, current, quote_mode, include_mixed=True)
     grades=dict(store.items('grade'))
     prior=dict(store.items('combo_grade'))
     for key,combo in store.items('combo'):
@@ -4513,7 +4538,7 @@ def calculation_failure_details(error):
             'location': (frame.name + ':' + str(frame.lineno)) if frame else 'Unavailable'}
 
 
-def prepare_saved_board(wf, board, budget_seconds=20, max_picks=6, clock=time.monotonic):
+def prepare_saved_board(wf, board, budget_seconds=20, max_picks=6, clock=time.monotonic, *, early_verified=False):
     """Saved-data calculation; None budgets drain the board without timed handoffs."""
     import copy
     board = board if isinstance(board, dict) else {}
@@ -4575,10 +4600,31 @@ def prepare_saved_board(wf, board, budget_seconds=20, max_picks=6, clock=time.mo
                 shared_cache, (_name, encode(args)), lambda: _fn(*args))
     history = engine['fetch_player_history']
     wf.e['fetch_player_history'] = lambda *args: reuse(history_cache, args, lambda: history(*args))
+    next_verified_check = began
+    previous_verified_ready = -1
+
+    def build_ready_verified():
+        nonlocal next_verified_check, previous_verified_ready
+        if not early_verified or ready_count == 0 or ready_count == previous_verified_ready:
+            return
+        if clock() < next_verified_check:
+            return
+        next_verified_check = clock() + 30
+        previous_verified_ready = ready_count
+        # Use the in-progress lookup and the same live quote/roster gates as the
+        # end-of-pass build. This checkpoint makes no provider requests.
+        try:
+            current = combo_clock()
+            prepared_lookup = forecast_index(wf._preparation_existing)
+            combo_save_standard_suggestions(wf.store, current, 'verified', forecast_lookup=prepared_lookup, include_mixed=True)
+        except Exception as error:
+            print('EARLY_VERIFIED_COMBO_BUILD', type(error).__name__, flush=True)
+
     repeated_failures={}
     player_wide_failures={'Player is listed out or suspended; no playable projection.',
         'At least 3 current-season appearances are needed.'}
     try:
+        build_ready_verified()
         for card in sorted(rows, key=lambda c: (str(c.get('Start (UTC)')),str(c.get('Player')))):
             key = identity(card)
             if saved_prediction(index, card):
@@ -4625,6 +4671,7 @@ def prepare_saved_board(wf, board, budget_seconds=20, max_picks=6, clock=time.mo
             states[key] = state
             wf.store.put('calculation_status', key, state)
             report['attempted'] += 1
+            build_ready_verified()
             if report['attempted']==1 or report['attempted'] % 5 == 0 or clock()-last_progress>=3:
                 report['ready'] = ready_count
                 report['unavailable']=len(unavailable_keys)
@@ -11240,7 +11287,7 @@ def automatic_board_run(wf, refresh=True, budget_seconds=1200):
     health=refresh_board_health(wf, board)
     ledger['targeted_checks']=[]  # Paid lines stay frozen for the Pacific day.
     ledger['odds_requests']=wf.store.get('request_budget',day+':oddspapi',ledger.get('odds_requests',0))
-    report = prepare_saved_board(wf, board, budget_seconds=budget_seconds, max_picks=None)
+    report = prepare_saved_board(wf, board, budget_seconds=budget_seconds, max_picks=None, early_verified=True)
     board_run_stage(wf.store,'finished')
     ledger['combos'] = update_combos(wf.store, generate=True)
     ledger['coverage'] = board_coverage(wf, board)
@@ -11353,7 +11400,7 @@ def run_quota_fallback(wf, budget_seconds=1200):
         health['players']={**(health_before.get('players') or {}),**health['players']}
         wf.store.put('health',day,health)
         ledger['player_health']={k:v for k,v in health.items() if k!='players'}
-        preparation=prepare_saved_board(wf,{'v4_rows':current_rows},budget_seconds=budget_seconds,max_picks=None)
+        preparation=prepare_saved_board(wf,{'v4_rows':current_rows},budget_seconds=budget_seconds,max_picks=None,early_verified=True)
         board=wf.store.get('board','board') or board
         board_run_stage(wf.store,'finished')
         combos=update_combos(wf.store,generate=True)
@@ -11389,7 +11436,7 @@ def daily_cached_board_run(wf, budget_seconds=None, capture_due=True):
         # Interrupted imports remain closed, even if no finish was recorded.
         if store.get('daily_board_capture',day):close_capture(store,day,now())
         refresh_combo_health(wf,board)
-        report=prepare_saved_board(wf,board,budget_seconds=budget_seconds,max_picks=None)
+        report=prepare_saved_board(wf,board,budget_seconds=budget_seconds,max_picks=None,early_verified=True)
         refresh_combo_health(wf,board)
         combo_report=update_combos(store,generate=True)
         research_report=update_combos(store,generate=True,quote_mode='research')
@@ -13316,6 +13363,7 @@ def _resume_grading_fragment():
         st.rerun()
 
 _resume_grading_fragment()
+
 
 
 
