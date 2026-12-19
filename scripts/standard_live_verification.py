@@ -1,6 +1,7 @@
 import ast
 from collections import Counter
 from datetime import datetime
+import hashlib
 from hashlib import sha256
 import json
 import os
@@ -54,7 +55,7 @@ def bind(node):
     exec(compile(ast.Module(body=[node],type_ignores=[]),'app.py','exec'),globals())
 
 for node in tree.body:
-    if isinstance(node,ast.FunctionDef) and node.name in ('utc_timestamp','identity','unique_forecasts','market_signature','market_columns','fantasy_weights'):
+    if isinstance(node,ast.FunctionDef) and node.name in ('utc_timestamp','json_safe','encode','identity','unique_forecasts','market_signature','market_columns','fantasy_weights'):
         if node.name=='market_columns' and 'market_columns' in globals():
             _base_market_columns=market_columns
         bind(node)
