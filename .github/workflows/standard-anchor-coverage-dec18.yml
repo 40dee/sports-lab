@@ -1,0 +1,324 @@
+name: Standard Pinnacle coverage and legacy probability audit
+on:
+  push:
+    branches: [research/standard-anchor-coverage-dec18]
+    paths: ['.github/workflows/standard-anchor-coverage-dec18.yml']
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Audit frozen legs and stored quote history using SELECT only
+        env:
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          from collections import Counter, defaultdict
+          from math import isclose, isfinite, prod
+          from statistics import mean
+          import json, os, re, urllib.request
+          
+          url = os.environ['TURSO_DATABASE_URL'].replace('libsql://', 'https://', 1).rstrip('/') + '/v2/pipeline'
+          headers = {'Authorization': 'Bearer ' + os.environ['TURSO_AUTH_TOKEN'], 'Content-Type': 'application/json'}
+          def read(sql, args):
+              request = {'requests': [{'type': 'execute', 'stmt': {'sql': sql, 'args': [
+                  {'type': 'text', 'value': arg} for arg in args]}}, {'type': 'close'}]}
+              req = urllib.request.Request(url, data=json.dumps(request).encode(), headers=headers)
+              with urllib.request.urlopen(req, timeout=90) as res:
+                  answer = json.load(res)['results'][0]
+              if answer['type'] != 'ok':
+                  raise RuntimeError(answer.get('error', {}).get('message', 'SELECT failed'))
+              return [[v.get('value') for v in row] for row in answer['response']['result']['rows']]
+          def emit(name, *values):
+              print('AUDIT', name, json.dumps(values, separators=(',', ':')), flush=True)
+          def prob(value):
+              try: p = float(value)
+              except (ValueError, TypeError): return None
+              return p if isfinite(p) and 0 <= p <= 1 else None
+          def eq(p, q):
+              return p is not None and q is not None and isclose(p, q, abs_tol=1e-9, rel_tol=0)
+          def clean(value):
+              return str(value or '').strip().lower()
+          def stat_of(leg):
+              card = leg['card']
+              for text in (card.get('Stat'), card.get('Stat Key'), leg.get('stat_group')):
+                  s = re.sub('[^a-z0-9+]', '', clean(text))
+                  if not s: continue
+                  if 'fantasy' in s: return 'Fantasy'
+                  if s in ('pra', 'pts+reb+ast', 'ast+pts+reb', 'points+rebounds+assists', 'ptsrebsasts', 'pointsreboundsassists', 'pointsreboundsassistscombo', 'playerpointsreboundsassists') or set(s.split('+')) == {'pts','reb','ast'}: return 'PRA'
+                  if s in ('3pm','fg3m','3ptm','threepointersmade','3pointersmade','3ptmade','3pointsmade','threepointers','3pointers','playerthrees','player3pointersmade','threes'): return '3PM'
+                  if s in ('pts','points','playerpoints'): return 'PTS'
+                  if s in ('reb','rebounds','playerrebounds'): return 'REB'
+                  if s in ('ast','assists','playerassists'): return 'AST'
+              return 'Other'
+          def leg_key(leg, stat):
+              c = leg['card']
+              event = leg.get('event_id') or c.get('Event ID') or c.get('Game ID')
+              player = leg.get('player_id') or c.get('Player ID') or c.get('Player')
+              try: line = float(c.get('Line'))
+              except (TypeError, ValueError): line = None
+              if event and player and stat and line is not None:
+                  return (str(event), str(player), clean(c.get('Stat Key')) or stat, line, clean(leg['direction']))
+              return ('forecast', leg.get('forecast_id'))
+          
+          query = """SELECT c.key,c.payload,g.payload FROM sports_records c
+          JOIN sports_records g ON g.namespace='combo_grade' AND c.key=g.key
+          WHERE c.namespace='combo' AND c.key>? AND c.key NOT LIKE 'dashboard:%'
+          AND json_extract(g.payload,'$.state') IN ('ALL_HIT','MISSED')
+          AND json_extract(c.payload,'$.day') BETWEEN '2026-11-23' AND '2026-12-17'
+          ORDER BY c.key LIMIT 100"""
+          entries = []
+          required = set()
+          cursor = ''
+          while True:
+              page = read(query, [cursor])
+              for cursor, payload, grade_payload in page:
+                  c, g = json.loads(payload), json.loads(grade_payload)
+                  legs = c.get('legs') or []
+                  if not 2 <= len(legs) <= 6: continue
+                  if any(clean(leg.get('card', {}).get('Line Type')) not in ('standard','regular')
+                         or clean(leg.get('direction')) not in ('more','less') for leg in legs): continue
+                  outcomes = {leg['forecast_id']: leg.get('outcome') for leg in g.get('legs', [])}
+                  required.update(leg['forecast_id'] for leg in legs)
+                  entries.append((cursor,c,g,outcomes))
+              if len(page) < 100: break
+          emit('cohort', len(entries), len(required))
+          
+          forecasts = {}
+          snapshots = {}
+          ids = sorted(required)
+          for i in range(0,len(ids),200):
+              part = ids[i:i+200]
+              fields = ('direction','forecast_model','raw_p_more','raw_p_less','p_more','p_less',
+                        'estimated_hit_probability','legacy_estimated_hit_probability','calibrated_probability')
+              select = ','.join("json_extract(payload,'$.result." + f + "')" for f in fields)
+              for key, snapshot, *values in read("SELECT key,json_object('card',json_extract(payload,'$.card'),'created_at',json_extract(payload,'$.created_at'),'market',json_extract(payload,'$.result.market')),"+select+" FROM sports_records WHERE namespace='forecast' AND key IN ("+
+                                      ','.join('?' for _ in part)+')',part):
+                  forecasts[key] = dict(zip(fields,values))
+                  snapshots[key] = json.loads(snapshot)
+          emit('forecasts_joined',len(forecasts),len(required))
+          
+          from datetime import datetime, timedelta
+          import unicodedata
+          from team_normalization import normalize_team
+          def stamp(s):
+              try: t = datetime.fromisoformat(str(s).replace('Z','+00:00'))
+              except ValueError: return None
+              return t if t.tzinfo else None
+          def num(x):
+              try: x=float(x)
+              except (ValueError,TypeError): return None
+              return x if isfinite(x) else None
+          def name(x):
+              s=str(x or '').strip()
+              if ',' in s:
+                  a,b=s.split(',',1); s=b+' '+a
+              return re.sub('[^a-z0-9]','',unicodedata.normalize('NFKD',s).encode('ascii','ignore').decode().lower())
+          def game(x):
+              teams=tuple(sorted(normalize_team(y) for y in str(x or '').split(' vs ')))
+              return teams if len(teams)==2 and all(teams) and teams[0]!=teams[1] else ()
+          def period(x):
+              return clean(x) in ('','result','fullgame','game','full','match')
+          def devig(over,under):
+              def implied(o):return 100/(o+100) if o>0 else -o/(100-o)
+              a,b=implied(over),implied(under)
+              lo,hi=0,500
+              for _ in range(64):
+                  k=(lo+hi)/2
+                  if a**k+b**k>1:lo=k
+                  else:hi=k
+              return (a**((lo+hi)/2),b**((lo+hi)/2))
+          markets={'player_points':'PTS','player_rebounds':'REB','player_assists':'AST','player_threes':'3PM',
+                   'player_points_rebounds_assists':'PRA','player_fantasy_points':'Fantasy'}
+          quote_index=defaultdict(set)
+          move_index=defaultdict(lambda: defaultdict(set))
+          archive_books=Counter()
+          archive_events=defaultdict(list)
+          archive_markets=defaultdict(list)
+          plain_names=defaultdict(set)
+          archsql="""SELECT key,json_object('fetched_at',json_extract(payload,'$.fetched_at'),
+          'game',json_extract(payload,'$.event.home_team')||' vs '||json_extract(payload,'$.event.away_team'),
+          'start',json_extract(payload,'$.event.commence_time'),'bookmakers',
+          json((SELECT json_group_array(json(b.value)) FROM json_each(payload,'$.event.bookmakers') b
+          WHERE json_extract(b.value,'$.key') IN ('pinnacle','prizepicks'))))
+          FROM sports_records WHERE namespace='source' AND key LIKE 'the_odds_api_game_v2:%' AND key>?
+          AND substr(json_extract(payload,'$.event.commence_time'),1,10) BETWEEN '2026-11-23' AND '2026-12-18'
+          ORDER BY key LIMIT 40"""
+          cursor=''
+          while True:
+              page=read(archsql,[cursor])
+              for cursor,payload in page:
+                  event=json.loads(payload); gm=game(event['game']); start=stamp(event['start']); cap=stamp(event['fetched_at'])
+                  if not gm or not start or not cap or not cap<start:continue
+                  archive_events[gm].append((start,cap,any(b['key']=='pinnacle' for b in event['bookmakers'] or [])))
+                  for book in event['bookmakers'] or []:
+                      archive_books[book['key']]+=1
+                      for market in book.get('markets') or []:
+                          mk=market.get('key','')
+                          stat=markets.get(mk.removesuffix('_alternate'))
+                          obs=stamp(market.get('last_update'))
+                          if stat and book['key']=='pinnacle':
+                              archive_markets[gm,stat].append((start,cap,obs))
+                              for o in market.get('outcomes') or []:
+                                  plain_names[gm,stat].add((start,cap,obs,str(o.get('description') or ''),num(o.get('point'))))
+                          if not stat or not obs or not -5<=(cap-obs).total_seconds()<=1800 or obs>=start:continue
+                          if book['key']=='prizepicks' and mk.endswith('_alternate'):continue
+                          picks=defaultdict(lambda: defaultdict(set))
+                          for o in market.get('outcomes') or []:
+                              player=name(o.get('description')); line=num(o.get('point')); price=num(o.get('price'))
+                              side=clean(o.get('name'))
+                              if not player or line is None or side not in ('over','under'):continue
+                              if book['key']=='prizepicks':
+                                  move_index[gm,player,stat][start,max(obs,cap)].add(line)
+                              elif price is not None and abs(price)>=100:
+                                  picks[player,line][side].add(price)
+                          for (player,line),sides in picks.items():
+                              if set(sides)=={'over','under'} and all(len(s)==1 for s in sides.values()):
+                                  quote_index[gm,player,stat].add((start,obs,cap,line,next(iter(sides['over'])),next(iter(sides['under'])),'archived_event'))
+              if len(page)<40:break
+          emit('archive_books',archive_books)
+          pairs=defaultdict(list)
+          for key,c,g,outcomes in entries:
+              for l in c['legs']:
+                  outcome=outcomes.get(l['forecast_id'])
+                  if outcome in ('WIN','LOSS'):
+                      pairs[leg_key(l,stat_of(l))].append((c.get('created_at',''),key,l,int(outcome=='WIN'),c.get('day','')))
+          def book_pair(b, start, cutoff, line):
+              obs=stamp(b.get('observed_at')); cap=stamp(b.get('captured_at'))
+              over=num(b.get('over_price')); under=num(b.get('under_price'))
+              if b.get('book')=='pinnacle' and obs and cap and max(obs,cap)<=cutoff and max(obs,cap)<start and -5<=(cap-obs).total_seconds()<=1800 and over is not None and under is not None and abs(over)>=100 and abs(under)>=100:
+                  return (start,obs,cap,line,over,under,'frozen_market')
+          def embedded(card, start, gm, player, stat):
+              out=defaultdict(lambda:defaultdict(set))
+              for q in card.get('Sportsbook Quotes') or []:
+                  if clean(q.get('Platform'))!='pinnacle' or game(q.get('Game'))!=gm or name(q.get('Player'))!=player or stat_of({'card':q})!=stat or not period(q.get('Period')):continue
+                  qstart=stamp(q.get('Start (UTC)')); obs=stamp(q.get('Odds checked (UTC)')); cap=stamp(q.get('Provider fetched at'))
+                  line=num(q.get('Line')); px=num(q.get('Odds')); side=clean(q.get('Direction'))
+                  if qstart and obs and cap and abs((qstart-start).total_seconds())<=900 and -5<=(cap-obs).total_seconds()<=1800 and line is not None and px is not None and abs(px)>=100 and side in ('more','less'):
+                      out[qstart,obs,cap,line,q.get('Market ID'),q.get('Fixture ID')][side].add(px)
+              return {(k[0],k[1],k[2],k[3],next(iter(s['more'])),next(iter(s['less'])),'frozen_card')
+                      for k,s in out.items() if set(s)=={'more','less'} and all(len(v)==1 for v in s.values())}
+          
+          
+          def band(p):
+              if eq(p,.60):return '=60'
+              if p>.60:return '>60'
+              if p<.50:return '<50'
+              return '<55' if p<.55 else '55-<60'
+          scores=defaultdict(lambda:defaultdict(list))
+          shapes=defaultdict(Counter)
+          for key,c,g,oset in entries:
+              rev=c.get('selection_revision') or c.get('rules_version') or 'unknown'
+              for l in c['legs']:
+                  o=oset.get(l['forecast_id'])
+                  if o not in ('WIN','LOSS'):continue
+                  y=int(o=='WIN'); f=forecasts.get(l['forecast_id']) or {}
+                  if (p:=prob(l.get('model_probability'))) is not None:
+                      scores['saved_model_probability'][band(p)].append((p,y))
+                  elif (p:=prob((l.get('proven_edge') or {}).get('calibrated_probability'))) is not None:
+                      scores['v1_saved_calibrated_probability'][band(p)].append((p,y))
+                  else:
+                      rank=num(l.get('score'))
+                      shapes[rev]['rank_score_'+str(rank)]+=1
+                      if rank is not None:scores['v5_ranking_score_diagnostic_only'][band(rank)].append((rank,y))
+                      est=prob(f.get('estimated_hit_probability'))
+                      if est is not None and clean(f.get('direction'))==clean(l.get('direction')):
+                          scores['v5_linked_forecast_estimate'][band(est)].append((est,y))
+                  if prob(l.get('model_probability')) is None:
+                      side=clean(l.get('direction')); q=prob(f.get('raw_p_'+side))
+                      if q is not None and clean(f.get('direction'))==side:
+                          scores['linked_raw_'+rev][band(q)].append((q,y))
+          for source,bands in sorted(scores.items()):
+              for b, records in sorted(bands.items()):
+                  emit('history',source,b,len(records),sum(y for _,y in records),round(mean(p for p,_ in records),6),
+                       round(mean((p-y)**2 for p,y in records),6))
+          for rev,counts in shapes.items():
+              emit('rank_shape',rev,len(counts),counts.most_common(8))
+          def fsuffix(s):
+              words=re.findall('[a-z0-9]+',unicodedata.normalize('NFKD',s or '').encode('ascii','ignore').decode().lower())
+              if words and words[-1] in ('jr','sr','ii','iii','iv','v'):words.pop()
+              return words
+          def fuzzy(a,b):
+              aa,bb=fsuffix(a),fsuffix(b)
+              return bool(aa and bb and (aa==bb or len(aa)>1 and len(bb)>1 and aa[1:]==bb[1:] and aa[0][0]==bb[0][0] and min(len(aa[0]),len(bb[0]))==1))
+          def date_slate(t):
+              from zoneinfo import ZoneInfo
+              return t.astimezone(ZoneInfo('America/Los_Angeles')).date().isoformat()
+          coverage=defaultdict(Counter); joined=defaultdict(list); engine=Counter(); timings=defaultdict(list)
+          for legkey,multi in pairs.items():
+              if len({v[3] for v in multi})!=1:continue
+              picked,ck,l,y,_=min(multi,key=lambda i:(i[0],i[1]))
+              p=prob(l.get('model_probability'))
+              if p is None or p<=.60 or eq(p,.60):continue
+              stat=stat_of(l); c=l['card']; f=snapshots.get(l['forecast_id']) or {}
+              fc=f.get('card') or {}; market=f.get('market') or {}; result=forecasts.get(l['forecast_id']) or {}
+              side=clean(l['direction']); raw=prob(result.get('raw_p_'+side)) if clean(result.get('direction'))==side else None
+              model=clean(result.get('forecast_model') or (l.get('proven_edge') or {}).get('model')) or 'unknown'
+              engine[(model,stat,'raw_available' if raw is not None else 'raw_missing')]+=1
+              pick=stamp(picked); cut=stamp(f.get('created_at') or l.get('forecast_created_at')); start=stamp(c.get('Start (UTC)'))
+              gm=game(c.get('Game')); player=name(c.get('Player')); line=num(c.get('Line'))
+              day=date_slate(start) if start else 'unknown'
+              cov=coverage[day,stat];cov['total']+=1
+              if not (start and pick and cut and gm and player and line is not None and cut<=pick<start and period(c.get('Period'))):
+                  cov['invalid_pick_identity_or_time']+=1;continue
+              q_all=set()
+              if stat!='Fantasy':
+                  q_all.update(quote_index.get((gm,player,stat),set()))
+                  q_all.update(embedded(c,start,gm,player,stat));q_all.update(embedded(fc,start,gm,player,stat))
+              frozen=(market.get('books') or [market])
+              if num(fc.get('Line'))==line and name(fc.get('Player'))==player and game(fc.get('Game'))==gm and period(fc.get('Period')) and stat_of({'card':fc})==stat:
+                  q_all.update(x for bk in frozen if (x:=book_pair(bk,start,cut,line)))
+              q={x for x in q_all if abs((x[0]-start).total_seconds())<=900 and max(x[1],x[2])<=pick and max(x[1],x[2])<start}
+              exact=[x for x in q if x[3]==line]
+              if exact:
+                  last=max(max(x[1],x[2]) for x in exact)
+                  candidates=[x for x in exact if max(x[1],x[2])==last]
+                  if len({x[4:6] for x in candidates})!=1:
+                      cov['ambiguous_same_line_prices']+=1;continue
+                  x=min(candidates,key=lambda x:x[6]);cov['same_line']+=1
+                  fair=devig(x[4],x[5])[side!='more']
+                  joined[day,stat].append((raw if raw is not None else p,fair,y,(pick-last).total_seconds()/60))
+                  continue
+              if q:cov['valid_different_line_only']+=1;continue
+              valid_event=lambda s,t: abs((s-start).total_seconds())<=900 and t<=pick and t<start
+              es=[b for s,t,b in archive_events.get(gm,[]) if valid_event(s,t)]
+              if not es:
+                  cov['no_timely_game_archive']+=1;continue
+              if not any(es):
+                  cov['game_archived_without_pinnacle']+=1;continue
+              ms=[(t,o) for s,t,o in archive_markets.get((gm,stat),[]) if valid_event(s,t)]
+              if not ms:
+                  cov['pinnacle_archived_without_stat']+=1;continue
+              if not any(o and max(t,o)<=pick and -5<=(t-o).total_seconds()<=1800 for t,o in ms):
+                  cov['stat_quote_timestamp_unusable']+=1;continue
+              names=[(n,ln) for s,t,o,n,ln in plain_names.get((gm,stat),[]) if valid_event(s,t) and o and max(o,t)<=pick and -5<=(t-o).total_seconds()<=1800]
+              if stat=='Fantasy':
+                  cov['fantasy_scoring_not_verified']+=1
+              elif any(name(n)==player for n,ln in names):
+                  cov['player_present_no_valid_two_way_pair']+=1
+              elif any(fuzzy(c.get('Player'),n) for n,ln in names):
+                  cov['plausible_alias_no_exact_match']+=1
+              else:cov['player_absent_from_stat']+=1
+          def anchor_summary(v):
+              return [len(v),sum(y for _,_,y,_ in v),
+                      round(mean(p for p,_,_,_ in v),6),round(mean(q for _,q,_,_ in v),6),
+                      round(mean((p-y)**2 for p,_,y,_ in v),6),round(mean((q-y)**2 for _,q,y,_ in v),6),
+                      round(mean(age for _,_,_,age in v),3)]
+          total_cov=defaultdict(Counter); by_day=defaultdict(list); by_stat=defaultdict(list)
+          for (day,stat), c in sorted(coverage.items()):
+              total_cov[stat].update(c); emit('coverage_day',day,stat,c)
+          for stat,c in sorted(total_cov.items()):emit('coverage_stat',stat,c)
+          for (day,stat), records in sorted(joined.items()):
+              by_day[day].extend(records);by_stat[stat].extend(records)
+              emit('anchor_stat_day',day,stat,anchor_summary(records))
+          for day,v in sorted(by_day.items()):emit('anchor_day',day,anchor_summary(v))
+          for stat,v in sorted(by_stat.items()):emit('anchor_stat',stat,anchor_summary(v))
+          for group,n in sorted(engine.items()):emit('engine',group,n)
+          emit('done',len(entries),sum(c['total'] for c in total_cov.values()))
+          PY
