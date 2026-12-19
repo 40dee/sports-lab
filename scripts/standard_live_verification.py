@@ -75,6 +75,49 @@ class Store:
         return forecast_items(self,research_only=True)
 
 today=datetime.now(zone).date().isoformat()
+# The OddsPapi account endpoint is unmetered. All database queries are SELECTs.
+credential = os.environ.get('ODDS_API_KEY')
+try:
+    account = requests.get('https://api.oddspapi.io/v4/account', params={'apiKey':credential}, timeout=20) if credential else None
+    if account is None or account.status_code != 200:
+        emit('PRODUCTION_ODDSPAPI', state='unavailable', http_status=account.status_code if account is not None else None)
+    else:
+        body = account.json()
+        active = [s for s in body['subscriptions'] if s.get('is_active') is True]
+        selected = [s for s in active if s.get('subscription_id') == body.get('current_subscription_id')]
+        subscription, = selected or active
+        used, limit = subscription['request_count'], subscription['request_limit']
+        month = datetime.utcnow().strftime('%Y-%m')
+        key = month+':oddspapi:'+sha256(credential.encode()).hexdigest()[:16]
+        monthly = read('SELECT payload FROM sports_records WHERE namespace=? AND key=?', ('request_budget',key))
+        daily = read('SELECT payload FROM sports_records WHERE namespace=? AND key=?', ('request_budget',today+':oddspapi'))
+        reserved = int(monthly[0][0]) if monthly else 0
+        configured = os.environ.get('ODDSPAPI_MONTHLY_REQUEST_CAP')
+        cap = min(limit, max(0, int(configured))) if configured else limit
+        emit('PRODUCTION_ODDSPAPI', used=used, limit=limit, provider_remaining=max(0,limit-used),
+             effective_cap=cap,effective_remaining=max(0,cap-max(used,reserved)),
+             configured_daily_cap=int(os.environ['ODDSPAPI_DAILY_REQUEST_CAP']),
+             reserved_today=int(daily[0][0]) if daily else 0)
+except (ValueError, KeyError, TypeError, requests.RequestException) as error:
+    emit('PRODUCTION_ODDSPAPI', state='unavailable', error=type(error).__name__)
+
+def saved_record(namespace, key):
+    matches = read('SELECT payload FROM sports_records WHERE namespace=? AND key=?', (namespace,key))
+    return json.loads(matches[0][0]) if matches else {}
+
+incident_day = '2026-12-19'
+board = saved_record('board','board')
+for cache_key in ('pp_fantasy_daily_v1','pp_fantasy_compact_v1'):
+    feed = saved_record('source', cache_key)
+    emit('PRIZEPICKS_SAVED_FEED', cache=cache_key, slate=feed.get('slate_day'), fetched_at=feed.get('fetched_at'),
+         updated_at=feed.get('updated_at'), source_status=feed.get('source_status'),
+         complete=feed.get('pagination_complete'), pages=feed.get('pages_downloaded'),
+         records=len(feed.get('items') or []),
+         event_dates=Counter(str((item.get('event') or {}).get('starts_at',''))[:10] for item in (feed.get('items') or [])))
+emit('SAVED_BOARD_METADATA', scan_at=board.get('v4_scan_at'),
+     slate_dates=Counter(str(row.get('Start (UTC)',''))[:10] for row in (board.get('v4_rows') or [])),
+     incident_errors=saved_record('automation',incident_day).get('errors'))
+
 for day, board_run in records('board_run','2026-12-'):
     stamp = pd.to_datetime(board_run.get('started_at'),utc=True,errors='coerce')
     if not cutoff < stamp or day <= '2026-12-18' or day > today:
