@@ -1887,6 +1887,61 @@ def render_combo_research_history(wf, st):
     st.caption('Activation requires ≥14 paired settled days (10 earlier +4 later), ≥120 distinct legs and ≥40 games; challenger must improve later-day all-hit rate by ≥2 percentage points. Overlapping combos are not independent. This learns selection diversity, not profitability or calibrated probabilities.')
 
 
+def render_combo_builder_tools(wf, st):
+    size = st.segmented_control('Players', [2, 3, 4, 5, 6],
+                                default=st.session_state.get('_combo_suggestion_size', 2), key='settings_combo_size') or 2
+    basis = st.segmented_control(
+        'Combo inputs', ['Saved projections', 'Verified current lines'],
+        default=st.session_state.get('_combo_input_basis', 'Saved projections'), key='combo_quote_basis',
+    ) or 'Saved projections'
+    st.session_state['_combo_input_basis'] = basis
+    quote_mode = 'research' if basis == 'Saved projections' else 'verified'
+    tier_mode = 'standard'
+    st.caption('Standard or Regular lines, different games, teams and stats, saved probabilities of 50–60%, and an absolute saved spread below 10 points.')
+    allowed, note = combo_board_ready(wf.store)
+    if not allowed:
+        st.info(note)
+    if st.button('Build from saved board', key='combo_build', disabled=not allowed):
+        try:
+            if quote_mode=='research':combo_research_suggestions(wf.store,tier_mode,size)
+            else:update_combos(wf.store,generate=True)
+            st.rerun()
+        except Exception as error:
+            st.error('Combo build failed: '+type(error).__name__+'. Saved projections were not deleted.')
+    if st.button('Recheck eligible players with ESPN (no odds requests)',
+                 key='combo_health_refresh', disabled=not allowed):
+        try:
+            saved_board=wf.store.get('board','board') or {}
+            candidates=[c for c in saved_board.get('v4_rows') or []
+                if str(c.get('Platform','')).lower()=='prizepicks'
+                and today_pregame(c.get('Start (UTC)'))]
+            if not candidates:
+                st.warning('No upcoming PrizePicks lines are saved for today. ESPN cannot supply PrizePicks prices or tiers.')
+            else:
+                # Keep checks limited to current PrizePicks players, not every
+                # historical or other-platform line in the saved board.
+                current_health=wf.store.get('health',slate_day()) or {}
+                subset=refresh_board_health(wf,{'v4_rows':candidates})
+                merged=dict(current_health.get('players') or {})
+                merged.update(subset.get('players') or {})
+                subset['players']=merged
+                wf.store.put('health',slate_day(),subset)
+                if quote_mode=='research':combo_research_suggestions(wf.store,tier_mode,size)
+                else:update_combos(wf.store,generate=True)
+                st.rerun()
+        except Exception as error:
+            st.error('ESPN eligibility recheck failed: '+type(error).__name__+'. No paid odds refresh was requested.')
+    snapshot_key = slate_day() + ':standard' + (':research' if quote_mode == 'research' else '')
+    snapshot = wf.store.get('combo_suggestions', snapshot_key) or {}
+    with st.container():
+        st.markdown('**Selection checks and exclusion reasons**')
+        st.write('Requires at least five history games, an availability check within one hour, and a different team for each leg.')
+        if snapshot.get('excluded'):
+            st.dataframe(pd.DataFrame([{'Reason':k,'Lines excluded':v} for k,v in sorted(snapshot['excluded'].items(),key=lambda item:-item[1])]),hide_index=True,width='stretch')
+        else:
+            st.caption('No rejection reasons recorded. The saved board may be empty; check the Plays tab and board storage.')
+
+
 def render_combos(wf, st):
     st.subheader('Combos')
     st.caption('MC V1 picks for Fantasy Score, Assists, 3-Pointers, and PRA. No repeated stat groups within a game.')
@@ -1907,7 +1962,6 @@ def render_combos(wf, st):
         'Suggestions': 'Suggestions',
         'Goblin Combos': 'Goblin',
         'Played entries': 'Played',
-        'Hit rates': 'Hit rates',
     }
     if st.session_state.get('combo_mode') is not None and st.session_state['combo_mode'] not in combo_views:
         st.session_state.pop('combo_mode', None)
@@ -1915,11 +1969,14 @@ def render_combos(wf, st):
         'Combo view', list(combo_views), default='Suggestions', key='combo_mode',
         format_func=combo_views.__getitem__, width='stretch',
     ) or 'Suggestions'
+    with st.expander('Combo hit rate details'):
+        show_details = st.checkbox('Show breakdown by size', key='combo_hit_rate_details')
+    try:
+        render_combo_hit_rates(wf.store, st, compact=not show_details)
+    except RuntimeError:
+        st.warning('Combo hit rates are temporarily unavailable.')
     if mode=='Goblin Combos':
         render_goblin_tracker(wf, st, allow_save=True)
-        return
-    if mode=='Hit rates':
-        render_combo_hit_rates(wf.store,st)
         return
     if mode=='Suggestions':
         try:refresh_combo_health(wf)
@@ -1930,68 +1987,32 @@ def render_combos(wf, st):
             st.info(note if note == NO_NBA_GAMES else 'Today’s picks are waiting for the complete board. '+note)
             st.caption('Saved combo history is preserved. New suggestions wait for the complete board; no extra odds requests are made.')
             return
-        size=st.segmented_control('Players',[2,3,4,5,6],default=2,key='combo_size') or 2
+        size=st.segmented_control('Players',[2,3,4,5,6],default=st.session_state.get('_combo_suggestion_size', 2),key='combo_size') or 2
+        st.session_state['_combo_suggestion_size'] = size
         tier_mode='standard'
-        with st.expander('Builder tools & exclusions', expanded=False):
-            basis=st.segmented_control('Combo inputs',['Saved projections','Verified current lines'],default='Saved projections',key='combo_quote_basis') or 'Saved projections'
-            quote_mode='research' if basis=='Saved projections' else 'verified'
-            if quote_mode=='research':
-                st.warning('Saved-projection paper combos: quoted lines may be stale. Verify each live line, tier and offered side before using an entry. Injury, history, player identity and model direction checks still apply.')
-            snapshot=wf.store.get('combo_suggestions',slate_day()+(':'+tier_mode if tier_mode!='mixed' else '')+(':research' if quote_mode=='research' else '')) or {}
-            st.caption('Standard or Regular lines, different games, teams and stats, saved probabilities of 50–60%, and an absolute saved spread below 10 points.')
-            if st.button('Build from saved board',key='combo_build'):
-                try:
-                    if quote_mode=='research':combo_research_suggestions(wf.store,tier_mode,size)
-                    else:update_combos(wf.store,generate=True)
-                    st.rerun()
-                except Exception as error:
-                    st.error('Combo build failed: '+type(error).__name__+'. Saved projections were not deleted.')
-            if st.button('Recheck eligible players with ESPN (no odds requests)',key='combo_health_refresh'):
-                try:
-                    saved_board=wf.store.get('board','board') or {}
-                    candidates=[c for c in saved_board.get('v4_rows') or []
-                        if str(c.get('Platform','')).lower()=='prizepicks'
-                        and today_pregame(c.get('Start (UTC)'))]
-                    if not candidates:
-                        st.warning('No upcoming PrizePicks lines are saved for today. ESPN cannot supply PrizePicks prices or tiers.')
-                    else:
-                        # Keep checks limited to current PrizePicks players, not every
-                        # historical or other-platform line in the saved board.
-                        current_health=wf.store.get('health',slate_day()) or {}
-                        subset=refresh_board_health(wf,{'v4_rows':candidates})
-                        merged=dict(current_health.get('players') or {})
-                        merged.update(subset.get('players') or {})
-                        subset['players']=merged
-                        wf.store.put('health',slate_day(),subset)
-                        if quote_mode=='research':combo_research_suggestions(wf.store,tier_mode,size)
-                        else:update_combos(wf.store,generate=True)
-                        st.rerun()
-                except Exception as error:
-                    st.error('ESPN eligibility recheck failed: '+type(error).__name__+'. No paid odds refresh was requested.')
-            if (not snapshot or str(size) not in (snapshot.get('sizes') or {})
-                    or snapshot.get('input_version')!=combo_inputs_version(wf.store)):
-                if quote_mode=='research':snapshot=combo_research_suggestions(wf.store,tier_mode,size)
-                else:
-                    update_combos(wf.store,generate=True)
-                    snapshot=wf.store.get('combo_suggestions',slate_day()+(':'+tier_mode if tier_mode!='mixed' else '')) or {}
-            if not snapshot:
-                st.info('No saved Standard suggestions yet. Build from the saved board or wait for the board worker.')
-                return
-            st.caption(f"Prepared {snapshot['created_at']} UTC · {snapshot['eligible_players']} eligible players")
-            if not snapshot['eligible_players']:
-                worker=wf.store.get('automation',slate_day()) or {}
-                if worker.get('feed_partial') or worker.get('fantasy_partial'):
-                    st.warning('The PrizePicks feed is incomplete for this slate. The main board can have prepared projections while Combos has zero verified, entry-ready PrizePicks lines. Saved projections are retained; no unverified combo will be labeled playable.')
-                    st.caption(f"PrizePicks feed requests: {worker.get('feed_requests',0)} / {worker.get('feed_cap','?')} daily cap · Board ready: {(worker.get('coverage') or {}).get('ready','?')} · Combos generated: {(worker.get('combos') or {}).get('generated',0)}")
-                else:
-                    st.warning('No verified combo candidates passed all pregame checks. See the exclusion breakdown; rebuilding alone does not refresh provider lines or injury checks.')
-            with st.container():
-                st.markdown('**Selection checks and exclusion reasons**')
-                st.write('Requires at least five history games, an availability check within one hour, and a different team for each leg.')
-                if snapshot.get('excluded'):
-                    st.dataframe(pd.DataFrame([{'Reason':k,'Lines excluded':v} for k,v in sorted(snapshot['excluded'].items(),key=lambda item:-item[1])]),hide_index=True,width='stretch')
-                else:
-                    st.caption('No rejection reasons recorded. The saved board may be empty; check the Plays tab and board storage.')
+        basis = st.session_state.get('_combo_input_basis', 'Saved projections')
+        quote_mode = 'research' if basis == 'Saved projections' else 'verified'
+        if quote_mode == 'research':
+            st.warning('Saved-projection paper combos: quoted lines may be stale. Verify each live line, tier and offered side before using an entry. Injury, history, player identity and model direction checks still apply.')
+        snapshot_key = slate_day() + ':standard' + (':research' if quote_mode == 'research' else '')
+        snapshot = wf.store.get('combo_suggestions', snapshot_key) or {}
+        if (not snapshot or str(size) not in (snapshot.get('sizes') or {})
+                or snapshot.get('input_version')!=combo_inputs_version(wf.store)):
+            if quote_mode=='research':snapshot=combo_research_suggestions(wf.store,tier_mode,size)
+            else:
+                update_combos(wf.store,generate=True)
+                snapshot=wf.store.get('combo_suggestions',snapshot_key) or {}
+        if not snapshot:
+            st.info('No saved Standard suggestions yet. Build from the saved board or wait for the board worker.')
+            return
+        st.caption(f"Prepared {snapshot['created_at']} UTC · {snapshot['eligible_players']} eligible players")
+        if not snapshot['eligible_players']:
+            worker=wf.store.get('automation',slate_day()) or {}
+            if worker.get('feed_partial') or worker.get('fantasy_partial'):
+                st.warning('The PrizePicks feed is incomplete for this slate. The main board can have prepared projections while Combos has zero verified, entry-ready PrizePicks lines. Saved projections are retained; no unverified combo will be labeled playable.')
+                st.caption(f"PrizePicks feed requests: {worker.get('feed_requests',0)} / {worker.get('feed_cap','?')} daily cap · Board ready: {(worker.get('coverage') or {}).get('ready','?')} · Combos generated: {(worker.get('combos') or {}).get('generated',0)}")
+            else:
+                st.warning('No verified combo candidates passed all pregame checks. See Settings → Builder tools & exclusions; rebuilding alone does not refresh provider lines or injury checks.')
         keys=(snapshot.get('sizes') or {}).get(str(size),[])
         if not keys:
             current_pool,_=combo_pool(wf.store,tier_mode=tier_mode,quote_mode=quote_mode)
@@ -5149,9 +5170,9 @@ def combo_tier_result_rows(combos, grades, tier, policy, ranking_version, all_sa
     return rows
 
 
-def render_combo_hit_rates(store, st, date='All dates', research=False):
+def render_combo_hit_rates(store, st, date='All dates', research=False, compact=False):
     st.markdown('**Combo hit rates · 2–6 players**')
-    tier = st.selectbox('Combo line type', ['Standard + Goblin', 'All Playable', 'Standard', 'Goblin', 'Mixed'],
+    tier = 'Standard + Goblin' if compact else st.selectbox('Combo line type', ['Standard + Goblin', 'All Playable', 'Standard', 'Goblin', 'Mixed'],
                         key='results_combo_tier_layout_' + str(research))
     audit_reader=getattr(store,'combo_audit_items',None)
     if callable(audit_reader):
@@ -5159,7 +5180,7 @@ def render_combo_hit_rates(store, st, date='All dates', research=False):
         combos={k:c for k,c,g in audit}; combo_grades={k:g for k,c,g in audit}
     else:
         combos=dict(store.items('combo'));combo_grades=dict(store.items('combo_grade'))
-    if date == 'All dates':
+    if not compact and date == 'All dates':
         dates = ['All dates'] + sorted({str(c['day']) for c in combos.values() if c.get('day')}, reverse=True)
         date = st.selectbox('Game date (Pacific)', dates, key='combo_hit_rates_date_'+str(research))
     paired = tier == 'Standard + Goblin'
@@ -5172,6 +5193,15 @@ def render_combo_hit_rates(store, st, date='All dates', research=False):
         if label in rows_by_tier and combo_playable_result_tier(combo, label):
             rows_by_tier[label].append({'Combo ID': key, 'Day': combo['day'], 'Size': combo['size'],
                 'Result': (combo_grades.get(key) or {}).get('state', 'PENDING')})
+    if compact:
+        columns = st.columns(len(tiers))
+        for column, label in zip(columns, tiers):
+            summary = combo_hit_rate_summary(rows_by_tier[label])
+            hits = sum(group['Full combo hits'] for group in summary)
+            settled = sum(group['Settled combos'] for group in summary)
+            column.metric(label, f'{hits / settled:.1%}' if settled else '—')
+            column.caption(f'{hits} of {settled} settled combos hit')
+        return
     st.caption('All unique eligible saved combo IDs across ranking policies and versions. Includes later rebuilds; unsaved candidates are not included. Overlapping combinations are not independent.')
     summaries_by_tier = [combo_hit_rate_summary(rows_by_tier[label]) for label in tiers]
     summaries = [(label, summary) for group in zip(*summaries_by_tier)
@@ -5792,15 +5822,7 @@ def render_results_dashboard(wf, st, audit_mode=False):
     else:
         st.markdown('### Results')
         st.caption('Standard playable PrizePicks predictions. Grading diagnostics are in Settings.')
-        if st.session_state.get('results_view_tabs') not in (None, 'Overview', 'Sharp +EV', 'Moved-Line Performance'):
-            st.session_state.pop('results_view_tabs', None)
-        results_view = st.segmented_control(
-            'Results view', ['Overview', 'Sharp +EV', 'Moved-Line Performance'],
-            default='Overview', key='results_view_tabs',
-            label_visibility='collapsed', width='stretch') or 'Overview'
-        if results_view == 'Moved-Line Performance':
-            render_moved_line_performance(wf.store, st)
-            return
+        results_view = 'Overview'
     research = wf.research_rows()
     if not research:
         st.info('No saved forecasts loaded. Restore a full workspace backup in Settings.')
@@ -5906,33 +5928,35 @@ def render_results_dashboard(wf, st, audit_mode=False):
                     and (platform == 'All platforms' or row.get('Platform') == platform)]
         render_standard_prop_cards(st, standard)
 
-    elif results_view == 'Sharp +EV':
-        from result_scopes import sharp_market_breakdowns
-        sharp_rows = sharp_market_breakdowns(visible.to_dict('records'))
-        st.caption('Frozen pregame sportsbook quotes. Sharp and Pinnacle buckets use the offered sharp side; aligned/opposition buckets use the frozen model side.')
-        sharp_lookup = {row['Category']: row for row in sharp_rows}
-        sharp_labels = ('🔥 Sharp +EV (54%+ · sharp side)',
-                        '✓ Sharp aligned (53.5%+ · model side)',
-                        '🎯 Pinnacle-backed (53.5%+ · sharp side)',
-                        '⚠️ Sharp opposition (<49% · model side)')
-        sharp_cards = '<div class="sl-results-kpi" style="display:block;margin:8px 0 14px;padding:14px"><strong>Sharp Market Performance</strong>'
-        for i, label in enumerate(sharp_labels):
-            row = sharp_lookup.get(label, {})
-            settled = int(row.get('Settled', 0))
-            wins_bucket = int(row.get('Wins', 0))
-            losses_bucket = int(row.get('Losses', 0))
-            rate = wins_bucket / settled if settled else None
-            color = '#23e689' if rate is not None and rate >= .542 else '#e04f5f' if rate is not None and rate < .5 else '#f3f8ff'
-            value = f'{rate:.1%}' if rate is not None else '—'
-            sharp_cards += '<div style="border-top:1px solid #334155;margin-top:10px;padding-top:10px">'
-            sharp_cards += f'<div style="display:flex;justify-content:space-between;gap:8px;align-items:center"><span>{ui_text(label)}</span><strong style="color:{color};font-size:1.1rem">{ui_text(value)}</strong></div>'
-            if settled:
-                sharp_cards += result_win_loss_bar(wins_bucket, losses_bucket)
-            sharp_cards += f'<div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap"><span><span style="color:#22c55e;display:inline">{wins_bucket}W</span>–<span style="color:#ef4444;display:inline">{losses_bucket}L</span></span><span>{settled} settled</span></div></div>'
-        st.markdown(ui_html(sharp_cards + '</div>'), unsafe_allow_html=True)
-        st.download_button('Download Sharp +EV CSV',
-                           pd.DataFrame(sharp_rows, columns=['Category','Settled','Wins','Losses','Hit rate']).to_csv(index=False),
-                           'nba_sharp_market.csv', 'text/csv', key='results_sharp_csv')
+    if not audit_mode:
+        with st.expander('Sharp +EV'):
+            if st.checkbox('Load Sharp +EV results', key='results_load_sharp'):
+                from result_scopes import sharp_market_breakdowns
+                sharp_rows = sharp_market_breakdowns(visible.to_dict('records'))
+                st.caption('Frozen pregame sportsbook quotes. Sharp and Pinnacle buckets use the offered sharp side; aligned/opposition buckets use the frozen model side.')
+                sharp_lookup = {row['Category']: row for row in sharp_rows}
+                sharp_labels = ('🔥 Sharp +EV (54%+ · sharp side)',
+                                '✓ Sharp aligned (53.5%+ · model side)',
+                                '🎯 Pinnacle-backed (53.5%+ · sharp side)',
+                                '⚠️ Sharp opposition (<49% · model side)')
+                sharp_cards = '<div class="sl-results-kpi" style="display:block;margin:8px 0 14px;padding:14px"><strong>Sharp Market Performance</strong>'
+                for i, label in enumerate(sharp_labels):
+                    row = sharp_lookup.get(label, {})
+                    settled = int(row.get('Settled', 0))
+                    wins_bucket = int(row.get('Wins', 0))
+                    losses_bucket = int(row.get('Losses', 0))
+                    rate = wins_bucket / settled if settled else None
+                    color = '#23e689' if rate is not None and rate >= .542 else '#e04f5f' if rate is not None and rate < .5 else '#f3f8ff'
+                    value = f'{rate:.1%}' if rate is not None else '—'
+                    sharp_cards += '<div style="border-top:1px solid #334155;margin-top:10px;padding-top:10px">'
+                    sharp_cards += f'<div style="display:flex;justify-content:space-between;gap:8px;align-items:center"><span>{ui_text(label)}</span><strong style="color:{color};font-size:1.1rem">{ui_text(value)}</strong></div>'
+                    if settled:
+                        sharp_cards += result_win_loss_bar(wins_bucket, losses_bucket)
+                    sharp_cards += f'<div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap"><span><span style="color:#22c55e;display:inline">{wins_bucket}W</span>–<span style="color:#ef4444;display:inline">{losses_bucket}L</span></span><span>{settled} settled</span></div></div>'
+                st.markdown(ui_html(sharp_cards + '</div>'), unsafe_allow_html=True)
+                st.download_button('Download Sharp +EV CSV',
+                                   pd.DataFrame(sharp_rows, columns=['Category','Settled','Wins','Losses','Hit rate']).to_csv(index=False),
+                                   'nba_sharp_market.csv', 'text/csv', key='results_sharp_csv')
 
     if not audit_mode:
         with st.expander('Individual Pick Log', expanded=False):
@@ -6024,6 +6048,50 @@ def render_results_dashboard(wf, st, audit_mode=False):
 
 
 
+def render_workspace_backups(wf, st):
+    if st.button("Prepare full workspace backup", key="prepare_full_backup"):
+        st.session_state["_prepared_full_backup"] = wf.store.export()
+        st.session_state["_prepared_full_backup_at"] = now()
+    backup = st.session_state.get("_prepared_full_backup")
+    if backup:
+        st.caption("Backup snapshot prepared (UTC): " + st.session_state["_prepared_full_backup_at"])
+        st.download_button(
+            "Download forecasts, grades, model and board", backup,
+            "sports_lab_workspace.json", "application/json",
+        )
+    st.caption("Preparing a full backup downloads the workspace once. Browsing this panel does not download the database.")
+
+    uploaded = st.file_uploader(
+        "Restore full workspace",
+        type=["json"],
+        key="full_restore",
+    )
+
+    if st.button(
+        "Restore missing workspace records",
+        disabled=uploaded is None,
+    ):
+        try:
+            if uploaded.size > 50 * 1024 * 1024:
+                raise ValueError(
+                    "Maximum backup size is 50 MB."
+                )
+
+            count = wf.store.restore(
+                json.loads(uploaded.getvalue())
+            )
+
+            restored_board = wf.store.get("board", "board")
+            if restored_board:
+                st.session_state.update(validate_board(restored_board))
+            restored_count = len(wf.store.items("forecast"))
+            st.success(f"Checked {count} records. {restored_count} saved forecasts available. "
+                       "Open Results to view earlier picks. No browser refresh needed.")
+
+        except Exception as error:
+            st.error(str(error))
+
+
 def render_workflow(wf, st, rows, mode="settings"):
     if mode == 'results':
         render_results_dashboard(wf, st)
@@ -6086,50 +6154,6 @@ def render_workflow(wf, st, rows, mode="settings"):
             st.session_state['_audit_force_retry'] = True
             st.session_state['_audit_active'] = True
             st.rerun()
-
-    if mode == "settings":
-        with st.expander("Full workspace backup / restore"):
-            if st.button("Prepare full workspace backup", key="prepare_full_backup"):
-                st.session_state["_prepared_full_backup"] = wf.store.export()
-                st.session_state["_prepared_full_backup_at"] = now()
-            backup = st.session_state.get("_prepared_full_backup")
-            if backup:
-                st.caption("Backup snapshot prepared (UTC): " + st.session_state["_prepared_full_backup_at"])
-                st.download_button(
-                    "Download forecasts, grades, model and board", backup,
-                    "sports_lab_workspace.json", "application/json",
-                )
-            st.caption("Preparing a full backup downloads the workspace once. Browsing this panel does not download the database.")
-
-            uploaded = st.file_uploader(
-                "Restore full workspace",
-                type=["json"],
-                key="full_restore",
-            )
-
-            if st.button(
-                "Restore missing workspace records",
-                disabled=uploaded is None,
-            ):
-                try:
-                    if uploaded.size > 50 * 1024 * 1024:
-                        raise ValueError(
-                            "Maximum backup size is 50 MB."
-                        )
-
-                    count = wf.store.restore(
-                        json.loads(uploaded.getvalue())
-                    )
-
-                    restored_board = wf.store.get("board", "board")
-                    if restored_board:
-                        st.session_state.update(validate_board(restored_board))
-                    restored_count = len(wf.store.items("forecast"))
-                    st.success(f"Checked {count} records. {restored_count} saved forecasts available. "
-                               "Open Results to view earlier picks. No browser refresh needed.")
-
-                except Exception as error:
-                    st.error(str(error))
 
     if mode == "settings":
         projection_v2.render_backtest_panel(wf.store, st)
@@ -12633,7 +12657,7 @@ def board_live_injuries(rows, posts, reference):
     return statuses
 
 
-def ui_board(page):
+def ui_board(page, *, moved_lines=False):
     # Browsing renders saved forecasts only; worker controls live in Settings.
     rows = st.session_state.get('v4_rows', [])
     reference = combo_clock()
@@ -12652,6 +12676,10 @@ def ui_board(page):
             forecasts[identity(card)] = frozen
     if blocked_news:
         st.warning('Ruled out by Bluesky injury news: ' + ', '.join(sorted({name for name, _ in blocked_news})))
+    if moved_lines:
+        render_experimental_moved_lines(rows, ui_saved_quote_rows(), health, blocked_news,
+                                        reference, workflow_store, forecasts, warnings)
+        return
     selected = st.session_state.get('selected_prop_card')
     if selected is not None and (str(selected.get('Platform','')).lower()=='draftkings'
                                  or card_news_key(selected) in blocked_news
@@ -12670,12 +12698,6 @@ def ui_board(page):
     if page=='Plays':
         board_choice=st.segmented_control('Board',['Model picks','All props'],default='Model picks',key='plays_clean_board',width='stretch') or 'Model picks'
         view='Top plays' if board_choice=='Model picks' else 'All props'
-        market_choice=st.segmented_control('Market',['All','Sharp aligned','Sharp 54%+','Moved-Line +EV'],default='All',key='plays_clean_market',width='stretch') or 'All'
-        if market_choice == 'Moved-Line +EV':
-            render_experimental_moved_lines(rows, ui_saved_quote_rows(),
-                                            health, blocked_news, reference, workflow_store, forecasts, warnings)
-            return
-        market_filter={'All':'All','Sharp aligned':'✓ Sharp aligned (53.5%+)','Sharp 54%+':'🔥 Sharp +EV (54%+)'}[market_choice]
     stat_choice=st.segmented_control('Stat',['All','PTS','REB','AST','PRA','3PM','Fantasy'],default='All',key='plays_clean_stat',width='stretch') or 'All'
     stat={'PTS':'Points','REB':'Rebounds','AST':'Assists','Fantasy':'Fantasy Score'}.get(stat_choice,stat_choice)
     kind='Fantasy' if stat=='Fantasy Score' else 'All'
@@ -12687,7 +12709,15 @@ def ui_board(page):
     if page=='Plays':
         tier=st.segmented_control('Line type',['Standard','Goblin'],default='Standard',key='plays_clean_tier',width='stretch') or 'Standard'
         direction_filter=st.segmented_control('Direction',['All','MORE','LESS'],default='All',key='plays_direction_filter_v3',width='stretch') or 'All'
-        with st.expander('Optional filters'):
+        with st.expander('Filters'):
+            if st.session_state.get('plays_clean_market') == 'Moved-Line +EV':
+                st.session_state.pop('plays_clean_market')
+            market_choice = st.segmented_control(
+                'Market', ['All', 'Sharp aligned', 'Sharp 54%+'],
+                default='All', key='plays_clean_market', width='stretch',
+            ) or 'All'
+            market_filter = {'All': 'All', 'Sharp aligned': '✓ Sharp aligned (53.5%+)',
+                             'Sharp 54%+': '🔥 Sharp +EV (54%+)'}[market_choice]
             search=st.text_input('Find player',placeholder='Search by name…',key='plays_clean_search')
             compact_lines=st.checkbox('Group alternate lines',value=False,key='plays_clean_group')
             st.caption('Sharp filters use saved no-vig sportsbook probabilities, not entry payout EV.')
@@ -13173,6 +13203,68 @@ def ui_nba_schedule_empty(day):
         return None
 
 
+def render_settings_page(wf, st):
+    with st.expander('Board status', expanded=True):
+        render_live_board_status(wf.store, st, detailed=False)
+        if st.checkbox('Load board preparation details', key='settings_load_board_prep'):
+            try:
+                render_saved_workspace(controls=False)
+                rows = [row for row in st.session_state.get('v4_rows', [])
+                        if today_pregame(row.get('Start (UTC)'))]
+                render_live_board_status(wf.store, st, detailed=True)
+                preparation_panel(wf, st, rows)
+            except RuntimeError:
+                st.warning('Board preparation details are temporarily unavailable.')
+
+    with st.expander('API credits'):
+        from api_credit_dashboard import render_api_credit_dashboard
+        render_api_credit_dashboard(st, wf.store, setting('THE_ODDS_API_KEY', ''),
+                                    bool(setting('PRIZEPICKS_API_KEY', '')), slate_day(),
+                                    feed_request_cap(), SLATE_TIMEZONE)
+        if st.checkbox('Show optional connection test', key='settings_load_odds_probe'):
+            st.caption('The optional market sample can use up to four credits. Use Refresh API status for a free balance check.')
+            from the_odds_api import render_probe
+            render_probe(st, wf.store, setting('THE_ODDS_API_KEY', ''))
+
+    with st.expander('Backups'):
+        render_saved_workspace(controls=True)
+        render_workspace_backups(wf, st)
+
+    st.subheader('Research and diagnostics')
+    with st.expander('Moved-Line +EV'):
+        if st.checkbox('Load experimental picks', key='settings_load_moved_lines'):
+            render_saved_workspace(controls=False)
+            allowed, note = combo_board_ready(wf.store)
+            if allowed:
+                ui_board('Settings', moved_lines=True)
+            else:
+                st.info(note)
+    with st.expander('Moved-Line Performance'):
+        if st.checkbox('Load moved-line performance', key='settings_load_moved_performance'):
+            render_moved_line_performance(wf.store, st)
+    with st.expander('Model comparison'):
+        if st.checkbox('Load model comparison', key='settings_load_model_comparison'):
+            from model_comparison import render
+            render(wf, st)
+    with st.expander('Builder tools & exclusions'):
+        if st.checkbox('Load combo builder tools', key='settings_load_combo_builder'):
+            render_combo_builder_tools(wf, st)
+    with st.expander('Combo research history'):
+        if st.checkbox('Load combo research history', key='settings_load_combo_history'):
+            render_combo_hit_rates(wf.store, st, research=True)
+            if st.checkbox('Load frozen cohort diagnostics (full history)', key='combo_frozen_diagnostics'):
+                render_combo_research_history(wf, st)
+    with st.expander('Grading audits'):
+        if st.checkbox('Load grading audits', key='settings_load_grading_audits'):
+            render_results_dashboard(wf, st, audit_mode=True)
+    with st.expander('Workflow diagnostics'):
+        if st.checkbox('Load workflow diagnostics', key='settings_load_workflow_diagnostics'):
+            render_saved_workspace(controls=False)
+            rows = [row for row in st.session_state.get('v4_rows', [])
+                    if today_pregame(row.get('Start (UTC)'))]
+            render_workflow(wf, st, rows, mode='settings')
+
+
 # Navigation uses a normal app rerun so Streamlit removes the previous page's
 # trailing blocks. Only the lightweight status poll is a timed fragment.
 def render_app_pages():
@@ -13186,10 +13278,14 @@ def render_app_pages():
         for cache_key in ('_ui_saved_quote_rows', '_ui_quote_revision', 'calculated_board',
                           '_prepared_full_backup', '_prepared_history_cache_backup', 'deep_history'):
             st.session_state.pop(cache_key, None)
-    if st.session_state.get('sports_lab_page_buttons') in ('Saved','Fantasy') or st.session_state.get('sports_lab_page') in ('Saved','Fantasy'):
-        st.session_state['sports_lab_page_buttons']='Plays'
-        st.session_state['sports_lab_page']='Plays'
-    app_page = (st.segmented_control("Navigation", ["Plays", "Combos", "Results", "Compare", "Settings"], default=st.session_state.get("sports_lab_page", "Plays"), key="sports_lab_page_buttons", label_visibility="collapsed", width="stretch") or "Plays")
+    pages = ['Plays', 'Combos', 'Results', 'Settings']
+    for key in ('sports_lab_page_buttons', 'sports_lab_page'):
+        if st.session_state.get(key) not in (None, *pages):
+            st.session_state[key] = 'Settings' if st.session_state[key] == 'Compare' else 'Plays'
+    app_page = (st.segmented_control(
+        'Navigation', pages, default=st.session_state.get('sports_lab_page', 'Plays'),
+        key='sports_lab_page_buttons', label_visibility='collapsed', width='stretch',
+    ) or 'Plays')
     if app_page in ("Plays","Combos"):
         if app_page == "Plays" and ui_nba_schedule_empty(slate_day()) is True:
             st.info(NO_NBA_GAMES)
@@ -13212,44 +13308,12 @@ def render_app_pages():
     with page_body.container():
         loading = st.empty()
         loading.caption("Opening " + app_page + "…")
-        if app_page!="Compare":
+        if app_page == 'Settings':
+            render_settings_page(workflow, st)
+        else:
             render_saved_workspace(controls=False)
-        if app_page=="Settings":
-            board_settings=st.expander("Board & Quotas",expanded=False)
-            diagnostic_settings=st.expander("Backups & Diagnostics",expanded=False)
-            with board_settings:
-                render_live_board_status(workflow.store,st,detailed=True)
-                preparation_panel(workflow,st,[row for row in st.session_state.get('v4_rows',[]) if today_pregame(row.get('Start (UTC)'))])
-            with st.expander("API Credit Dashboard",expanded=False):
-                from api_credit_dashboard import render_api_credit_dashboard
-                render_api_credit_dashboard(st,workflow_store,setting("THE_ODDS_API_KEY",""),
-                    bool(setting("PRIZEPICKS_API_KEY","")),slate_day(),feed_request_cap(),SLATE_TIMEZONE)
-            with st.expander("Historical connection diagnostics",expanded=False):
-                st.caption("Optional sample test can consume up to four credits. Not a balance refresh.")
-                from the_odds_api import render_probe as render_the_odds_api_probe
-                render_the_odds_api_probe(st, workflow_store, setting("THE_ODDS_API_KEY", ""))
-            with st.expander("Combo research history", expanded=False):
-                if st.checkbox("Load combo research history", key="settings_load_combo_history"):
-                    render_combo_hit_rates(workflow.store, st, research=True)
-                    if st.checkbox('Load frozen cohort diagnostics (full history)',key='combo_frozen_diagnostics'):
-                        render_combo_research_history(workflow, st)
-            with st.expander("Grading audits", expanded=False):
-                if st.checkbox("Load grading audits", key="settings_load_grading_audits"):
-                    render_results_dashboard(workflow, st, audit_mode=True)
-            with diagnostic_settings:
-                render_saved_workspace(controls=True)
-                render_workflow(workflow,st,[row for row in st.session_state.get('v4_rows',[]) if today_pregame(row.get('Start (UTC)'))],mode="settings")
-        elif app_page=="Results":
-            render_workflow(workflow,st,[],mode="results")
-        elif app_page=="Compare":
-            from model_comparison import render as render_model_comparison
-            loading.empty()
-            comparison_view = st.segmented_control('Comparison view', ['Standard', 'Goblin MORE'],
-                                                   default='Standard', key='compare_goblin_view')
-            if comparison_view == 'Goblin MORE':
-                render_goblin_tracker(workflow, st)
-            else:
-                render_model_comparison(workflow, st)
+            if app_page == 'Results':
+                render_workflow(workflow, st, [], mode='results')
 
         # Injury news remains available to model and eligibility checks; no live UI ticker.
 

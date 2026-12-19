@@ -8,11 +8,22 @@ class Pass3LayoutTests(unittest.TestCase):
   app.session_state['sports_lab_page_buttons']='Settings';app.run()
   self.assertFalse(app.exception,list(app.exception))
   sections={e.label:e for e in app.expander}
-  board=sections['Board & Quotas']
-  diagnostics=sections['Backups & Diagnostics']
-  self.assertTrue(any(b.label=="Prepare today's board" for b in board.button))
-  self.assertTrue(any(b.label=='Recheck all completed games' for b in diagnostics.button))
-  self.assertTrue(any(b.label=='Prepare full workspace backup' for b in diagnostics.button))
+  self.assertEqual(app.button_group(key='sports_lab_page_buttons').options,
+                   ['Plays', 'Combos', 'Results', 'Settings'])
+  self.assertIn('API credits', sections)
+  self.assertTrue(any(b.label=='Prepare full workspace backup' for b in sections['Backups'].button))
+  gated_buttons = {"Prepare today's board", 'Recheck all completed games',
+                   'Build from saved board', 'Test new free API — up to 4 credits'}
+  self.assertFalse(gated_buttons.intersection(b.label for b in app.button))
+  app.checkbox(key='settings_load_board_prep').check().run()
+  self.assertTrue(any(b.label=="Prepare today's board" for b in app.button))
+  app.checkbox(key='settings_load_workflow_diagnostics').check().run()
+  self.assertTrue(any(b.label=='Recheck all completed games' for b in app.button))
+  app.checkbox(key='settings_load_combo_builder').check().run()
+  self.assertTrue(any(b.label=='Build from saved board' for b in app.button))
+  app.checkbox(key='settings_load_model_comparison').check().run()
+  self.assertTrue(any(m.value=='### Model Comparison' for m in app.markdown))
+  self.assertFalse(app.exception,list(app.exception))
   self.assertFalse(any(b.label=='🔍 SCAN AND DECODE NBA LINES' for b in app.button))
   self.assertNotIn("Today's Board & Manual Lines",sections)
   self.assertNotIn('API Quotas & Data Feeds',sections)

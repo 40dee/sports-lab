@@ -125,7 +125,8 @@ class NavigationTests(unittest.TestCase):
             self.assertFalse(app.exception,list(app.exception))
             if page == 'Combos':
                 self.assertTrue(any(item.value=='Combos' for item in app.subheader))
-                self.assertTrue(any(button.label=='Build from saved board' for button in app.button))
+                self.assertEqual(app.button_group(key='combo_size').options, ['2', '3', '4', '5', '6'])
+                self.assertFalse(any(button.label=='Build from saved board' for button in app.button))
 
     def test_stale_upcoming_fantasy_remains_visible_for_review(self):
         import pandas as pd
@@ -186,8 +187,8 @@ class NavigationTests(unittest.TestCase):
         self.assertFalse(app.exception,list(app.exception))
         self.assertFalse(any(b.label=='Import and calculate these lines' for b in app.button))
         self.assertFalse(any(b.label=='🔍 SCAN AND DECODE NBA LINES' for b in app.button))
-        self.assertTrue(any(e.label=='Board & Quotas' for e in app.expander))
-        self.assertTrue(any(e.label=='Backups & Diagnostics' for e in app.expander))
+        self.assertTrue(any(e.label=='Board status' for e in app.expander))
+        self.assertTrue(any(e.label=='Backups' for e in app.expander))
 
 
 
