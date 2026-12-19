@@ -3,6 +3,7 @@ import ast
 from collections import Counter, defaultdict
 import json
 import os
+import re
 from pathlib import Path
 import sys
 import urllib.request
@@ -90,6 +91,7 @@ fc = list(scan(f"""SELECT key,json_object('id',json_extract(payload,'$.id'),
     AND json_extract(payload,'$.card."Start (UTC)"')>='{begin}'
     AND json_extract(payload,'$.card."Start (UTC)"')<'{end}'
     ORDER BY key LIMIT 80"""))
+env['re'] = re
 nodes = defaultdict(list)
 for node in ast.parse(Path('app.py').read_text()).body:
     if isinstance(node,ast.FunctionDef):

@@ -2,7 +2,7 @@ name: Standard portfolio and timing replay
 on:
   push:
     branches: [research/standard-portfolio-replay-dec18]
-    paths: ['.github/workflows/standard-portfolio-replay-dec18.yml']
+    paths: ['.github/workflows/standard-portfolio-replay-dec18.yml', 'scripts/standard_portfolio_replay_dec18.py']
 permissions:
   contents: read
 jobs:
