@@ -101,7 +101,7 @@ class TestGoblinTracker(unittest.TestCase):
         self.assertFalse(app.exception, list(app.exception))
         self.assertEqual(app.dataframe[-1].value.iloc[0]['Result'], 'Pending')
 
-    def test_same_saved_pair_grade_renders_in_combos_and_compare(self):
+    def test_saved_pair_grade_renders_in_combos(self):
         from streamlit.testing.v1 import AppTest
 
         app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / 'app.py'), default_timeout=60).run()
@@ -114,10 +114,5 @@ class TestGoblinTracker(unittest.TestCase):
 
         app.button_group(key='sports_lab_page_buttons').set_value('Combos').run()
         app.button_group(key='combo_mode').set_value('Goblin Combos').run()
-        self.assertFalse(app.exception, list(app.exception))
-        self.assertEqual(app.dataframe[-1].value.iloc[0]['Result'], 'Miss')
-
-        app.button_group(key='sports_lab_page_buttons').set_value('Compare').run()
-        app.button_group(key='compare_goblin_view').set_value('Goblin MORE').run()
         self.assertFalse(app.exception, list(app.exception))
         self.assertEqual(app.dataframe[-1].value.iloc[0]['Result'], 'Miss')

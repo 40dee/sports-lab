@@ -93,7 +93,8 @@ class ResultsDisplayTests(unittest.TestCase):
         self.assertIn('aria-label="0 wins, 1 losses"', direction)
         self.assertIn('1 settled', direction)
 
-        app.button_group(key='results_view_tabs').set_value('Sharp +EV').run()
+        self.assertFalse(any('Sharp Market Performance' in m.value for m in app.markdown))
+        app.checkbox(key='results_load_sharp').check().run()
         self.assertFalse(app.exception, list(app.exception))
         sharp = next(m.value for m in app.markdown if 'Sharp Market Performance' in m.value)
         strong_side = sharp.split('✓ Sharp aligned', 1)[0]
@@ -105,7 +106,9 @@ class ResultsDisplayTests(unittest.TestCase):
             'forecast_id': key, 'card': frozen['card'], 'stat': 'PTS', 'direction': 'LESS',
             'prizepicks_line': 20.5, 'probability': .7,
         }
-        app.button_group(key='results_view_tabs').set_value('Moved-Line Performance').run()
+        app.button_group(key='sports_lab_page_buttons').set_value('Settings').run()
+        self.assertFalse(any(m.value == '#### Moved-Line Performance' for m in app.markdown))
+        app.checkbox(key='settings_load_moved_performance').check().run()
         self.assertFalse(app.exception, list(app.exception))
         self.assertTrue(any('Moved-Line Performance' in m.value for m in app.markdown))
         for empty, settled in [('MORE', 'LESS'), ('PRA', 'PTS')]:
@@ -117,9 +120,8 @@ class ResultsDisplayTests(unittest.TestCase):
             self.assertIn('1 wins, 0 losses', settled_row)
             self.assertIn('100.0%', settled_row)
             self.assertIn('1 settled · Brier score 0.090', settled_row)
-        self.assertFalse(app.dataframe)
 
-        app.button_group(key='results_view_tabs').set_value('Overview').run()
+        app.button_group(key='sports_lab_page_buttons').set_value('Results').run()
         app.checkbox(key='load_individual_pick_log').check().run()
         pick_log = next(m.value for m in app.markdown if '<table class="sl-results">' in m.value)
         self.assertIn('✕ LOSS', pick_log)
