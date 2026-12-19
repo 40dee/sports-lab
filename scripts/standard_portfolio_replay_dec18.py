@@ -63,8 +63,9 @@ for day in pd.date_range('2026-12-12','2026-12-18').strftime('%Y-%m-%d'):
     saved = {}
     for batch in batches.values():
         saved.update(choose_additions(saved,batch))
-    counts = Counter(leg for combo in saved.values() for leg in legs_key(combo))
-    print('CAP_REPLAY',day,len(original),len(saved),dict(sorted(Counter(c['size'] for c in saved.values()).items())),
+    cap_only = choose_additions({}, [c for batch in batches.values() for c in batch])
+    counts = Counter(leg for combo in cap_only.values() for leg in legs_key(combo))
+    print('CAP_REPLAY',day,len(original),len(saved),len(cap_only),dict(sorted(Counter(c['size'] for c in cap_only.values()).items())),
           max(counts.values(),default=0),flush=True)
 
 day = '2026-12-18'
@@ -106,17 +107,45 @@ for name in ('market_columns','fantasy_weights','normalize_player','player_healt
 ts = env['utc_timestamp']
 health_rows = health.get('players',{})
 lookup = env['forecast_index'](fc)
+checked_legs = defaultdict(list)
+for combo in candidates[day]:
+    for leg in combo['legs']:
+        if ts(leg.get('health_checked_at'))<=ts(combo.get('created_at')):
+            checked_legs[env['player_health_key'](leg['card'])].append(leg)
+
+def health_at(current, infer):
+    known = {key:dict(row) for key,row in health_rows.items()
+             if pd.notna(ts(row.get('checked_at'))) and ts(row['checked_at'])<=current}
+    for key,legs in checked_legs.items():
+        available = [leg for leg in legs if current-pd.Timedelta(hours=1)<=ts(leg['health_checked_at'])<=current]
+        if available:
+            leg=max(available,key=lambda leg:ts(leg['health_checked_at']))
+            if key not in known or ts(known[key]['checked_at'])<ts(leg['health_checked_at']):
+                known[key] = {'checked_at':leg['health_checked_at'],'injuries_available':True,
+                              'player_id':leg['player_id'],'team_id':leg['team_id'],'statuses':[]}
+    if infer:
+        for card in cards:
+            key=env['player_health_key'](card)
+            if key in known and current-ts(known[key]['checked_at'])<=pd.Timedelta(hours=1):
+                continue
+            snapshot=env['saved_prediction'](lookup,card) or {}
+            player=(snapshot.get('result') or {}).get('player_id')
+            if player and ts(snapshot.get('created_at'))<=current:
+                known[key]={'checked_at':current.isoformat(),'injuries_available':True,
+                            'player_id':player,'team_id':'missing-replay-team','statuses':[]}
+    return known
 
 
 class Replay:
-    def __init__(self,current):
+    def __init__(self,current,infer=False):
         self.current=current
+        self.infer=infer
 
     def get(self,namespace,key):
         if namespace=='board':
             return {'v4_rows':cards}
         if namespace=='health':
-            return {'players':health_rows}
+            return {'players':health_at(self.current,self.infer)}
         if namespace=='injury_news' and ts(news_updated)<=self.current:
             return news
         return {}
@@ -135,17 +164,26 @@ created = [x for x in created if pd.notna(x)]
 if not starts or not created:
     print('TIMING_REPLAY unavailable', flush=True)
 else:
-    start = max(min(created), min(starts)-pd.Timedelta(hours=3))
-    stop = max(starts)-pd.Timedelta(minutes=5)
-    moments = pd.date_range(start.floor('min'),stop,freq='1min')
+    start = ts(board_meta.get('import_finished_at'))
+    stop = ts(board_meta.get('finished_at'))
+    if pd.isna(start) or pd.isna(stop):
+        raise RuntimeError('Original board preparation window was not retained.')
+    moments = pd.date_range(start,stop,freq='30s').union(pd.DatetimeIndex([stop]))
     best = (0,None,{})
     freshness_blocked = 0
     eligibility_unknown = 0
+    potential = (0,None)
+    last = None
     for current in moments:
         eligible,reasons = env['combo_pool'](Replay(current),current,tier_mode='standard',forecast_lookup=lookup)
+        assumed,_ = env['combo_pool'](Replay(current,True),current,tier_mode='standard',forecast_lookup=lookup)
+        if len(assumed)>potential[0]:
+            potential = (len(assumed),current.isoformat())
+        last = len(eligible)
         if len(eligible)>best[0]:
             best = (len(eligible),current.isoformat(),reasons)
         freshness_blocked = max(freshness_blocked,reasons.get('Line source missing or stale',0))
         eligibility_unknown = max(eligibility_unknown,reasons.get('Roster or injury check missing/stale',0))
     print('TIMING_REPLAY_RETAINED_HEALTH',len(moments),best[0],best[1],
-          'max_stale_rows',freshness_blocked,'max_missing_health_rows',eligibility_unknown,flush=True)
+          'max_stale_rows',freshness_blocked,'max_missing_health_rows',eligibility_unknown,
+          'end_count',last,'potential_if_missing_health_checks_passed',*potential,flush=True)
