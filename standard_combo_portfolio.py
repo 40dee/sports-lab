@@ -29,6 +29,10 @@ def portfolio_id(combo):
     return "std-diversified:" + combo["day"] + ":" + sha256(signature.encode()).hexdigest()
 
 
+def slate_combo_budget(distinct_legs):
+    return min(MAX_SLATE_COMBOS, (distinct_legs + 1) // 2)
+
+
 def choose_additions(saved, candidates):
     """Pick the highest score first, then rotate through sizes, players and games."""
     used = Counter(leg for combo in saved.values() for leg in legs_key(combo))
@@ -42,7 +46,7 @@ def choose_additions(saved, candidates):
             proposals[key] = (combo, legs)
 
     # Budget one combo for every two distinct legs, rounded up for thin slates.
-    limit = min(MAX_SLATE_COMBOS, (len(available_legs) + 1) // 2)
+    limit = slate_combo_budget(len(available_legs))
     sizes = {combo["size"] for combo in saved.values()}
     players = Counter()
     games = Counter()
