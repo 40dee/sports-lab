@@ -1,0 +1,185 @@
+name: Standard band inventory diagnostic
+on:
+  push:
+    branches: [research/standard-band-inventory-dec18]
+    paths: ['.github/workflows/standard-band-inventory-dec18.yml']
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Audit frozen legs and stored quote history using SELECT only
+        env:
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          from collections import Counter, defaultdict
+          from math import isclose, isfinite, prod
+          from statistics import mean
+          import json, os, re, urllib.request
+          
+          url = os.environ['TURSO_DATABASE_URL'].replace('libsql://', 'https://', 1).rstrip('/') + '/v2/pipeline'
+          headers = {'Authorization': 'Bearer ' + os.environ['TURSO_AUTH_TOKEN'], 'Content-Type': 'application/json'}
+          def read(sql, args):
+              request = {'requests': [{'type': 'execute', 'stmt': {'sql': sql, 'args': [
+                  {'type': 'text', 'value': arg} for arg in args]}}, {'type': 'close'}]}
+              req = urllib.request.Request(url, data=json.dumps(request).encode(), headers=headers)
+              with urllib.request.urlopen(req, timeout=90) as res:
+                  answer = json.load(res)['results'][0]
+              if answer['type'] != 'ok':
+                  raise RuntimeError(answer.get('error', {}).get('message', 'SELECT failed'))
+              return [[v.get('value') for v in row] for row in answer['response']['result']['rows']]
+          def emit(name, *values):
+              print('AUDIT', name, json.dumps(values, separators=(',', ':')), flush=True)
+          def prob(value):
+              try: p = float(value)
+              except (ValueError, TypeError): return None
+              return p if isfinite(p) and 0 <= p <= 1 else None
+          def eq(p, q):
+              return p is not None and q is not None and isclose(p, q, abs_tol=1e-9, rel_tol=0)
+          def clean(value):
+              return str(value or '').strip().lower()
+          def stat_of(leg):
+              card = leg['card']
+              for text in (card.get('Stat'), card.get('Stat Key'), leg.get('stat_group')):
+                  s = re.sub('[^a-z0-9+]', '', clean(text))
+                  if not s: continue
+                  if 'fantasy' in s: return 'Fantasy'
+                  if s in ('pra', 'pts+reb+ast', 'ast+pts+reb', 'points+rebounds+assists', 'ptsrebsasts', 'pointsreboundsassists', 'pointsreboundsassistscombo', 'playerpointsreboundsassists') or set(s.split('+')) == {'pts','reb','ast'}: return 'PRA'
+                  if s in ('3pm','fg3m','3ptm','threepointersmade','3pointersmade','3ptmade','3pointsmade','threepointers','3pointers','playerthrees','player3pointersmade','threes'): return '3PM'
+                  if s in ('pts','points','playerpoints'): return 'PTS'
+                  if s in ('reb','rebounds','playerrebounds'): return 'REB'
+                  if s in ('ast','assists','playerassists'): return 'AST'
+              return 'Other'
+          def leg_key(leg, stat):
+              c = leg['card']
+              event = leg.get('event_id') or c.get('Event ID') or c.get('Game ID')
+              player = leg.get('player_id') or c.get('Player ID') or c.get('Player')
+              try: line = float(c.get('Line'))
+              except (TypeError, ValueError): line = None
+              if event and player and stat and line is not None:
+                  return (str(event), str(player), clean(c.get('Stat Key')) or stat, line, clean(leg['direction']))
+              return ('forecast', leg.get('forecast_id'))
+          
+          
+          from datetime import datetime, timedelta
+          from zoneinfo import ZoneInfo
+          zone=ZoneInfo('America/Los_Angeles')
+          revision='cross-game-unique-stat-50-to-60-spread-under-10'
+          lo, hi = '2026-11-23','2026-12-18'
+          def stamp(s):
+              try: t=datetime.fromisoformat(str(s).replace('Z','+00:00'))
+              except ValueError:return None
+              return t if t.tzinfo else None
+          def num(x):
+              try: x=float(x)
+              except (TypeError,ValueError):return None
+              return x if isfinite(x) else None
+          def scan(sql,limit):
+              cursor=''
+              while True:
+                  page=read(sql,[cursor])
+                  for cursor,*data in page:yield cursor,*data
+                  if len(page)<limit:break
+          def band(p):return p is not None and .55<=p<=.60
+          def valid_id(v):
+              return clean(v) not in ('','none','null','nan','unknown')
+          stats=defaultdict(dict); v3=defaultdict(dict); actual=defaultdict(Counter); verified=defaultdict(Counter)
+          revs=defaultdict(Counter); current_records=defaultdict(Counter); examples=defaultdict(set)
+          standard_sizes=defaultdict(Counter); goblin_sizes=defaultdict(Counter)
+          game_days=set()
+          for key,payload,state in scan("""SELECT c.key,c.payload,json_extract(g.payload,'$.state')
+          FROM sports_records c LEFT JOIN sports_records g ON g.namespace='combo_grade' AND c.key=g.key
+          WHERE c.namespace='combo' AND c.key>? AND c.key NOT LIKE 'dashboard:%'
+          AND json_extract(c.payload,'$.day') BETWEEN '2026-11-23' AND '2026-12-18'
+          ORDER BY c.key LIMIT 100""",100):
+              c=json.loads(payload); d=c['day']; legs=c.get('legs') or []
+              if not 2<=len(legs)<=6:continue
+              game_days.add(d)
+              tiers={clean(l['card'].get('Line Type')) for l in legs}
+              if tiers=={'goblin'} and all(clean(l.get('direction'))=='more' for l in legs):
+                  goblin_sizes[d][len(legs)]+=1
+              if not tiers or not tiers<={'standard','regular'} or not all(clean(l.get('direction')) in ('more','less') for l in legs):continue
+              version=c.get('rules_version') or 'unknown'; rev=c.get('selection_revision') or version
+              is_v3=(version=='proven-edges-v3' and rev==revision)
+              standard_sizes[d][len(legs)]+=1
+              revs[version,rev]['combos']+=1
+              if is_v3:current_records[d][str(c.get('quote_mode') or 'unspecified')]+=1
+              all_mid=True
+              for l in legs:
+                  p=prob(l.get('model_probability')); coord=leg_key(l,stat_of(l))
+                  if not band(p):all_mid=False
+                  if p is not None and p>.60 and not eq(p,.60):
+                      revs[version,rev]['above60_appearances']+=1
+                      if state in ('ALL_HIT','MISSED') and d<= '2026-12-17':
+                          revs[version,rev]['above60_settled_appearances']+=1
+                          examples[version,rev].add((d,coord))
+                  if not band(p):continue
+                  stats[d][coord]=(stat_of(l),p,l)
+                  if is_v3:v3[d][coord]=(stat_of(l),p,l)
+              if is_v3 and all_mid:
+                  actual[d][len(legs)]+=1
+                  if c.get('quote_mode')=='verified':verified[d][len(legs)]+=1
+              if is_v3 and any(not (p is not None and .50<=p<=.60) for p in (prob(l.get('model_probability')) for l in legs)):
+                  revs[version,rev]['v3_outside_band_combo']+=1
+          forecast=defaultdict(dict); static=defaultdict(dict); dropped=Counter()
+          q="""SELECT key,json_object(
+          'card',json_remove(json_extract(payload,'$.card'),'$.Sportsbook Quotes'),
+          'created_at',json_extract(payload,'$.created_at'),'event',json_extract(payload,'$.event_id'),
+          'player',json_extract(payload,'$.result.player_id'),
+          'team',COALESCE(json_extract(payload,'$.result.team_id'),json_extract(payload,'$.card."Team ID"')),
+          'spread',COALESCE(json_extract(payload,'$.combo_home_spread'),CASE WHEN json_extract(payload,'$.result.game_context.available')=1 THEN json_extract(payload,'$.result.game_context.home_spread') END),
+          'games',json_extract(payload,'$.result.ranking_games'),'projection',json_extract(payload,'$.result.projection'),
+          'gap',json_extract(payload,'$.result.standardized_gap'),'direction',json_extract(payload,'$.result.direction'),
+          'tie',json_extract(payload,'$.result.tie'),'p',json_extract(payload,'$.result.estimated_hit_probability'))
+          FROM sports_records WHERE namespace='forecast' AND key>?
+          AND substr(json_extract(payload,'$.card."Start (UTC)"'),1,10) BETWEEN '2026-11-23' AND '2026-12-19'
+          AND lower(json_extract(payload,'$.card.Platform'))='prizepicks'
+          AND lower(json_extract(payload,'$.card."Line Type"')) IN ('standard','regular')
+          AND CAST(json_extract(payload,'$.result.estimated_hit_probability') as REAL) BETWEEN .55 AND .60
+          ORDER BY key LIMIT 120"""
+          for fid, payload in scan(q,120):
+              x=json.loads(payload); c=x['card']; start=stamp(c.get('Start (UTC)')); created=stamp(x.get('created_at')); p=prob(x['p'])
+              if not start or not created or created>=start-timedelta(minutes=5) or not band(p):continue
+              d=start.astimezone(zone).date().isoformat()
+              if not lo<=d<=hi:continue
+              stat=stat_of({'card':c})
+              side=clean(x['direction']); offerings=c.get('Available Sides',['MORE','LESS'])
+              if x.get('tie') or side not in ('more','less') or not isinstance(offerings,list) or side not in {clean(s) for s in offerings} or {clean(s) for s in offerings}-{'more','less'}:continue
+              player=x.get('player') or c.get('Player ID') or c.get('Player')
+              eventid=x.get('event') or c.get('Fixture ID')
+              line=num(c.get('Line'))
+              if not player or not eventid or line is None:continue
+              l={'card':c,'player_id':str(player),'event_id':str(eventid),'forecast_id':fid,'direction':side}
+              key=leg_key(l,stat)
+              forecast[d][key]=(stat,p,l)
+              if not valid_id(x.get('event')) or not valid_id(x.get('player')):dropped['event_or_player']+=1;continue
+              spread=num(x['spread'])
+              if spread is None or abs(spread)>=10:dropped['spread_missing_or_10plus']+=1;continue
+              hist=num(x['games']); gap=num(x['gap'])
+              if num(x['projection']) is None or gap is None or gap<0 or hist is None or hist<5:dropped['projection_gap_or_history']+=1;continue
+              static[d][key]=(stat,p,l)
+          def counts(items):return dict(sorted(Counter(v[0] for v in items.values()).items()))
+          def boundary(items):return sum(eq(p,.60) for _,p,_ in items.values())
+          snapshots=defaultdict(dict); current_board={}
+          for key,payload in scan("""SELECT key,payload FROM sports_records WHERE namespace='combo_suggestions' AND key>?
+          AND substr(key,1,10) BETWEEN '2026-11-23' AND '2026-12-18' ORDER BY key LIMIT 100""",100):
+              x=json.loads(payload); mode=x.get('tier_mode', 'mixed')
+              if mode!='standard':continue
+              tag=x.get('quote_mode') or ('research' if 'research' in key else 'verified-or-legacy')
+              snapshots[key[:10]][tag]=[x.get('eligible_players'),[int(k) for k,v in (x.get('sizes') or {}).items() if v],
+                x.get('input_version',[])[-1:] if isinstance(x.get('input_version'),list) else [],x.get('created_at')]
+          for v,val in sorted(revs.items()):
+              emit('revision',v,dict(val),len(examples[v]),sorted({d for d,_ in examples[v]}))
+          for d in sorted(game_days|set(forecast)|set(snapshots)):
+              emit('day',d,counts(stats[d]),counts(v3[d]),boundary(v3[d]),dict(actual[d]),dict(verified[d]),counts(forecast[d]),
+                   counts(static[d]),dict(current_records[d]),snapshots[d],dict(goblin_sizes[d]))
+          emit('static_rejections',dropped)
+          emit('done',len(game_days),sum(len(i) for i in v3.values()),sum(sum(z.values()) for z in actual.values()))
+          PY
