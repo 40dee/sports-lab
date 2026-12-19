@@ -31,21 +31,44 @@ def portfolio_id(combo):
 def choose_additions(saved, candidates):
     """Keep the candidate order, trying tighter ceilings for small portfolios."""
     used = Counter(leg for combo in saved.values() for leg in legs_key(combo))
-    proposed = {portfolio_id(combo): combo for combo in reversed(candidates)}
-    keys_by_id = {key: legs_key(combo) for key, combo in proposed.items() if key not in saved}
-    order = list(dict.fromkeys(portfolio_id(combo) for combo in candidates))
+    proposals = {}
+    groups = {}
+    for combo in candidates:
+        key = portfolio_id(combo)
+        if key in saved or key in proposals:
+            continue
+        proposals[key] = (combo, legs_key(combo))
+        groups.setdefault(combo["size"], []).append(key)
+    if not proposals:
+        return {}
+
+    sizes = sorted(groups, reverse=True)
+    orderings = [list(proposals)]
+    for size_order in (sizes, list(reversed(sizes))):
+        for offset in range(len(sizes)):
+            rotated = size_order[offset:] + size_order[:offset]
+            orderings.append([
+                groups[size][i] for i in range(max(map(len, groups.values())))
+                for size in rotated if i < len(groups[size])
+            ])
+
+    best, best_value = {}, (0, 0)
     for ceiling in range(MAX_LEG_USES, max(1, max(used.values(), default=0)) - 1, -1):
-        additions = {}
-        counts = used.copy()
-        for key in order:
-            legs = keys_by_id.get(key)
-            if not legs or any(counts[leg] >= ceiling for leg in legs):
+        for order in orderings:
+            additions = {}
+            counts = used.copy()
+            for key in order:
+                combo, legs = proposals[key]
+                if any(counts[leg] >= ceiling for leg in legs):
+                    continue
+                additions[key] = dict(combo, id=key)
+                counts.update(legs)
+            if not additions or 10 * max(counts.values()) > 3 * (len(saved) + len(additions)):
                 continue
-            additions[key] = dict(proposed[key], id=key)
-            counts.update(legs)
-        if len(additions) and 10 * max(counts.values()) <= 3 * (len(saved) + len(additions)):
-            return additions
-    return {}
+            value = (len({combo["size"] for combo in additions.values()}), len(additions))
+            if value > best_value:
+                best, best_value = additions, value
+    return best
 
 
 def saved_portfolio(store, day):
