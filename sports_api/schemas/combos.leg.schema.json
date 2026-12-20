@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "card": {
+      "type": [
+        "array",
+        "object",
+        "string",
+        "null"
+      ]
+    },
+    "direction": {
+      "type": "string"
+    },
+    "event_id": {
+      "type": "string"
+    },
+    "forecast_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "home_spread": {
+      "type": "number"
+    },
+    "line": {
+      "type": "number"
+    },
+    "model_probability": {
+      "type": "number"
+    },
+    "outcome": {
+      "type": "string"
+    },
+    "player": {
+      "type": "string"
+    },
+    "player_id": {
+      "type": "string"
+    },
+    "projection": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "stat_group": {
+      "type": "string"
+    },
+    "team_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "card",
+    "direction",
+    "forecast_id",
+    "projection"
+  ],
+  "title": "combos.leg",
+  "type": "object"
+}

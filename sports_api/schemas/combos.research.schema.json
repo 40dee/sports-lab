@@ -1,0 +1,413 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "cohort": {
+      "items": {
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "frozen": {
+      "items": {
+        "properties": {
+          "cohort": {
+            "properties": {
+              "Combo ID": {
+                "type": "string"
+              },
+              "Day": {
+                "type": "string"
+              },
+              "Legs": {
+                "type": "number"
+              },
+              "Policy": {
+                "type": "string"
+              },
+              "Result": {
+                "type": "string"
+              },
+              "Size": {
+                "type": "number"
+              },
+              "Wins": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "Combo ID",
+              "Day",
+              "Legs",
+              "Policy",
+              "Result",
+              "Size",
+              "Wins"
+            ],
+            "type": "object"
+          },
+          "combo": {
+            "properties": {
+              "created_at": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "day": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              },
+              "legs": {
+                "items": {
+                  "properties": {
+                    "card": {
+                      "type": [
+                        "array",
+                        "object",
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "direction": {
+                      "type": "string"
+                    },
+                    "event_id": {
+                      "type": "string"
+                    },
+                    "forecast_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "home_spread": {
+                      "type": "number"
+                    },
+                    "model_probability": {
+                      "type": "number"
+                    },
+                    "player_id": {
+                      "type": "string"
+                    },
+                    "projection": {
+                      "anyOf": [
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "stat_group": {
+                      "type": "string"
+                    },
+                    "team_id": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "card",
+                    "direction",
+                    "event_id",
+                    "forecast_id",
+                    "home_spread",
+                    "model_probability",
+                    "player_id",
+                    "projection",
+                    "stat_group",
+                    "team_id"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "policy": {
+                "type": "string"
+              },
+              "ranking_model": {
+                "properties": {
+                  "version": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "version"
+                ],
+                "type": "object"
+              },
+              "ranking_score": {
+                "type": "number"
+              },
+              "rules_version": {
+                "type": "string"
+              },
+              "selection_revision": {
+                "type": "string"
+              },
+              "size": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "created_at",
+              "day",
+              "id",
+              "legs",
+              "policy",
+              "ranking_model",
+              "ranking_score",
+              "rules_version",
+              "selection_revision",
+              "size"
+            ],
+            "type": "object"
+          },
+          "combo_id": {
+            "type": "string"
+          },
+          "grade": {
+            "type": [
+              "array",
+              "object",
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "cohort",
+          "combo",
+          "combo_id",
+          "grade"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "suggestions": {
+      "items": {
+        "properties": {
+          "combo": {
+            "properties": {
+              "created_at": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "day": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              },
+              "legs": {
+                "items": {
+                  "properties": {
+                    "card": {
+                      "type": [
+                        "array",
+                        "object",
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "direction": {
+                      "type": "string"
+                    },
+                    "event_id": {
+                      "type": "string"
+                    },
+                    "forecast_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "home_spread": {
+                      "type": "number"
+                    },
+                    "model_probability": {
+                      "type": "number"
+                    },
+                    "player_id": {
+                      "type": "string"
+                    },
+                    "projection": {
+                      "anyOf": [
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "stat_group": {
+                      "type": "string"
+                    },
+                    "team_id": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "card",
+                    "direction",
+                    "event_id",
+                    "forecast_id",
+                    "home_spread",
+                    "model_probability",
+                    "player_id",
+                    "projection",
+                    "stat_group",
+                    "team_id"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "policy": {
+                "type": "string"
+              },
+              "ranking_model": {
+                "properties": {
+                  "version": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "version"
+                ],
+                "type": "object"
+              },
+              "ranking_score": {
+                "type": "number"
+              },
+              "rules_version": {
+                "type": "string"
+              },
+              "selection_revision": {
+                "type": "string"
+              },
+              "size": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "created_at",
+              "day",
+              "id",
+              "legs",
+              "policy",
+              "ranking_model",
+              "ranking_score",
+              "rules_version",
+              "selection_revision",
+              "size"
+            ],
+            "type": "object"
+          },
+          "combo_id": {
+            "type": "string"
+          },
+          "grade": {
+            "type": [
+              "array",
+              "object",
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "combo",
+          "combo_id",
+          "grade"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "summary": {
+      "properties": {
+        "by_size_and_policy": {
+          "items": {
+            "properties": {
+              "All hit": {
+                "type": "number"
+              },
+              "All-hit rate": {
+                "type": [
+                  "string",
+                  "number",
+                  "null"
+                ]
+              },
+              "Days": {
+                "type": "number"
+              },
+              "Missed": {
+                "type": "number"
+              },
+              "Pending / void review": {
+                "type": "number"
+              },
+              "Players": {
+                "type": "number"
+              },
+              "Policy": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "All hit",
+              "All-hit rate",
+              "Days",
+              "Missed",
+              "Pending / void review",
+              "Players",
+              "Policy"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "chart": {
+          "items": {},
+          "type": "array"
+        },
+        "patterns": {
+          "items": {},
+          "type": "array"
+        }
+      },
+      "required": [
+        "by_size_and_policy",
+        "chart",
+        "patterns"
+      ],
+      "type": "object"
+    }
+  },
+  "title": "combos.research",
+  "type": "object"
+}

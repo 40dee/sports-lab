@@ -11233,10 +11233,12 @@ def consensus_edge_info(card, result, board_rows=None):
 
 def line_edge_info(card, result, board_rows=None):
     from core.play_markets import line_edge_info as shared
+    saved_rows = []
     if board_rows is None:
-        return shared(card, result, st.session_state.get('v4_rows', []),
-                      st.session_state.get('_ui_saved_quote_rows', []))
-    return shared(card, result, board_rows)
+        board_rows = st.session_state.get('v4_rows', [])
+        saved_rows = st.session_state.get('_ui_saved_quote_rows', [])
+    return shared(card, result, board_rows, saved_rows, compare=engine_no_vig,
+                  team_key=engine_team_key, columns_for=market_columns, weights_for=fantasy_weights)
 
 
 def _has_pinnacle(books=None, book=None):
@@ -11833,7 +11835,8 @@ def moved_line_quote_reference(cards, rows, saved_rows, reference):
 @st.cache_data(ttl=300, max_entries=8, show_spinner=False)
 def calculate_moved_line_picks(cards, rows, saved_rows, quote_reference):
     from core.settings_reports import calculate_moved_line_picks as shared
-    return shared(cards, rows, saved_rows, quote_reference, compare=engine_no_vig)
+    return shared(cards, rows, saved_rows, quote_reference, compare=engine_no_vig,
+                  columns_for=market_columns, signature_for=market_signature, sides_for=pick_offered_sides)
 
 
 def plays_page(records, view_key, per_page=50):

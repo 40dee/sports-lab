@@ -1,0 +1,1318 @@
+{
+  "combos.goblin": [
+    {
+      "combo_id": "a2180b404227737bf459c6e4b2852e8aeddd670681da73dba86de413577f9e6d",
+      "day": "2026-12-19",
+      "id": "a2180b404227737bf459c6e4b2852e8aeddd670681da73dba86de413577f9e6d",
+      "kind": "suggestion",
+      "legs": [
+        {
+          "card": {
+            "Line": 21.5,
+            "Line Type": "Goblin",
+            "Player": "Fantasy Example",
+            "Start (UTC)": "2026-12-20T00:30:00+00:00",
+            "Stat": "Fantasy Score"
+          },
+          "direction": "MORE",
+          "forecast_id": "44890e3684048628073effd6759e6172cd65511e228b2d795722dd98392b1a4a",
+          "line": 21.5,
+          "outcome": "PENDING",
+          "player": "Fantasy Example",
+          "projection": 22.7345
+        },
+        {
+          "card": {
+            "Line": 22.5,
+            "Line Type": "Goblin",
+            "Player": "Goblin Example",
+            "Start (UTC)": "2026-12-20T00:50:00+00:00",
+            "Stat": "Fantasy Score"
+          },
+          "direction": "MORE",
+          "forecast_id": "db5eb411ec077ff584739f1748ebb36c87399f2c3b36787e10749c513c74befd",
+          "line": 22.5,
+          "outcome": "PENDING",
+          "player": "Goblin Example",
+          "projection": 23.7345
+        }
+      ],
+      "outcome": "Pending"
+    },
+    {
+      "combo_id": "goblin-saved",
+      "created_at": "2026-12-19T22:58:00+00:00",
+      "day": "2026-12-19",
+      "id": "goblin-saved",
+      "kind": "saved",
+      "legs": [
+        {
+          "card": {
+            "Available Sides": [
+              "MORE"
+            ],
+            "Decoded": true,
+            "Fixture ID": "3",
+            "Game": "Home 3 vs Away 3",
+            "Line": 21.5,
+            "Line Type": "Goblin",
+            "Odds checked (UTC)": "2026-12-19T22:50:00+00:00",
+            "Period": "result",
+            "Platform": "prizepicks",
+            "Player": "Fantasy Example",
+            "Start (UTC)": "2026-12-20T00:30:00+00:00",
+            "Stat": "Fantasy Score",
+            "Stat Key": [
+              "PTS",
+              "REB",
+              "AST",
+              "STL",
+              "BLK",
+              "TOV"
+            ]
+          },
+          "direction": "MORE",
+          "forecast_id": "44890e3684048628073effd6759e6172cd65511e228b2d795722dd98392b1a4a",
+          "line": 21.5,
+          "outcome": "PENDING",
+          "player": "Fantasy Example",
+          "projection": 22.7345
+        },
+        {
+          "card": {
+            "Available Sides": [
+              "MORE"
+            ],
+            "Decoded": true,
+            "Fixture ID": "4",
+            "Game": "Home 4 vs Away 4",
+            "Line": 22.5,
+            "Line Type": "Goblin",
+            "Odds checked (UTC)": "2026-12-19T22:50:00+00:00",
+            "Period": "result",
+            "Platform": "prizepicks",
+            "Player": "Goblin Example",
+            "Start (UTC)": "2026-12-20T00:50:00+00:00",
+            "Stat": "Fantasy Score",
+            "Stat Key": [
+              "PTS",
+              "REB",
+              "AST",
+              "STL",
+              "BLK",
+              "TOV"
+            ]
+          },
+          "direction": "MORE",
+          "forecast_id": "db5eb411ec077ff584739f1748ebb36c87399f2c3b36787e10749c513c74befd",
+          "line": 22.5,
+          "outcome": "PENDING",
+          "player": "Goblin Example",
+          "projection": 23.7345
+        }
+      ],
+      "outcome": "Pending"
+    }
+  ],
+  "combos.leg": [
+    {
+      "card": {
+        "Available Sides": [
+          "MORE",
+          "LESS"
+        ],
+        "Decoded": true,
+        "Fixture ID": "0",
+        "Game": "Home 0 vs Away 0",
+        "Line": 18.5,
+        "Line Type": "Standard",
+        "Odds checked (UTC)": "2026-12-19T22:50:00+00:00",
+        "Period": "result",
+        "Platform": "prizepicks",
+        "Player": "Anchor Example",
+        "Start (UTC)": "2026-12-19T23:30:00+00:00",
+        "Stat": "Points",
+        "Stat Key": [
+          "PTS"
+        ]
+      },
+      "direction": "MORE",
+      "event_id": "0",
+      "forecast_id": "52bf50e04ff9be8cade212ae1a2746fd1c0954c3e5474a7f25e492e240daaf14",
+      "home_spread": 2.1,
+      "model_probability": 0.56,
+      "player_id": "0",
+      "projection": 19.7345,
+      "stat_group": "Points",
+      "team_id": "0"
+    },
+    {
+      "card": {
+        "Available Sides": [
+          "MORE",
+          "LESS"
+        ],
+        "Decoded": true,
+        "Fixture ID": "1",
+        "Game": "Home 1 vs Away 1",
+        "Line": 19.5,
+        "Line Type": "Regular",
+        "Odds checked (UTC)": "2026-12-19T22:50:00+00:00",
+        "Period": "result",
+        "Platform": "prizepicks",
+        "Player": "Board Example",
+        "Start (UTC)": "2026-12-19T23:50:00+00:00",
+        "Stat": "Rebounds",
+        "Stat Key": [
+          "REB"
+        ]
+      },
+      "direction": "MORE",
+      "event_id": "1",
+      "forecast_id": "1bf555134f7f00b5d22d24b7027bdf49d546c9503ea03492cdd4cb4000778e12",
+      "home_spread": 2.1,
+      "model_probability": 0.56,
+      "player_id": "1",
+      "projection": 20.7345,
+      "stat_group": "Rebounds",
+      "team_id": "1"
+    },
+    {
+      "card": {
+        "Line": 21.5,
+        "Line Type": "Goblin",
+        "Player": "Fantasy Example",
+        "Start (UTC)": "2026-12-20T00:30:00+00:00",
+        "Stat": "Fantasy Score"
+      },
+      "direction": "MORE",
+      "forecast_id": "44890e3684048628073effd6759e6172cd65511e228b2d795722dd98392b1a4a",
+      "line": 21.5,
+      "outcome": "PENDING",
+      "player": "Fantasy Example",
+      "projection": 22.7345
+    },
+    {
+      "card": {
+        "Line": 22.5,
+        "Line Type": "Goblin",
+        "Player": "Goblin Example",
+        "Start (UTC)": "2026-12-20T00:50:00+00:00",
+        "Stat": "Fantasy Score"
+      },
+      "direction": "MORE",
+      "forecast_id": "db5eb411ec077ff584739f1748ebb36c87399f2c3b36787e10749c513c74befd",
+      "line": 22.5,
+      "outcome": "PENDING",
+      "player": "Goblin Example",
+      "projection": 23.7345
+    },
+    {
+      "card": {
+        "Available Sides": [
+          "MORE"
+        ],
+        "Decoded": true,
+        "Fixture ID": "3",
+        "Game": "Home 3 vs Away 3",
+        "Line": 21.5,
+        "Line Type": "Goblin",
+        "Odds checked (UTC)": "2026-12-19T22:50:00+00:00",
+        "Period": "result",
+        "Platform": "prizepicks",
+        "Player": "Fantasy Example",
+        "Start (UTC)": "2026-12-20T00:30:00+00:00",
+        "Stat": "Fantasy Score",
+        "Stat Key": [
+          "PTS",
+          "REB",
+          "AST",
+          "STL",
+          "BLK",
+          "TOV"
+        ]
+      },
+      "direction": "MORE",
+      "forecast_id": "44890e3684048628073effd6759e6172cd65511e228b2d795722dd98392b1a4a",
+      "line": 21.5,
+      "outcome": "PENDING",
+      "player": "Fantasy Example",
+      "projection": 22.7345
+    },
+    {
+      "card": {
+        "Available Sides": [
+          "MORE"
+        ],
+        "Decoded": true,
+        "Fixture ID": "4",
+        "Game": "Home 4 vs Away 4",
+        "Line": 22.5,
+        "Line Type": "Goblin",
+        "Odds checked (UTC)": "2026-12-19T22:50:00+00:00",
+        "Period": "result",
+        "Platform": "prizepicks",
+        "Player": "Goblin Example",
+        "Start (UTC)": "2026-12-20T00:50:00+00:00",
+        "Stat": "Fantasy Score",
+        "Stat Key": [
+          "PTS",
+          "REB",
+          "AST",
+          "STL",
+          "BLK",
+          "TOV"
+        ]
+      },
+      "direction": "MORE",
+      "forecast_id": "db5eb411ec077ff584739f1748ebb36c87399f2c3b36787e10749c513c74befd",
+      "line": 22.5,
+      "outcome": "PENDING",
+      "player": "Goblin Example",
+      "projection": 23.7345
+    },
+    {
+      "card": {
+        "Available Sides": [
+          "MORE",
+          "LESS"
+        ],
+        "Decoded": true,
+        "Fixture ID": "0",
+        "Game": "Home 0 vs Away 0",
+        "Line": 18.5,
+        "Line Type": "Standard",
+        "Odds checked (UTC)": "2026-12-19T22:50:00+00:00",
+        "Period": "result",
+        "Platform": "prizepicks",
+        "Player": "Anchor Example",
+        "Start (UTC)": "2026-12-19T23:30:00+00:00",
+        "Stat": "Points",
+        "Stat Key": [
+          "PTS"
+        ]
+      },
+      "direction": "MORE",
+      "event_id": "0",
+      "forecast_id": "52bf50e04ff9be8cade212ae1a2746fd1c0954c3e5474a7f25e492e240daaf14",
+      "home_spread": 2.1,
+      "model_probability": 0.56,
+      "player_id": "0",
+      "projection": 19.7345,
+      "stat_group": "Points",
+      "team_id": "0"
+    },
+    {
+      "card": {
+        "Available Sides": [
+          "MORE",
+          "LESS"
+        ],
+        "Decoded": true,
+        "Fixture ID": "1",
+        "Game": "Home 1 vs Away 1",
+        "Line": 19.5,
+        "Line Type": "Regular",
+        "Odds checked (UTC)": "2026-12-19T22:50:00+00:00",
+        "Period": "result",
+        "Platform": "prizepicks",
+        "Player": "Board Example",
+        "Start (UTC)": "2026-12-19T23:50:00+00:00",
+        "Stat": "Rebounds",
+        "Stat Key": [
+          "REB"
+        ]
+      },
+      "direction": "MORE",
+      "event_id": "1",
+      "forecast_id": "1bf555134f7f00b5d22d24b7027bdf49d546c9503ea03492cdd4cb4000778e12",
+      "home_spread": 2.1,
+      "model_probability": 0.56,
+      "player_id": "1",
+      "projection": 20.7345,
+      "stat_group": "Rebounds",
+      "team_id": "1"
+    },
+    {
+      "card": {
+        "Available Sides": [
+          "MORE",
+          "LESS"
+        ],
+        "Decoded": true,
+        "Fixture ID": "0",
+        "Game": "Home 0 vs Away 0",
+        "Line": 18.5,
+        "Line Type": "Standard",
+        "Odds checked (UTC)": "2026-12-19T22:50:00+00:00",
+        "Period": "result",
+        "Platform": "prizepicks",
+        "Player": "Anchor Example",
+        "Start (UTC)": "2026-12-19T23:30:00+00:00",
+        "Stat": "Points",
+        "Stat Key": [
+          "PTS"
+        ]
+      },
+      "direction": "MORE",
+      "event_id": "0",
+      "forecast_id": "52bf50e04ff9be8cade212ae1a2746fd1c0954c3e5474a7f25e492e240daaf14",
+      "home_spread": 2.1,
+      "model_probability": 0.56,
+      "player_id": "0",
+      "projection": 19.7345,
+      "stat_group": "Points",
+      "team_id": "0"
+    },
+    {
+      "card": {
+        "Available Sides": [
+          "MORE",
+          "LESS"
+        ],
+        "Decoded": true,
+        "Fixture ID": "1",
+        "Game": "Home 1 vs Away 1",
+        "Line": 19.5,
+        "Line Type": "Regular",
+        "Odds checked (UTC)": "2026-12-19T22:50:00+00:00",
+        "Period": "result",
+        "Platform": "prizepicks",
+        "Player": "Board Example",
+        "Start (UTC)": "2026-12-19T23:50:00+00:00",
+        "Stat": "Rebounds",
+        "Stat Key": [
+          "REB"
+        ]
+      },
+      "direction": "MORE",
+      "event_id": "1",
+      "forecast_id": "1bf555134f7f00b5d22d24b7027bdf49d546c9503ea03492cdd4cb4000778e12",
+      "home_spread": 2.1,
+      "model_probability": 0.56,
+      "player_id": "1",
+      "projection": 20.7345,
+      "stat_group": "Rebounds",
+      "team_id": "1"
+    }
+  ],
+  "combos.played": [
+    {
+      "combo_id": "suggested",
+      "created_at": "2026-12-19T22:57:00+00:00",
+      "day": "2026-12-19",
+      "entry": {
+        "active": true,
+        "combo_id": "suggested",
+        "marked_at": "2026-12-19T22:58:00+00:00"
+      },
+      "grade": {
+        "legs": [
+          {
+            "actual": null,
+            "forecast_id": "52bf50e04ff9be8cade212ae1a2746fd1c0954c3e5474a7f25e492e240daaf14",
+            "outcome": "PENDING"
+          },
+          {
+            "actual": null,
+            "forecast_id": "1bf555134f7f00b5d22d24b7027bdf49d546c9503ea03492cdd4cb4000778e12",
+            "outcome": "PENDING"
+          }
+        ],
+        "losses": 0,
+        "note": "Model direction results; PrizePicks DNP, reboot and payout settlement can differ.",
+        "pending": 2,
+        "state": "PENDING",
+        "voids": 0,
+        "wins": 0
+      },
+      "id": "suggested",
+      "kind": "marked",
+      "legs": [
+        {
+          "card": {
+            "Available Sides": [
+              "MORE",
+              "LESS"
+            ],
+            "Decoded": true,
+            "Fixture ID": "0",
+            "Game": "Home 0 vs Away 0",
+            "Line": 18.5,
+            "Line Type": "Standard",
+            "Odds checked (UTC)": "2026-12-19T22:50:00+00:00",
+            "Period": "result",
+            "Platform": "prizepicks",
+            "Player": "Anchor Example",
+            "Start (UTC)": "2026-12-19T23:30:00+00:00",
+            "Stat": "Points",
+            "Stat Key": [
+              "PTS"
+            ]
+          },
+          "direction": "MORE",
+          "event_id": "0",
+          "forecast_id": "52bf50e04ff9be8cade212ae1a2746fd1c0954c3e5474a7f25e492e240daaf14",
+          "home_spread": 2.1,
+          "model_probability": 0.56,
+          "player_id": "0",
+          "projection": 19.7345,
+          "stat_group": "Points",
+          "team_id": "0"
+        },
+        {
+          "card": {
+            "Available Sides": [
+              "MORE",
+              "LESS"
+            ],
+            "Decoded": true,
+            "Fixture ID": "1",
+            "Game": "Home 1 vs Away 1",
+            "Line": 19.5,
+            "Line Type": "Regular",
+            "Odds checked (UTC)": "2026-12-19T22:50:00+00:00",
+            "Period": "result",
+            "Platform": "prizepicks",
+            "Player": "Board Example",
+            "Start (UTC)": "2026-12-19T23:50:00+00:00",
+            "Stat": "Rebounds",
+            "Stat Key": [
+              "REB"
+            ]
+          },
+          "direction": "MORE",
+          "event_id": "1",
+          "forecast_id": "1bf555134f7f00b5d22d24b7027bdf49d546c9503ea03492cdd4cb4000778e12",
+          "home_spread": 2.1,
+          "model_probability": 0.56,
+          "player_id": "1",
+          "projection": 20.7345,
+          "stat_group": "Rebounds",
+          "team_id": "1"
+        }
+      ],
+      "policy": "balanced-v1",
+      "ranking_model": {
+        "version": "proven-edges-v3"
+      },
+      "ranking_score": 0.3136,
+      "rules_version": "proven-edges-v3",
+      "selection_revision": "cross-game-unique-stat-50-to-60-spread-under-10",
+      "settlement": null,
+      "size": 2
+    },
+    {
+      "combo_id": "suggested",
+      "created_at": "2026-12-19T22:57:00+00:00",
+      "day": "2026-12-19",
+      "entry": {
+        "combo_id": "suggested",
+        "entry_id": "paper-entry",
+        "entry_type": "Power",
+        "stake": 1,
+        "terms": {
+          "0": 0,
+          "1": 0,
+          "2": 3
+        }
+      },
+      "grade": {
+        "state": "PENDING",
+        "wins": 0
+      },
+      "id": "suggested",
+      "kind": "actual",
+      "legs": [
+        {
+          "card": {
+            "Available Sides": [
+              "MORE",
+              "LESS"
+            ],
+            "Decoded": true,
+            "Fixture ID": "0",
+            "Game": "Home 0 vs Away 0",
+            "Line": 18.5,
+            "Line Type": "Standard",
+            "Odds checked (UTC)": "2026-12-19T22:50:00+00:00",
+            "Period": "result",
+            "Platform": "prizepicks",
+            "Player": "Anchor Example",
+            "Start (UTC)": "2026-12-19T23:30:00+00:00",
+            "Stat": "Points",
+            "Stat Key": [
+              "PTS"
+            ]
+          },
+          "direction": "MORE",
+          "event_id": "0",
+          "forecast_id": "52bf50e04ff9be8cade212ae1a2746fd1c0954c3e5474a7f25e492e240daaf14",
+          "home_spread": 2.1,
+          "model_probability": 0.56,
+          "player_id": "0",
+          "projection": 19.7345,
+          "stat_group": "Points",
+          "team_id": "0"
+        },
+        {
+          "card": {
+            "Available Sides": [
+              "MORE",
+              "LESS"
+            ],
+            "Decoded": true,
+            "Fixture ID": "1",
+            "Game": "Home 1 vs Away 1",
+            "Line": 19.5,
+            "Line Type": "Regular",
+            "Odds checked (UTC)": "2026-12-19T22:50:00+00:00",
+            "Period": "result",
+            "Platform": "prizepicks",
+            "Player": "Board Example",
+            "Start (UTC)": "2026-12-19T23:50:00+00:00",
+            "Stat": "Rebounds",
+            "Stat Key": [
+              "REB"
+            ]
+          },
+          "direction": "MORE",
+          "event_id": "1",
+          "forecast_id": "1bf555134f7f00b5d22d24b7027bdf49d546c9503ea03492cdd4cb4000778e12",
+          "home_spread": 2.1,
+          "model_probability": 0.56,
+          "player_id": "1",
+          "projection": 20.7345,
+          "stat_group": "Rebounds",
+          "team_id": "1"
+        }
+      ],
+      "policy": "balanced-v1",
+      "ranking_model": {
+        "version": "proven-edges-v3"
+      },
+      "ranking_score": 0.3136,
+      "rules_version": "proven-edges-v3",
+      "selection_revision": "cross-game-unique-stat-50-to-60-spread-under-10",
+      "settlement": {
+        "Profit": null,
+        "Return": null,
+        "Status": "Pending games"
+      },
+      "size": 2
+    }
+  ],
+  "combos.research": {
+    "frozen": [
+      {
+        "cohort": {
+          "Combo ID": "suggested",
+          "Day": "2026-12-19",
+          "Legs": 2,
+          "Policy": "balanced-v1",
+          "Result": "PENDING",
+          "Size": 2,
+          "Wins": 0
+        },
+        "combo": {
+          "created_at": "2026-12-19T22:57:00+00:00",
+          "day": "2026-12-19",
+          "id": "suggested",
+          "legs": [
+            {
+              "card": {
+                "Available Sides": [
+                  "MORE",
+                  "LESS"
+                ],
+                "Decoded": true,
+                "Fixture ID": "0",
+                "Game": "Home 0 vs Away 0",
+                "Line": 18.5,
+                "Line Type": "Standard",
+                "Odds checked (UTC)": "2026-12-19T22:50:00+00:00",
+                "Period": "result",
+                "Platform": "prizepicks",
+                "Player": "Anchor Example",
+                "Start (UTC)": "2026-12-19T23:30:00+00:00",
+                "Stat": "Points",
+                "Stat Key": [
+                  "PTS"
+                ]
+              },
+              "direction": "MORE",
+              "event_id": "0",
+              "forecast_id": "52bf50e04ff9be8cade212ae1a2746fd1c0954c3e5474a7f25e492e240daaf14",
+              "home_spread": 2.1,
+              "model_probability": 0.56,
+              "player_id": "0",
+              "projection": 19.7345,
+              "stat_group": "Points",
+              "team_id": "0"
+            },
+            {
+              "card": {
+                "Available Sides": [
+                  "MORE",
+                  "LESS"
+                ],
+                "Decoded": true,
+                "Fixture ID": "1",
+                "Game": "Home 1 vs Away 1",
+                "Line": 19.5,
+                "Line Type": "Regular",
+                "Odds checked (UTC)": "2026-12-19T22:50:00+00:00",
+                "Period": "result",
+                "Platform": "prizepicks",
+                "Player": "Board Example",
+                "Start (UTC)": "2026-12-19T23:50:00+00:00",
+                "Stat": "Rebounds",
+                "Stat Key": [
+                  "REB"
+                ]
+              },
+              "direction": "MORE",
+              "event_id": "1",
+              "forecast_id": "1bf555134f7f00b5d22d24b7027bdf49d546c9503ea03492cdd4cb4000778e12",
+              "home_spread": 2.1,
+              "model_probability": 0.56,
+              "player_id": "1",
+              "projection": 20.7345,
+              "stat_group": "Rebounds",
+              "team_id": "1"
+            }
+          ],
+          "policy": "balanced-v1",
+          "ranking_model": {
+            "version": "proven-edges-v3"
+          },
+          "ranking_score": 0.3136,
+          "rules_version": "proven-edges-v3",
+          "selection_revision": "cross-game-unique-stat-50-to-60-spread-under-10",
+          "size": 2
+        },
+        "combo_id": "suggested",
+        "grade": {
+          "state": "PENDING",
+          "wins": 0
+        }
+      }
+    ],
+    "suggestions": [
+      {
+        "combo": {
+          "created_at": "2026-12-19T22:57:00+00:00",
+          "day": "2026-12-19",
+          "id": "suggested",
+          "legs": [
+            {
+              "card": {
+                "Available Sides": [
+                  "MORE",
+                  "LESS"
+                ],
+                "Decoded": true,
+                "Fixture ID": "0",
+                "Game": "Home 0 vs Away 0",
+                "Line": 18.5,
+                "Line Type": "Standard",
+                "Odds checked (UTC)": "2026-12-19T22:50:00+00:00",
+                "Period": "result",
+                "Platform": "prizepicks",
+                "Player": "Anchor Example",
+                "Start (UTC)": "2026-12-19T23:30:00+00:00",
+                "Stat": "Points",
+                "Stat Key": [
+                  "PTS"
+                ]
+              },
+              "direction": "MORE",
+              "event_id": "0",
+              "forecast_id": "52bf50e04ff9be8cade212ae1a2746fd1c0954c3e5474a7f25e492e240daaf14",
+              "home_spread": 2.1,
+              "model_probability": 0.56,
+              "player_id": "0",
+              "projection": 19.7345,
+              "stat_group": "Points",
+              "team_id": "0"
+            },
+            {
+              "card": {
+                "Available Sides": [
+                  "MORE",
+                  "LESS"
+                ],
+                "Decoded": true,
+                "Fixture ID": "1",
+                "Game": "Home 1 vs Away 1",
+                "Line": 19.5,
+                "Line Type": "Regular",
+                "Odds checked (UTC)": "2026-12-19T22:50:00+00:00",
+                "Period": "result",
+                "Platform": "prizepicks",
+                "Player": "Board Example",
+                "Start (UTC)": "2026-12-19T23:50:00+00:00",
+                "Stat": "Rebounds",
+                "Stat Key": [
+                  "REB"
+                ]
+              },
+              "direction": "MORE",
+              "event_id": "1",
+              "forecast_id": "1bf555134f7f00b5d22d24b7027bdf49d546c9503ea03492cdd4cb4000778e12",
+              "home_spread": 2.1,
+              "model_probability": 0.56,
+              "player_id": "1",
+              "projection": 20.7345,
+              "stat_group": "Rebounds",
+              "team_id": "1"
+            }
+          ],
+          "policy": "balanced-v1",
+          "ranking_model": {
+            "version": "proven-edges-v3"
+          },
+          "ranking_score": 0.3136,
+          "rules_version": "proven-edges-v3",
+          "selection_revision": "cross-game-unique-stat-50-to-60-spread-under-10",
+          "size": 2
+        },
+        "combo_id": "suggested",
+        "grade": {
+          "state": "PENDING",
+          "wins": 0
+        }
+      }
+    ],
+    "summary": {
+      "by_size_and_policy": [
+        {
+          "All hit": 0,
+          "All-hit rate": null,
+          "Days": 1,
+          "Missed": 0,
+          "Pending / void review": 1,
+          "Players": 2,
+          "Policy": "balanced-v1"
+        }
+      ],
+      "chart": [],
+      "patterns": []
+    }
+  },
+  "combos.suggestions": [
+    {
+      "combo_id": "suggested",
+      "created_at": "2026-12-19T22:57:00+00:00",
+      "day": "2026-12-19",
+      "id": "suggested",
+      "injuries": [],
+      "legs": [
+        {
+          "card": {
+            "Available Sides": [
+              "MORE",
+              "LESS"
+            ],
+            "Decoded": true,
+            "Fixture ID": "0",
+            "Game": "Home 0 vs Away 0",
+            "Line": 18.5,
+            "Line Type": "Standard",
+            "Odds checked (UTC)": "2026-12-19T22:50:00+00:00",
+            "Period": "result",
+            "Platform": "prizepicks",
+            "Player": "Anchor Example",
+            "Start (UTC)": "2026-12-19T23:30:00+00:00",
+            "Stat": "Points",
+            "Stat Key": [
+              "PTS"
+            ]
+          },
+          "direction": "MORE",
+          "event_id": "0",
+          "forecast_id": "52bf50e04ff9be8cade212ae1a2746fd1c0954c3e5474a7f25e492e240daaf14",
+          "home_spread": 2.1,
+          "model_probability": 0.56,
+          "player_id": "0",
+          "projection": 19.7345,
+          "stat_group": "Points",
+          "team_id": "0"
+        },
+        {
+          "card": {
+            "Available Sides": [
+              "MORE",
+              "LESS"
+            ],
+            "Decoded": true,
+            "Fixture ID": "1",
+            "Game": "Home 1 vs Away 1",
+            "Line": 19.5,
+            "Line Type": "Regular",
+            "Odds checked (UTC)": "2026-12-19T22:50:00+00:00",
+            "Period": "result",
+            "Platform": "prizepicks",
+            "Player": "Board Example",
+            "Start (UTC)": "2026-12-19T23:50:00+00:00",
+            "Stat": "Rebounds",
+            "Stat Key": [
+              "REB"
+            ]
+          },
+          "direction": "MORE",
+          "event_id": "1",
+          "forecast_id": "1bf555134f7f00b5d22d24b7027bdf49d546c9503ea03492cdd4cb4000778e12",
+          "home_spread": 2.1,
+          "model_probability": 0.56,
+          "player_id": "1",
+          "projection": 20.7345,
+          "stat_group": "Rebounds",
+          "team_id": "1"
+        }
+      ],
+      "policy": "balanced-v1",
+      "ranking_model": {
+        "version": "proven-edges-v3"
+      },
+      "ranking_score": 0.3136,
+      "ready": false,
+      "review_note": "Review needed: player availability check changed or expired.",
+      "rules_version": "proven-edges-v3",
+      "selection_revision": "cross-game-unique-stat-50-to-60-spread-under-10",
+      "size": 2
+    }
+  ],
+  "plays.board": {
+    "coverage": {
+      "board_scan_at": "2026-12-19T22:45:00+00:00",
+      "checked_at": "2026-12-19T22:57:00+00:00",
+      "imported": 5,
+      "ready": 5
+    },
+    "day": "2026-12-19",
+    "hidden_alternates": 0,
+    "needs_verification": 0
+  },
+  "plays.card": [
+    {
+      "card": {
+        "Available Sides": [
+          "MORE",
+          "LESS"
+        ],
+        "Decoded": true,
+        "Fixture ID": "2",
+        "Game": "Home 2 vs Away 2",
+        "Line": 20.5,
+        "Line Type": "Standard",
+        "Odds checked (UTC)": "2026-12-19T22:50:00+00:00",
+        "Period": "result",
+        "Platform": "prizepicks",
+        "Player": "Combo Example",
+        "Start (UTC)": "2026-12-20T00:10:00+00:00",
+        "Stat": "Points + Rebounds + Assists",
+        "Stat Key": [
+          "PTS",
+          "REB",
+          "AST"
+        ]
+      },
+      "direction": "MORE",
+      "footer": [
+        "Saved quote captured Dec 19, 02:50 PM PT; daily board retained. Confirm the posted line before playing. · Estimates experimental"
+      ],
+      "forecast_id": "97a2372ba6a404ef815c0a3755786fb0c8604cbea90f535be08c142e3b389b02",
+      "line": 20.5,
+      "player": "Combo Example",
+      "portrait": null,
+      "probability": 0.5040000000000001,
+      "projection": 21.7345,
+      "result": {
+        "direction": "MORE",
+        "estimated_hit_probability": 0.56,
+        "forecast_model": "minutes-rates-matchup-v1",
+        "market": {
+          "book_count": 2,
+          "less": 0.455,
+          "more": 0.545
+        },
+        "projection": 21.7345,
+        "raw_p_less": 0.44,
+        "raw_p_more": 0.56,
+        "standardized_gap": 0.56
+      },
+      "sharp_info": {
+        "aligned": true,
+        "best_probability": 0.545,
+        "best_side": "MORE",
+        "book_count": 2,
+        "market": {
+          "book_count": 2,
+          "less": 0.455,
+          "more": 0.545
+        },
+        "model_probability": 0.545,
+        "sharp_ev": true,
+        "source": "saved forecast"
+      },
+      "stat": "PTS + REB + AST",
+      "tier": "Standard"
+    },
+    {
+      "card": {
+        "Available Sides": [
+          "MORE",
+          "LESS"
+        ],
+        "Decoded": true,
+        "Fixture ID": "1",
+        "Game": "Home 1 vs Away 1",
+        "Line": 19.5,
+        "Line Type": "Regular",
+        "Odds checked (UTC)": "2026-12-19T22:50:00+00:00",
+        "Period": "result",
+        "Platform": "prizepicks",
+        "Player": "Board Example",
+        "Start (UTC)": "2026-12-19T23:50:00+00:00",
+        "Stat": "Rebounds",
+        "Stat Key": [
+          "REB"
+        ]
+      },
+      "direction": "MORE",
+      "footer": [
+        "Saved quote captured Dec 19, 02:50 PM PT; daily board retained. Confirm the posted line before playing. · Estimates experimental"
+      ],
+      "forecast_id": "1bf555134f7f00b5d22d24b7027bdf49d546c9503ea03492cdd4cb4000778e12",
+      "line": 19.5,
+      "player": "Board Example",
+      "portrait": null,
+      "probability": 0.5040000000000001,
+      "projection": 20.7345,
+      "result": {
+        "direction": "MORE",
+        "estimated_hit_probability": 0.56,
+        "forecast_model": "minutes-rates-matchup-v1",
+        "market": {
+          "book_count": 2,
+          "less": 0.455,
+          "more": 0.545
+        },
+        "projection": 20.7345,
+        "raw_p_less": 0.44,
+        "raw_p_more": 0.56,
+        "standardized_gap": 0.53
+      },
+      "sharp_info": {
+        "aligned": true,
+        "best_probability": 0.545,
+        "best_side": "MORE",
+        "book_count": 2,
+        "market": {
+          "book_count": 2,
+          "less": 0.455,
+          "more": 0.545
+        },
+        "model_probability": 0.545,
+        "sharp_ev": true,
+        "source": "saved forecast"
+      },
+      "stat": "REB",
+      "tier": "Regular"
+    },
+    {
+      "card": {
+        "Available Sides": [
+          "MORE",
+          "LESS"
+        ],
+        "Decoded": true,
+        "Fixture ID": "0",
+        "Game": "Home 0 vs Away 0",
+        "Line": 18.5,
+        "Line Type": "Standard",
+        "Odds checked (UTC)": "2026-12-19T22:50:00+00:00",
+        "Period": "result",
+        "Platform": "prizepicks",
+        "Player": "Anchor Example",
+        "Start (UTC)": "2026-12-19T23:30:00+00:00",
+        "Stat": "Points",
+        "Stat Key": [
+          "PTS"
+        ]
+      },
+      "direction": "MORE",
+      "footer": [
+        "Saved quote captured Dec 19, 02:50 PM PT; daily board retained. Confirm the posted line before playing. · Estimates experimental"
+      ],
+      "forecast_id": "52bf50e04ff9be8cade212ae1a2746fd1c0954c3e5474a7f25e492e240daaf14",
+      "line": 18.5,
+      "player": "Anchor Example",
+      "portrait": null,
+      "probability": 0.5040000000000001,
+      "projection": 19.7345,
+      "result": {
+        "direction": "MORE",
+        "estimated_hit_probability": 0.56,
+        "forecast_model": "minutes-rates-matchup-v1",
+        "market": {
+          "book_count": 2,
+          "less": 0.455,
+          "more": 0.545
+        },
+        "projection": 19.7345,
+        "raw_p_less": 0.44,
+        "raw_p_more": 0.56,
+        "standardized_gap": 0.5
+      },
+      "sharp_info": {
+        "aligned": true,
+        "best_probability": 0.545,
+        "best_side": "MORE",
+        "book_count": 2,
+        "market": {
+          "book_count": 2,
+          "less": 0.455,
+          "more": 0.545
+        },
+        "model_probability": 0.545,
+        "sharp_ev": true,
+        "source": "saved forecast"
+      },
+      "stat": "PTS",
+      "tier": "Standard"
+    }
+  ],
+  "results.chart": {
+    "cols": [
+      "Pick",
+      "Series",
+      "Value",
+      "Outcome",
+      "Direction"
+    ],
+    "rows": [
+      [
+        "2026-12-19 · PP · line 20.5 (1)",
+        "Line",
+        20.5,
+        "PENDING",
+        "MORE"
+      ],
+      [
+        "2026-12-19 · PP · line 20.5 (1)",
+        "Projection",
+        21.7345,
+        "PENDING",
+        "MORE"
+      ],
+      [
+        "2026-12-19 · PP · line 19.5 (2)",
+        "Line",
+        19.5,
+        "PENDING",
+        "MORE"
+      ],
+      [
+        "2026-12-19 · PP · line 19.5 (2)",
+        "Projection",
+        20.7345,
+        "PENDING",
+        "MORE"
+      ],
+      [
+        "2026-12-19 · PP · line 18.5 (3)",
+        "Line",
+        18.5,
+        "PENDING",
+        "MORE"
+      ],
+      [
+        "2026-12-19 · PP · line 18.5 (3)",
+        "Projection",
+        19.7345,
+        "PENDING",
+        "MORE"
+      ],
+      [
+        "2026-12-18 · PP · line 23.5 (4)",
+        "Line",
+        23.5,
+        "WIN",
+        "MORE"
+      ],
+      [
+        "2026-12-18 · PP · line 23.5 (4)",
+        "Projection",
+        24.7345,
+        "WIN",
+        "MORE"
+      ],
+      [
+        "2026-12-18 · PP · line 23.5 (4)",
+        "Actual",
+        29.0,
+        "WIN",
+        "MORE"
+      ]
+    ]
+  },
+  "results.row": [
+    {
+      "Actual": 29.0,
+      "Analytical forecast": null,
+      "Available sides": [
+        "MORE",
+        "LESS"
+      ],
+      "Created (UTC)": "2026-12-18T21:00:00+00:00",
+      "Estimated hit probability": 0.5040000000000001,
+      "Event": "5",
+      "Forecast model": "minutes-rates-matchup-v1",
+      "Game date": "2026-12-18",
+      "Grade status": "FINAL",
+      "ID": "9062f997f28add5d8b1165f938f24fd90fe4ff2a08e784eb1e865054b04e6a0c",
+      "Line": 23.5,
+      "Line type": "Standard",
+      "Market": {
+        "book_count": 2,
+        "less": 0.455,
+        "more": 0.545
+      },
+      "Outcome": "WIN",
+      "Pending reason": "",
+      "Period": "result",
+      "Pick": "MORE",
+      "Platform": "prizepicks",
+      "Player": "Historic Example",
+      "Projection": 24.7345,
+      "Raw hit probability": 0.56,
+      "Retry after (UTC)": "",
+      "Selectable": true,
+      "Start (UTC)": "2026-12-18T23:00:00+00:00",
+      "Stat": "Assists",
+      "Stat columns": [
+        "AST"
+      ]
+    },
+    {
+      "Actual": null,
+      "Analytical forecast": null,
+      "Available sides": [
+        "MORE",
+        "LESS"
+      ],
+      "Created (UTC)": "2026-12-19T22:40:00+00:00",
+      "Estimated hit probability": 0.5040000000000001,
+      "Event": "1",
+      "Forecast model": "minutes-rates-matchup-v1",
+      "Game date": "2026-12-19",
+      "Grade status": null,
+      "ID": "1bf555134f7f00b5d22d24b7027bdf49d546c9503ea03492cdd4cb4000778e12",
+      "Line": 19.5,
+      "Line type": "Regular",
+      "Market": {
+        "book_count": 2,
+        "less": 0.455,
+        "more": 0.545
+      },
+      "Outcome": "PENDING",
+      "Pending reason": "",
+      "Period": "result",
+      "Pick": "MORE",
+      "Platform": "prizepicks",
+      "Player": "Board Example",
+      "Projection": 20.7345,
+      "Raw hit probability": 0.56,
+      "Retry after (UTC)": "",
+      "Selectable": true,
+      "Start (UTC)": "2026-12-19T23:50:00+00:00",
+      "Stat": "Rebounds",
+      "Stat columns": [
+        "REB"
+      ]
+    },
+    {
+      "Actual": null,
+      "Analytical forecast": null,
+      "Available sides": [
+        "MORE",
+        "LESS"
+      ],
+      "Created (UTC)": "2026-12-19T22:40:00+00:00",
+      "Estimated hit probability": 0.5040000000000001,
+      "Event": "0",
+      "Forecast model": "minutes-rates-matchup-v1",
+      "Game date": "2026-12-19",
+      "Grade status": null,
+      "ID": "52bf50e04ff9be8cade212ae1a2746fd1c0954c3e5474a7f25e492e240daaf14",
+      "Line": 18.5,
+      "Line type": "Standard",
+      "Market": {
+        "book_count": 2,
+        "less": 0.455,
+        "more": 0.545
+      },
+      "Outcome": "PENDING",
+      "Pending reason": "",
+      "Period": "result",
+      "Pick": "MORE",
+      "Platform": "prizepicks",
+      "Player": "Anchor Example",
+      "Projection": 19.7345,
+      "Raw hit probability": 0.56,
+      "Retry after (UTC)": "",
+      "Selectable": true,
+      "Start (UTC)": "2026-12-19T23:30:00+00:00",
+      "Stat": "Points",
+      "Stat columns": [
+        "PTS"
+      ]
+    },
+    {
+      "Actual": null,
+      "Analytical forecast": null,
+      "Available sides": [
+        "MORE",
+        "LESS"
+      ],
+      "Created (UTC)": "2026-12-19T22:40:00+00:00",
+      "Estimated hit probability": 0.5040000000000001,
+      "Event": "2",
+      "Forecast model": "minutes-rates-matchup-v1",
+      "Game date": "2026-12-19",
+      "Grade status": null,
+      "ID": "97a2372ba6a404ef815c0a3755786fb0c8604cbea90f535be08c142e3b389b02",
+      "Line": 20.5,
+      "Line type": "Standard",
+      "Market": {
+        "book_count": 2,
+        "less": 0.455,
+        "more": 0.545
+      },
+      "Outcome": "PENDING",
+      "Pending reason": "",
+      "Period": "result",
+      "Pick": "MORE",
+      "Platform": "prizepicks",
+      "Player": "Combo Example",
+      "Projection": 21.7345,
+      "Raw hit probability": 0.56,
+      "Retry after (UTC)": "",
+      "Selectable": true,
+      "Start (UTC)": "2026-12-20T00:10:00+00:00",
+      "Stat": "Points + Rebounds + Assists",
+      "Stat columns": [
+        "PTS",
+        "REB",
+        "AST"
+      ]
+    }
+  ],
+  "results.summary": {
+    "brier": 0.24601599999999987,
+    "hit_rate": 1.0,
+    "n": 1
+  }
+}

@@ -1,7 +1,10 @@
 """Phase 2 read-only HTTP API. The Streamlit process is never imported."""
 
+import asyncio
+from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from decimal import Decimal
 from hashlib import sha1
 from hmac import compare_digest
 import json
@@ -13,15 +16,23 @@ from threading import Lock
 from time import monotonic
 from uuid import uuid4
 
+import numpy as np
+import pandas as pd
+
 from fastapi import FastAPI, Request
+from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse, Response
 
 from core.slate import slate_day
+from core.board_payload import build_plays
+from core.combo_payload import build_combos
+from sports_api.board import ReadSnapshot, combo_params, load_status, plays_params, read_params
 from sports_api.combo_research import RESEARCH_NAMESPACES, RESEARCH_SECTIONS, build_combo_research
-from sports_api.meta import status_keys, with_ages, worker_status
+from sports_api.meta import with_ages
 from sports_api.results import OUTCOMES, build_results, game_date, table
+from sports_api.settings import PANELS, PANEL_BY_ID, TOOLS, panel_data, settings_shell, public_config
 from sports_api.store import TursoReader, UpstreamTimeout, UpstreamUnavailable
 
 
@@ -32,12 +43,18 @@ CHART_FIELDS = ('date', 'result', 'player', 'prop', 'fmt')
 
 
 def json_safe(value):
+    if value is pd.NaT or value is pd.NA:
+        return None
+    if isinstance(value, np.generic):
+        return json_safe(value.item())
     if isinstance(value, dict):
         return {key: json_safe(item) for key, item in value.items()}
-    if isinstance(value, (tuple, list)):
+    if isinstance(value, (tuple, list, np.ndarray)):
         return [json_safe(item) for item in value]
-    if isinstance(value, float) and not isfinite(value):
-        return None
+    if isinstance(value, (float, Decimal)):
+        return float(value) if isfinite(value) else None
+    if isinstance(value, datetime):
+        return value.isoformat()
     return value
 
 
@@ -111,7 +128,7 @@ def result_params(query, kind):
     return params
 
 
-def success(request, data, rev, params, page=None, *, stale=False, settling=False):
+def success(request, data, rev, params, page=None, *, stale=False, settling=False, extra_meta=None):
     etag = f'W/"{rev}:{digest([request.url.path, params])}"'
     headers = {'Cache-Control': 'no-store' if stale or settling else PRIVATE}
     request.state.rev = rev
@@ -121,11 +138,13 @@ def success(request, data, rev, params, page=None, *, stale=False, settling=Fals
     if not stale and not settling:
         headers['ETag'] = etag
         supplied = request.headers.get('If-None-Match', '')
-        if any(tag.strip().removeprefix('W/') in (etag.removeprefix('W/'), '*')
+        if request.method == 'GET' and any(tag.strip().removeprefix('W/') in (etag.removeprefix('W/'), '*')
                for tag in supplied.split(',')):
             return Response(status_code=304, headers=headers)
     envelope = {'meta': {'schema': 1, 'rev': rev, 'request_id': request.state.id,
                          'stale': stale, 'settling': settling}, 'data': data}
+    if extra_meta:
+        envelope['meta'].update(extra_meta)
     if page is not None:
         envelope['page'] = page
     return JSONResponse(json_safe(envelope), headers=headers)
@@ -136,8 +155,11 @@ def create_app(store=None):
     app.add_middleware(GZipMiddleware, minimum_size=0)
     data_cache = {}
     cache_lock = Lock()
+    tool_calls = deque()
+    tool_lock = Lock()
     health = {}
     status_cache = {}
+    completed = {}
     health_lock = Lock()
 
     def reader():
@@ -223,8 +245,7 @@ def create_app(store=None):
         stale = False
         if cached is None or monotonic() - cached[0] >= 30:
             try:
-                records = reader().records(status_keys(day))
-                body = worker_status(records, day, digest)
+                body = load_status(reader(), day, digest)
                 cached = (monotonic(), body)
                 status_cache.clear()
                 status_cache[day] = cached
@@ -241,7 +262,87 @@ def create_app(store=None):
         rev = digest([cached[1], data['is_stale']])
         return success(request, data, rev, {}, stale=stale)
 
-    def cached_response(request, key, namespaces, build):
+    def board_response(request, key, reference, namespaces, build):
+        day = slate_day(reference)
+        with cache_lock:
+            saved = completed.get(key)
+        for _ in range(2):
+            try:
+                db = reader()
+                status = load_status(db, day, digest)
+                if not (status['import_complete'] and status['preparation_complete']):
+                    if saved is not None:
+                        return saved, False, False, False
+                    raise APIError(503, 'no_snapshot', 'No complete board snapshot is available.')
+                before = db.versions(*namespaces)
+                payload = json_safe(build(ReadSnapshot(db)))
+                after = db.versions(*namespaces)
+                confirmed = load_status(db, day, digest)
+                if not (confirmed['import_complete'] and confirmed['preparation_complete']):
+                    if saved is not None:
+                        return saved, False, False, False
+                    raise APIError(503, 'no_snapshot', 'No complete board snapshot is available.')
+            except (UpstreamUnavailable, UpstreamTimeout):
+                if saved is None:
+                    raise
+                return saved, False, True, False
+            if before == after and status['snap'] == confirmed['snap']:
+                with cache_lock:
+                    if len(completed) >= 64:
+                        completed.pop(next(iter(completed)))
+                    completed[key] = payload
+                return payload, True, False, False
+        return payload, True, False, True
+
+    @app.get('/v1/plays')
+    def plays(request: Request):
+        filters, include, columns, limit, cursor = plays_params(request.query_params, bad_param, positive_int)
+        reference = datetime.now(timezone.utc)
+        payload, ready, stale, settling = board_response(
+            request, ('plays', digest(filters)), reference,
+            ('board', 'forecast', 'health', 'coverage', 'injury_news', 'odds_refresh',
+             'monte_carlo_results', 'calculation_status', 'source'),
+            lambda db: build_plays(db, reference, filters),
+        )
+        rev = digest([payload, ready])
+        offset = 0
+        if cursor:
+            pin, separator, index = cursor.partition('.')
+            if not separator or pin != rev:
+                raise bad_param('cursor')
+            offset = positive_int(index, 'cursor')
+            if offset >= len(payload['cards']):
+                raise bad_param('cursor')
+        cards = payload['cards'][offset:offset + limit]
+        if columns:
+            cards = [{key: card[key] for key in columns} for card in cards]
+        else:
+            cards = [{key: value for key, value in card.items()
+                      if key != 'result' or key in include} for card in cards]
+        page = {'next': f'{rev}.{offset + limit}' if offset + limit < len(payload['cards']) else None}
+        params = {**filters, 'limit': limit, 'cursor': cursor, 'include': include, 'cols': columns}
+        return success(request, {'board': payload['board'], 'cards': cards}, rev, params, page,
+                       stale=stale, settling=settling, extra_meta={'preparation_complete': ready})
+
+    @app.get('/v1/combos')
+    def combos(request: Request):
+        sections, columns = combo_params(request.query_params, bad_param)
+        reference = datetime.now(timezone.utc)
+        payload, ready, stale, settling = board_response(
+            request, ('combos', sections), reference,
+            ('combo_suggestions', 'combo', 'combo_grade', 'combo_played', 'combo_actual',
+             'goblin_combo', 'forecast', 'grade', 'injury_news', 'board', 'board_run', 'coverage',
+             'health', 'odds_refresh'),
+            lambda db: build_combos(db, reference, sections),
+        )
+        if columns:
+            payload = {key: [{field: combo[field] for field in columns if field in combo} for combo in records]
+                       if key in ('suggestions', 'goblin', 'played') else records
+                       for key, records in payload.items()}
+        return success(request, payload, digest([payload, ready]), {'include': sections, 'cols': columns},
+                       stale=stale, settling=settling, extra_meta={'preparation_complete': ready})
+
+    def cached_response(request, key, namespaces, build, *, clock_sensitive=False):
         def lookup():
             with cache_lock:
                 return data_cache.get(key)
@@ -249,10 +350,10 @@ def create_app(store=None):
         entry = lookup()
         stale = settling = False
         try:
-            if entry is None or monotonic() - entry.checked >= 30:
+            if clock_sensitive or entry is None or monotonic() - entry.checked >= 30:
                 db = reader()
                 before = db.versions(*namespaces)
-                if entry is not None and before == entry.versions:
+                if not clock_sensitive and entry is not None and before == entry.versions:
                     entry.checked = monotonic()
                 else:
                     request.state.cache = 'miss'
@@ -338,6 +439,100 @@ def create_app(store=None):
     @app.get('/v1/results/summary')
     def results_summary(request: Request):
         return results(request, 'summary')
+
+    def panel_filters(values, panel_id):
+        allowed = {'grading-audits': {'date', 'scope'}, 'builder-tools': {'basis'}}.get(panel_id, set())
+        for key, value in values.items():
+            if key not in allowed or not isinstance(value, str):
+                raise bad_param(key)
+            if key == 'date':
+                try:
+                    if value != game_date(value):
+                        raise ValueError
+                except ValueError:
+                    raise bad_param(key) from None
+            elif value not in {'scope': ('all', 'standard'), 'basis': ('research', 'verified')}[key]:
+                raise bad_param(key)
+        return values
+
+    def shape_panel(result):
+        if not isinstance(result, list):
+            return result
+        cols = list(dict.fromkeys(key for row in result for key in row))
+        return table(cols, [{key: row.get(key) for key in cols} for row in result], 'col')
+
+    @app.get('/v1/settings')
+    def settings(request: Request):
+        read_params(request.query_params, (), bad_param)
+        reference = datetime.now(timezone.utc)
+        day = slate_day(reference)
+        entry, stale, settling = cached_response(
+            request, ('settings', day, digest(public_config()), os.getenv('HF_COMMIT_SHA')),
+            ('board_run', 'automation', 'coverage', 'preparation', 'grade_run', 'nba_schedule_status'),
+            lambda db: settings_shell(load_status(db, day, digest)),
+        )
+        return success(request, entry.body, entry.rev, {}, stale=stale, settling=settling)
+
+    @app.get('/v1/settings/panels')
+    def panels(request: Request):
+        read_params(request.query_params, (), bad_param)
+        data = [{'id': panel.id, 'title': panel.title, 'kind': panel.kind} for panel in PANELS]
+        return success(request, data, digest(data), {})
+
+    @app.get('/v1/settings/panels/{panel_id}')
+    def panel(request: Request, panel_id: str):
+        if panel_id not in PANEL_BY_ID:
+            raise APIError(404, 'not_found', 'Panel not found.')
+        filters = panel_filters(read_params(request.query_params, request.query_params.keys(), bad_param), panel_id)
+        reference = datetime.now(timezone.utc)
+        namespaces = PANEL_BY_ID[panel_id].namespaces
+        entry, stale, settling = cached_response(
+            request, ('panel', panel_id, slate_day(reference), digest(filters), digest(public_config())),
+            namespaces, lambda db: shape_panel(panel_data(ReadSnapshot(db), panel_id, reference, filters)),
+            clock_sensitive=panel_id in ('moved-line-ev', 'moved-line-performance', 'grading-audits'),
+        )
+        return success(request, entry.body, entry.rev, filters, stale=stale, settling=settling)
+
+    @app.post('/v1/settings/tools/{tool_id}')
+    async def run_tool(request: Request, tool_id: str):
+        if tool_id not in TOOLS:
+            raise APIError(404, 'not_found', 'Tool not found.')
+        read_params(request.query_params, (), bad_param)
+        raw = bytearray()
+        async for chunk in request.stream():
+            raw.extend(chunk)
+            if len(raw) > 16384:
+                raise bad_param('input')
+        try:
+            body = json.loads(raw)
+            inputs = body['input']
+            if not isinstance(inputs, dict) or set(body) != {'input'}:
+                raise ValueError
+        except (KeyError, ValueError, TypeError):
+            raise bad_param('input') from None
+        filters = panel_filters(inputs, tool_id)
+        with tool_lock:
+            current = monotonic()
+            while tool_calls and current - tool_calls[0] >= 60:
+                tool_calls.popleft()
+            if len(tool_calls) >= 10:
+                retry = ceil(60 - (current - tool_calls[0]))
+                raise APIError(429, 'rate_limited', 'Too many tool requests.',
+                               headers={'Retry-After': str(retry)})
+            tool_calls.append(current)
+        reference = datetime.now(timezone.utc)
+
+        def compute():
+            result = panel_data(ReadSnapshot(reader()), tool_id, reference, filters)
+            return json_safe(shape_panel(result))
+
+        try:
+            data = await asyncio.wait_for(run_in_threadpool(compute), timeout=8)
+        except asyncio.TimeoutError:
+            raise APIError(504, 'timeout', 'Tool run timed out.') from None
+        response = success(request, data, digest(data), filters)
+        response.headers['Cache-Control'] = 'no-store'
+        return response
 
     return app
 

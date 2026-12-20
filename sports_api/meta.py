@@ -5,12 +5,10 @@ import os
 import pandas as pd
 
 from core.forecast_rows import utc_timestamp
+from core.board_payload import STAT_LABELS
+from sports_api.settings import public_config
 
 
-STAT_LABELS = {
-    'pts': 'Points', 'reb': 'Rebounds', 'ast': 'Assists',
-    '3pm': '3PM', 'pra': 'PRA', 'fantasy': 'Fantasy Score',
-}
 FILTERS = {
     'views': ['model', 'all'],
     'stats': list(STAT_LABELS),
@@ -61,7 +59,7 @@ def worker_status(records, day, digest):
         'last_error': {'grading': attempt} if attempt and attempt.get('state') == 'error'
                       else automation.get('errors') or None,
         'read_only': True,
-        'versions': {'code': os.getenv('HF_COMMIT_SHA'), 'config': digest(FILTERS)},
+        'versions': {'code': os.getenv('HF_COMMIT_SHA'), 'config': digest(public_config())},
         'filters': FILTERS,
     }
 

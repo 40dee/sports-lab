@@ -170,3 +170,102 @@ def test_research_aggregates_full_cohort_and_caps_history(monkeypatch):
     assert data['suggestions'][0]['combo_id'] == '101'
     assert 'cohort' not in data
     assert len(client.get('/v1/combos/research?include=cohort').json()['data']['cohort']) == 102
+
+
+def frozen_api(monkeypatch):
+    from scripts.freeze_v1_contract import FrozenStore, REFERENCE
+    import sports_api.main as api_main
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return REFERENCE
+
+    monkeypatch.setattr(api_main, 'datetime', Clock)
+    monkeypatch.setenv('API_SECRET', 'frozen')
+    store = FrozenStore()
+    return store, TestClient(create_app(store), headers={'Authorization': 'Bearer frozen'})
+
+
+def test_frozen_contract_routes_and_schemas(monkeypatch):
+    import json
+    from jsonschema import Draft202012Validator
+    from scripts.freeze_v1_contract import FIXTURES, SCHEMAS, build_goldens
+
+    _, client = frozen_api(monkeypatch)
+    goldens = json.loads((FIXTURES / 'goldens.json').read_text())
+    assert build_goldens() == goldens
+    paths = {
+        'combos.research': '/v1/combos/research',
+        'results.chart': '/v1/results/chart',
+        'results.summary': '/v1/results/summary',
+    }
+    actual = {key: client.get(path).json()['data'] for key, path in paths.items()}
+    board = client.get('/v1/plays?include=result').json()['data']
+    actual.update({'plays.board': board['board'], 'plays.card': board['cards']})
+    combos = client.get('/v1/combos?include=hit_rates_by_size').json()['data']
+    for name in ('suggestions', 'goblin', 'played'):
+        actual[f'combos.{name}'] = combos[name]
+    actual['combos.leg'] = [leg for name in ('suggestions', 'goblin', 'played')
+                            for combo in combos[name] for leg in combo['legs']]
+    actual['results.row'] = client.get('/v1/results?fmt=obj').json()['data']
+    for name, value in actual.items():
+        assert value == goldens[name], name
+        schema = json.loads((SCHEMAS / f'{name}.schema.json').read_text())
+        Draft202012Validator.check_schema(schema)
+        validator = Draft202012Validator(schema)
+        for instance in value if isinstance(value, list) else [value]:
+            validator.validate(instance)
+
+
+def test_plays_filters_cursor_and_previous_complete_board(monkeypatch):
+    store, client = frozen_api(monkeypatch)
+    first = client.get('/v1/plays?limit=1')
+    assert first.status_code == 200
+    assert first.json()['meta']['preparation_complete']
+    next_cursor = first.json()['page']['next']
+    assert next_cursor
+    second = client.get(f'/v1/plays?limit=1&cursor={next_cursor}')
+    assert second.status_code == 200
+    assert first.json()['data']['cards'] != second.json()['data']['cards']
+    assert 'result' not in first.json()['data']['cards'][0]
+    pts = client.get('/v1/plays?stat=pts&cols=stat').json()['data']['cards']
+    assert pts == [{'stat': 'PTS'}]
+    pra = client.get('/v1/plays?stat=pra&cols=stat').json()['data']['cards']
+    assert pra == [{'stat': 'PTS + REB + AST'}]
+    fantasy = client.get('/v1/plays?stat=fantasy&line_type=Goblin').json()['data']['cards']
+    assert len(fantasy) == 2
+    assert all(card['stat'] == 'Fantasy Score' for card in fantasy)
+    assert client.get('/v1/plays?stat=bad').status_code == 400
+    store.records['board_run']['2026-12-19']['import_complete'] = False
+    previous = client.get('/v1/plays?limit=1')
+    assert previous.status_code == 200
+    assert previous.json()['meta']['preparation_complete'] is False
+    assert previous.json()['data'] == first.json()['data']
+    assert client.get('/v1/combos').json()['error']['code'] == 'no_snapshot'
+
+
+def test_settings_panels_and_tools_remain_read_only(monkeypatch):
+    store, client = frozen_api(monkeypatch)
+    import copy
+
+    original = copy.deepcopy(store.records)
+    config = client.get('/v1/settings').json()['data']
+    monkeypatch.setenv('TURSO_READ_ONLY_TOKEN', 'test-token-unused-by-frozen-store')
+    assert client.get('/v1/settings').json()['data'] == config
+    assert client.get('/v1/meta').json()['data']['versions']['config'] == config['versions']['config']
+    panels = client.get('/v1/settings/panels').json()['data']
+    assert len(panels) == 10
+    for panel in panels:
+        response = client.get(f"/v1/settings/panels/{panel['id']}")
+        assert response.status_code == 200, (panel, response.text)
+    assert client.get('/v1/settings/panels/nope').status_code == 404
+    for _ in range(10):
+        result = client.post('/v1/settings/tools/grading-audits', json={'input': {'scope': 'standard'}})
+        assert result.status_code == 200
+        assert result.headers['Cache-Control'] == 'no-store'
+    limited = client.post('/v1/settings/tools/grading-audits', json={'input': {}})
+    assert limited.status_code == 429
+    assert limited.headers['Retry-After']
+    assert client.post('/v1/settings/tools/manual-import', json={'input': {}}).status_code == 404
+    assert store.records == original

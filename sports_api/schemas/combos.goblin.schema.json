@@ -1,0 +1,97 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "combo_id": {
+      "type": "string"
+    },
+    "created_at": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "day": {
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "legs": {
+      "items": {
+        "properties": {
+          "card": {
+            "type": [
+              "array",
+              "object",
+              "string",
+              "null"
+            ]
+          },
+          "direction": {
+            "type": "string"
+          },
+          "forecast_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "line": {
+            "type": "number"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "player": {
+            "type": "string"
+          },
+          "projection": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "card",
+          "direction",
+          "forecast_id",
+          "line",
+          "outcome",
+          "player",
+          "projection"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "outcome": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "combo_id",
+    "day",
+    "id",
+    "kind",
+    "legs",
+    "outcome"
+  ],
+  "title": "combos.goblin",
+  "type": "object"
+}

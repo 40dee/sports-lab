@@ -1,0 +1,185 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "Actual": {
+      "anyOf": [
+        {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "Analytical forecast": {
+      "type": [
+        "array",
+        "object",
+        "string",
+        "null"
+      ]
+    },
+    "Available sides": {
+      "type": [
+        "array",
+        "object",
+        "string",
+        "null"
+      ]
+    },
+    "Created (UTC)": {
+      "type": "string"
+    },
+    "Estimated hit probability": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "Event": {
+      "type": "string"
+    },
+    "Forecast model": {
+      "type": [
+        "array",
+        "object",
+        "string",
+        "null"
+      ]
+    },
+    "Game date": {
+      "type": "string"
+    },
+    "Grade status": {
+      "anyOf": [
+        {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "ID": {
+      "type": "string"
+    },
+    "Line": {
+      "type": "number"
+    },
+    "Line type": {
+      "type": "string"
+    },
+    "Market": {
+      "type": [
+        "array",
+        "object",
+        "string",
+        "null"
+      ]
+    },
+    "Outcome": {
+      "type": "string"
+    },
+    "Pending reason": {
+      "type": "string"
+    },
+    "Period": {
+      "type": "string"
+    },
+    "Pick": {
+      "type": "string"
+    },
+    "Platform": {
+      "type": "string"
+    },
+    "Player": {
+      "type": "string"
+    },
+    "Projection": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "Raw hit probability": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "Retry after (UTC)": {
+      "type": "string"
+    },
+    "Selectable": {
+      "type": "boolean"
+    },
+    "Start (UTC)": {
+      "type": "string"
+    },
+    "Stat": {
+      "type": "string"
+    },
+    "Stat columns": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "Actual",
+    "Analytical forecast",
+    "Available sides",
+    "Created (UTC)",
+    "Estimated hit probability",
+    "Event",
+    "Forecast model",
+    "Game date",
+    "Grade status",
+    "ID",
+    "Line",
+    "Line type",
+    "Market",
+    "Outcome",
+    "Pending reason",
+    "Period",
+    "Pick",
+    "Platform",
+    "Player",
+    "Projection",
+    "Raw hit probability",
+    "Retry after (UTC)",
+    "Selectable",
+    "Start (UTC)",
+    "Stat",
+    "Stat columns"
+  ],
+  "title": "results.row",
+  "type": "object"
+}

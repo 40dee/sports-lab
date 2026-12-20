@@ -94,7 +94,9 @@ def moved_line_quote_reference(cards, rows, saved_rows, reference):
     return latest
 
 
-def calculate_moved_line_picks(cards, rows, saved_rows, quote_reference, *, compare=engine_no_vig):
+def calculate_moved_line_picks(cards, rows, saved_rows, quote_reference, *, compare=engine_no_vig,
+                               columns_for=market_columns, signature_for=market_signature,
+                               sides_for=pick_offered_sides):
     from line_edges import experimental_moved_line
     from market_compare import matchup_key
     from team_normalization import normalize_team
@@ -107,10 +109,10 @@ def calculate_moved_line_picks(cards, rows, saved_rows, quote_reference, *, comp
         game = matchup_key(card.get('Game'), normalize_team)
         estimate = experimental_moved_line(
             card, games.get(game, []), quote_reference, compare,
-            market_columns(card), pick_offered_sides(card),
+            columns_for(card), sides_for(card),
         )
         if estimate:
-            picks[market_signature(card)] = (card, {
+            picks[signature_for(card)] = (card, {
                 'Side': estimate['side'],
                 'PrizePicks line': float(card['Line']), 'Pinnacle line': estimate['book_line'],
                 'Hit if no push': estimate['probability'], 'Push': estimate['push'],

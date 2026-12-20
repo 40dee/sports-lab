@@ -37,22 +37,23 @@ def consensus_edge_info(card, result, board_rows, saved_quote_rows=(), *, compar
             'sharp_ev':best_probability is not None and best_probability>=.54}
 
 
-def line_edge_info(card, result, board_rows, saved_quote_rows=()):
+def line_edge_info(card, result, board_rows, saved_quote_rows=(), *, compare=engine_no_vig,
+                   team_key=engine_team_key, columns_for=market_columns, weights_for=fantasy_weights):
     from line_edges import detect
     from market_compare import fuzzy_name_match, matchup_key
 
     rows=list(board_rows)
     rows+=card.get('Sportsbook Quotes') or []
     rows+=saved_quote_rows
-    game = matchup_key(card.get('Game'), engine_team_key)
+    game = matchup_key(card.get('Game'), team_key)
     if not game:
         return None
-    rows = [row for row in rows if matchup_key(row.get('Game'), engine_team_key) == game]
+    rows = [row for row in rows if matchup_key(row.get('Game'), team_key) == game]
     candidates = [row for row in rows if fuzzy_name_match(card.get('Player'), row.get('Player'))]
     # The line search can use only candidate prices, while the comparison
     # still needs the other PrizePicks names to recognize ambiguous aliases.
-    edge = detect(card, result, candidates, lambda candidate, _: engine_no_vig(candidate, rows),
-                  pick_offered_sides(card) or (), market_columns(card), bool(fantasy_weights(card)))
+    edge = detect(card, result, candidates, lambda candidate, _: compare(candidate, rows),
+                  pick_offered_sides(card) or (), columns_for(card), bool(weights_for(card)))
     # Keep the display guard here too: a warm Streamlit process may retain
     # an older imported detector while rerunning this entrypoint after deploy.
     if edge:

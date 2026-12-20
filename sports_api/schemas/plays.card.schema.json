@@ -1,0 +1,103 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "card": {
+      "type": [
+        "array",
+        "object",
+        "string",
+        "null"
+      ]
+    },
+    "direction": {
+      "type": "string"
+    },
+    "footer": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "forecast_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "line": {
+      "type": "number"
+    },
+    "player": {
+      "type": "string"
+    },
+    "portrait": {
+      "type": [
+        "string",
+        "number",
+        "null"
+      ]
+    },
+    "probability": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "projection": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "result": {
+      "type": [
+        "array",
+        "object",
+        "string",
+        "null"
+      ]
+    },
+    "sharp_info": {
+      "type": [
+        "array",
+        "object",
+        "string",
+        "null"
+      ]
+    },
+    "stat": {
+      "type": "string"
+    },
+    "tier": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "card",
+    "direction",
+    "footer",
+    "forecast_id",
+    "line",
+    "player",
+    "portrait",
+    "probability",
+    "projection",
+    "sharp_info",
+    "stat",
+    "tier"
+  ],
+  "title": "plays.card",
+  "type": "object"
+}

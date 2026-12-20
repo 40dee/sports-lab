@@ -1,6 +1,8 @@
 """Read-only Turso transport for the API."""
 
+from datetime import date, datetime, time, timedelta, timezone
 import json
+from zoneinfo import ZoneInfo
 from urllib.parse import urlsplit
 
 import requests
@@ -66,9 +68,10 @@ class TursoReader:
     def _pages(self, expression, namespace):
         cursor = ''
         while True:
+            predicate = " AND key GLOB 'the_odds_api_game_v2:*'" if namespace == 'source' else ''
             rows = self._select(
                 f'SELECT key,{expression} FROM sports_records '
-                'WHERE namespace=? AND key>? ORDER BY key LIMIT 200', (namespace, cursor))
+                f'WHERE namespace=? AND key>?{predicate} ORDER BY key LIMIT 200', (namespace, cursor))
             yield from rows
             if len(rows) < 200:
                 return
@@ -87,11 +90,7 @@ class TursoReader:
                      for key, updated in self._pages('updated', namespace))
 
     def slate_forecast_items(self, day):
-        from datetime import date, timedelta
-        from zoneinfo import ZoneInfo
-
         pacific = ZoneInfo('America/Los_Angeles')
-        from datetime import datetime, time, timezone
         start = date.fromisoformat(day)
         bounds = tuple(datetime.combine(d, time.min, pacific).astimezone(timezone.utc).isoformat()
                        for d in (start, start + timedelta(days=1)))
