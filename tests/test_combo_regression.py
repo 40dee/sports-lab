@@ -11,12 +11,15 @@ from types import SimpleNamespace
 import numpy as np
 import pandas as pd
 
+from core.slate import slate_day
+from core.status import board_coverage_data, board_preparation_counts, combo_board_readiness
+
 from core.combos import combo_pattern_rows, combo_results_rows
 
 SOURCE=Path(__file__).resolve().parents[1]/'app.py'
 tree=ast.parse(SOURCE.read_text())
 names={'json_safe','encode','identity','utc_timestamp','market_signature','unique_forecasts',
- 'combo_inputs_version','forecast_index','saved_prediction','slate_day','today_pregame','player_health_key',
+ 'combo_inputs_version','forecast_index','saved_prediction','today_pregame','player_health_key',
  'ui_number','pick_is_selectable','pick_offered_sides','line_freshness','board_coverage','board_download_progress','saved_forecast_records'}
 names.update(n.name for n in tree.body if isinstance(n,ast.FunctionDef) and
              (n.name.startswith('combo_') or n.name in ('update_combos','record_combo_actual')))

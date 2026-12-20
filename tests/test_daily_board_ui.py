@@ -1,3 +1,4 @@
+from core.plays import play_card_data
 import ast,unittest
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -11,7 +12,7 @@ class DailyBoardUiTests(unittest.TestCase):
   store=MagicMock();store.get.return_value={};store.items.return_value=[]
   card={'Platform':'prizepicks','Line Type':'Standard','Available Sides':sides,'Player':'Player','Game':'A vs B','Line':4,'Start (UTC)':'2026-11-20T01:10:00Z','Odds checked (UTC)':'2026-11-19T23:04:00Z'}
   result={'direction':'MORE','projection':4.4,'estimated_hit_probability':.57}
-  env=dict(fixtures.env,st=st,workflow_store=store,pd=pd,SLATE_TIMEZONE='America/Los_Angeles',
+  env=dict(fixtures.env,play_card_data=play_card_data,st=st,workflow_store=store,pd=pd,SLATE_TIMEZONE='America/Los_Angeles',
     ui_name=str,ui_photo=lambda f:'',ui_text=str,ui_stat=lambda c:'REB',ui_tier_marker=lambda c:'',
     player_health_key=lambda c:'player',slate_day=lambda:'2026-11-19',identity=lambda c:'key',
     model_direction_label=lambda r:'↑ MORE',pick_display_label=lambda c,r:'PASS',fantasy_weights=lambda c:None,pick_side_note=lambda *a:'Side not offered',
