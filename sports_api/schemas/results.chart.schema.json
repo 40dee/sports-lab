@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "cols": {
+      "const": [
+        "Pick",
+        "Series",
+        "Value",
+        "Outcome",
+        "Direction"
+      ]
+    },
+    "rows": {
+      "items": {
+        "maxItems": 5,
+        "minItems": 5,
+        "prefixItems": [
+          {
+            "type": "string"
+          },
+          {
+            "enum": [
+              "Line",
+              "Projection",
+              "Actual"
+            ]
+          },
+          {
+            "type": "number"
+          },
+          {
+            "type": "string"
+          },
+          {
+            "enum": [
+              "MORE",
+              "LESS"
+            ]
+          }
+        ],
+        "type": "array"
+      },
+      "maxItems": 18,
+      "type": "array"
+    }
+  },
+  "required": [
+    "cols",
+    "rows"
+  ],
+  "title": "results.chart",
+  "type": "object"
+}

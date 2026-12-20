@@ -74,7 +74,10 @@ from core.status import (
     board_coverage_data, board_preparation_counts, board_status_label,
     combo_board_readiness, grading_status_records,
 )
-from core.results import result_hit_rate, results_daily_summary, results_summary, standard_results_frame
+from core.results import (
+    result_hit_rate, results_daily_summary,
+    results_summary, standard_results_frame,
+)
 
 
 def now():
@@ -125,18 +128,8 @@ def encode(value):
 
 
 def identity(card):
-    fields = (
-        "Fixture ID",
-        "Platform",
-        "Player",
-        "Stat Key",
-        "Period",
-        "Line",
-        "Line Type",
-    )
-    values = [str(card.get(field)) for field in fields]
-    return hashlib.sha256(encode(values).encode()).hexdigest()
-
+    from core.forecast_rows import identity as identify
+    return identify(card)
 
 def compact_forecast(value):
     record={k:v for k,v in value.items() if k!='snapshot'}
@@ -955,61 +948,28 @@ def roster_name_key(name):
 
 
 def pick_offered_sides(card):
-    if 'Available Sides' in card:
-        raw = card.get('Available Sides')
-        if not isinstance(raw, (list, tuple, set)):
-            return None
-        sides = {str(value).strip().upper() for value in raw}
-        if sides - {'MORE','LESS'}:
-            return None
-        return tuple(sorted(sides))
-    if str(card.get('Platform','')).strip().lower() != 'prizepicks':
-        return ('MORE','LESS')
-    # Do not infer two-sided availability for a special or unknown line.
-    if str(card.get('Line Type','')).strip().lower() in ('standard','regular'):
-        return ('MORE','LESS')
-    return None
+    from core.play_evidence import pick_offered_sides as shared
+    return shared(card)
 
 
 def pick_is_selectable(card, result):
-    # selection_allowed in an old forecast describes its original metadata.
-    # Re-check the unchanged model direction against the current exact line.
-    if not result or result.get('tie'):
-        return False
-    sides = pick_offered_sides(card)
-    return sides is not None and str(result.get('direction','')).upper() in sides
+    from core.play_evidence import pick_is_selectable as shared
+    return shared(card, result)
 
 
 def pick_side_note(card, result):
-    if pick_is_selectable(card, result):
-        sides = pick_offered_sides(card)
-        return sides[0] + ' only' if len(sides) == 1 else 'MORE and LESS offered'
-    if result.get('tie'):
-        return 'Projection equals the line. Pass.'
-    sides = pick_offered_sides(card)
-    if sides is None:
-        return 'Offered sides are unverified. No selectable pick.'
-    direction = str(result.get('direction','')).upper()
-    if direction and direction not in sides:
-        offered = ' and '.join(sides) + ' only' if sides else 'No offered side'
-        return offered + ' · Model estimate: ' + direction + '. Pass; the direction is not flipped.'
-    return 'Original forecast was not entry-eligible. Retained for the model audit only.'
+    from core.play_evidence import pick_side_note as shared
+    return shared(card, result)
 
 
 def pick_display_label(card, result):
-    if not pick_is_selectable(card, result):
-        return 'VERIFY SIDES' if pick_offered_sides(card) is None else 'PASS'
-    return '↑ MORE' if str(result.get('direction')).upper() == 'MORE' else '↓ LESS'
+    from core.play_evidence import pick_display_label as shared
+    return shared(card, result)
 
 
 def model_direction_label(result):
-    """The model output and platform eligibility are separate facts."""
-    if not result:return 'Not calculated'
-    if result.get('tie'):return 'PASS · equal to line'
-    try:
-        if not math.isfinite(float(result.get('projection'))):return 'Not calculated'
-    except (ValueError,TypeError,OverflowError):return 'Not calculated'
-    return {'MORE':'↑ MORE','LESS':'↓ LESS'}.get(str(result.get('direction','')).upper(),'Not calculated')
+    from core.play_evidence import model_direction_label as shared
+    return shared(result)
 
 
 # Combo snapshots are paper research, never platform orders or inferred payouts.
@@ -1018,31 +978,24 @@ COMBO_RULES_URL = 'https://www.prizepicks.com/help-center/payouts'
 
 
 def combo_clock(reference=None):
-    return pd.Timestamp.now(tz='UTC') if reference is None else pd.to_datetime(reference, utc=True)
+    from core.play_evidence import combo_clock as shared
+    return shared(reference)
 
 
 def saved_forecast_records(store, reference=None, coverage=False):
-    """Paged compact reads keep bulky evidence out of board preparation."""
-    if reference is not None:
-        metadata=getattr(store,'coverage_forecast_items',None)
-        if coverage and callable(metadata):return metadata(slate_day(reference))
-        scoped=getattr(store,'slate_forecast_items',None)
-        if callable(scoped):return scoped(slate_day(reference))
-    reader=getattr(store,'forecast_items',None)
-    return reader() if callable(reader) else store.items('forecast')
+    from core.play_evidence import saved_forecast_records as shared
+    return shared(store, reference, coverage)
 
 
 def ui_number(value, default=None):
-    try:
-        number = float(value)
-        return number if math.isfinite(number) else default
-    except (TypeError, ValueError):
-        return default
+    from core.play_evidence import ui_number as shared
+    return shared(value, default)
 
 
 
 def combo_stat_key(card):
-    return ('FANTASY',) if fantasy_weights(card) else tuple(sorted(set(market_columns(card) or ())))
+    from core.combo_evidence import combo_stat_key as shared
+    return shared(card)
 
 
 def combo_saved_spread(frozen):
@@ -1053,15 +1006,13 @@ def combo_saved_spread(frozen):
 
 
 def combo_spread_allowed(value):
-    spread = ui_number(value)
-    return spread is not None and abs(spread) < 10
+    from core.combo_evidence import combo_spread_allowed as shared
+    return shared(value)
 
 
 def combo_leg_eligible(card, probability):
-    tier = str(card.get('Line Type', '')).strip().lower()
-    p = ui_number(probability)
-    return bool(tier in ('standard', 'regular') and p is not None and .50 <= p <= .60
-                and combo_stat_key(card))
+    from core.combo_evidence import combo_leg_eligible as shared
+    return shared(card, probability)
 
 
 def combo_edge_evidence(card, result):
@@ -1073,16 +1024,13 @@ def combo_edge_evidence(card, result):
 
 
 def combo_event_id(leg):
-    value = str(leg.get('event_id') or '').strip()
-    return value if value.lower() not in ('none', 'null', 'nan', 'unknown') else ''
+    from core.combo_evidence import combo_event_id as shared
+    return shared(leg)
 
 
 def combo_edge_pair_allowed(a, b):
-    key_a = str(a['card'].get('Stat Key') or '').strip().lower()
-    key_b = str(b['card'].get('Stat Key') or '').strip().lower()
-    return (combo_event_id(a) != combo_event_id(b)
-            and not (key_a and key_a == key_b)
-            and combo_stat_key(a['card']) != combo_stat_key(b['card']))
+    from core.combo_evidence import combo_edge_pair_allowed as shared
+    return shared(a, b)
 
 
 def combo_pool(store, reference=None, tier_mode="mixed", quote_mode="verified", *, forecast_lookup=None):
@@ -1314,19 +1262,18 @@ def combo_candidates(pool, size, policy, exposure=None, *, tier_mode="mixed", op
 
 
 def combo_rules_version():
-    return 'proven-edges-v3'
+    from core.combo_evidence import combo_rules_version as shared
+    return shared()
 
 
 def combo_selection_revision():
-    return 'cross-game-unique-stat-50-to-60-spread-under-10'
+    from core.combo_evidence import combo_selection_revision as shared
+    return shared()
 
 
 def combo_selection_valid(legs):
-    return (all(combo_event_id(leg) and leg.get('team_id')
-                and combo_leg_eligible(leg['card'], leg.get('model_probability'))
-                and combo_spread_allowed(leg.get('home_spread')) for leg in legs)
-            and len({str(leg['team_id']) for leg in legs}) == len(legs)
-            and all(combo_edge_pair_allowed(a, b) for i, a in enumerate(legs) for b in legs[i+1:]))
+    from core.combo_evidence import combo_selection_valid as shared
+    return shared(legs)
 
 
 def combo_snapshot(legs, policy, reference=None):
@@ -1355,22 +1302,8 @@ def combo_snapshot(legs, policy, reference=None):
 
 
 def combo_directional_grade(combo, grades, reference=None):
-    outcomes = []
-    for leg in combo['legs']:
-        grade = grades.get(leg['forecast_id']) or {}
-        outcome = grade.get('outcome','PENDING')
-        # Never turn unresolved data into a loss or guess a platform reboot.
-        if outcome not in ('WIN','LOSS','TIE','DNP'): outcome = 'PENDING'
-        outcomes.append({'forecast_id':leg['forecast_id'],'outcome':outcome,
-            'actual':grade.get('actual') if outcome in ('WIN','LOSS','TIE') else None})
-    pending = sum(x['outcome']=='PENDING' for x in outcomes)
-    voids = sum(x['outcome'] in ('DNP','TIE') for x in outcomes)
-    losses = sum(x['outcome']=='LOSS' for x in outcomes)
-    state = 'PENDING' if pending else 'VOID_REVIEW' if voids else 'ALL_HIT' if not losses else 'MISSED'
-    return {'state':state,'wins':sum(x['outcome']=='WIN' for x in outcomes),
-        'losses':losses,'pending':pending,'voids':voids,'legs':outcomes,
-        'graded_at':combo_clock(reference).isoformat(),
-        'note':'Model direction results; PrizePicks DNP, reboot and payout settlement can differ.'}
+    from core.combo_evidence import combo_directional_grade as shared
+    return shared(combo, grades, reference)
 
 
 def combo_inputs_version(store, reference=None):
@@ -1474,45 +1407,8 @@ def combo_research_suggestions(store, tier_mode, size, reference=None):
 
 
 def combo_live_check(store, combo, reference=None):
-    from injury_news import card_news_key, live_status_for, read_live_posts
-
-    if (combo.get('rules_version') != combo_rules_version()
-            or combo.get('selection_revision') != combo_selection_revision()
-            or not combo_selection_valid(combo['legs'])):
-        return False, 'Rebuild needed under the current Proven Edges combo rules.'
-    allowed,note=combo_board_ready(store,reference)
-    if not allowed:return False,note
-    current = combo_clock(reference)
-    news_posts = read_live_posts(store)
-    if any(live_status_for(news_posts, *card_news_key(leg['card']), current) == 'OUT'
-           for leg in combo['legs']):
-        return False, 'A player was ruled out by Bluesky injury news.'
-    board = store.get('board','board') or {}
-    if len({str(leg['team_id']) for leg in combo['legs']}) != len(combo['legs']):
-        return False,'Rebuild needed: each player must be from a different team.'
-    cards = {identity(c):c for c in board.get('v4_rows') or []}
-    health = (store.get('health',slate_day(current)) or {}).get('players') or {}
-    line_checks=dict(store.items('odds_refresh'))
-    for leg in combo['legs']:
-        old = leg['card']
-        start = utc_timestamp(old.get('Start (UTC)'))
-        if pd.isna(start) or (start-current).total_seconds() < 300:
-            return False, 'Locked: a recorded game has started or is within five minutes.'
-        card = cards.get(identity(old))
-        if card is None or card.get('Start (UTC)') != old.get('Start (UTC)'):
-            return False, 'Review needed: line, tier, schedule or board presence changed.'
-        if not line_freshness(card,current,line_checks)[0]:return False,'Review needed: line source is missing or stale.'
-        if not pick_is_selectable(card, {'direction':leg['direction']}):
-            return False, 'Review needed: the selected direction is no longer verified.'
-        h = health.get(player_health_key(card)) or {}
-        checked = utc_timestamp(h.get('checked_at'))
-        if (pd.isna(checked) or not 0 <= (current-checked).total_seconds()<=3600
-                or not h.get('injuries_available') or h.get('blocked')
-                or str(h.get('player_id')) != leg['player_id']
-                or str(h.get('team_id')) != leg['team_id']
-                or any(str(s).lower() in ('out','suspended','doubtful','questionable','day-to-day','day to day') for s in h.get('statuses') or [])):
-            return False, 'Review needed: player availability check changed or expired.'
-    return True, 'Saved board and recent roster/injury checks match. Confirm the live entry in PrizePicks.'
+    from core.combo_evidence import combo_live_check as shared
+    return shared(store, combo, reference, board_ready=combo_board_ready)
 
 
 def combo_learning(store, reference=None):
@@ -2113,16 +2009,8 @@ def record_combo_actual(store,combo,entry_id,entry_type,stake,terms,confirmed,re
 
 
 def combo_money_result(entry,grade):
-    if entry.get('platform_confirmed_at'):
-        amount=float(entry['platform_return'])
-        return {'Status':'Platform-confirmed','Stake':entry['stake'],'Return':amount,'Profit':round(amount-entry['stake'],2)}
-    if grade['state'] in ('PENDING','VOID_REVIEW'):
-        return {'Status':'Pending games' if grade['state']=='PENDING' else 'Platform settlement required: tie / DNP',
-                'Return':None,'Profit':None}
-    multiplier=entry['terms'][str(grade['wins'])]
-    amount=round(entry['stake']*multiplier,2)
-    return {'Status':'Calculated from recorded terms; confirm any platform reboots or adjustments',
-            'Stake':entry['stake'],'Return':amount,'Profit':round(amount-entry['stake'],2)}
+    from core.combo_evidence import combo_money_result as shared
+    return shared(entry, grade)
 
 
 def permanent_final_absence(reason, attempts, start, current):
@@ -3776,53 +3664,9 @@ class Workflow:
         return output
 
     def research_rows(self, across_platforms=False):
-        rows = []
-        grades = dict(self.store.items("grade"))
-
-        reader=getattr(self.store,"research_forecast_items",None)
-        records=reader() if callable(reader) else saved_forecast_records(self.store)
-        for key, frozen in unique_forecasts(records, across_platforms=across_platforms):
-            grade = grades.get(key)
-            card = frozen["card"]
-            result = frozen["result"]
-            start=utc_timestamp(card.get("Start (UTC)"))
-
-            rows.append({
-                "ID": key,
-                "Line type": card.get("Line Type") or card.get("Line type") or "Unverified",
-                "Stat columns": self.e["market_columns"](card),
-                "Period": card.get("Period","fullgame"),
-                "Selectable": result.get("selection_allowed") is not False and result.get("direction") in ("MORE","LESS") and not result.get("tie") and (result.get("direction") in card["Available Sides"] if isinstance(card.get("Available Sides"), (list, tuple)) else str(card.get("Line Type") or card.get("Line type") or "").lower() in ("standard", "regular")),
-                "Grade status": (grade or {}).get("status"),
-                "Start (UTC)": card.get("Start (UTC)"),
-                "Player": card["Player"],
-                "Platform": card["Platform"],
-                "Stat": card["Stat"],
-                "Line": card["Line"],
-                "Pick": result["direction"],
-                "Forecast model": result.get("forecast_model"),
-                "Analytical forecast": result.get("analytical_forecast"),
-                "Projection": result["projection"],
-                "Estimated hit probability": __import__("probability_calibration").display_probability(result),
-                "Raw hit probability": __import__("probability_calibration").raw_probability(result),
-                "Market": result.get("market"),
-                "Available sides": card.get("Available Sides"),
-                "Actual": (
-                    grade.get("actual")
-                    if grade
-                    else None
-                ),
-                "Outcome": (
-                    grade.get("outcome")
-                    if grade
-                    else "PENDING"
-                ),
-                "Created (UTC)": frozen["created_at"],
-                "Event": frozen["event_id"],
-                "Game date": start.tz_convert("America/Los_Angeles").strftime("%Y-%m-%d") if pd.notna(start) else "Unknown",
-            })
-
-        return rows
+        from core.forecast_rows import research_rows
+        return research_rows(self.store, self.e["market_columns"], across_platforms,
+                             deduplicate=unique_forecasts)
 
     def learn(self):
         groups = {}
@@ -4275,103 +4119,28 @@ def save_ticket(store, ticket, settle=False):
 
 
 def utc_timestamp(value):
-    """Fast scalar timestamp parsing for saved rows; invalid values stay missing."""
-    try:
-        stamp = pd.Timestamp(value)
-        if pd.isna(stamp):
-            return pd.NaT
-        return stamp.tz_localize('UTC') if stamp.tzinfo is None else stamp.tz_convert('UTC')
-    except (TypeError, ValueError, OverflowError):
-        return pd.NaT
+    from core.forecast_rows import utc_timestamp as parse
+    return parse(value)
 
 
 def market_signature(card, event_id=None, across_platforms=False):
-    """Stable market identity; scan IDs and tier-label corrections are metadata."""
-    import re
-    import unicodedata
-    def clean(value):
-        value = unicodedata.normalize('NFKD', str(value or ''))
-        return re.sub(r'[^a-z0-9]', '', value.encode('ascii', 'ignore').decode().lower())
-    player = str(card.get('Player') or '')
-    if ',' in player:
-        last, first = player.split(',', 1)
-        player = first + ' ' + last
-    start = utc_timestamp(card.get('Start (UTC)'))
-    teams=str(card.get('Game') or '').split(' vs ')
-    game = '|'.join(sorted(clean(team) for team in teams)) if len(teams)==2 else clean(card.get('Game'))
-    # Refuse to merge unknown events or unknown players on weak metadata.
-    if not player or (not event_id and (not game or pd.isna(start))):
-        return ('unverified', identity(card))
-    try:
-        line = Decimal(str(card['Line'])).normalize()
-        if not line.is_finite():
-            raise ValueError('Invalid line')
-        columns = tuple(sorted(market_columns(card) or ()))
-    except (ValueError, TypeError, KeyError, ArithmeticError):
-        return ('unverified', identity(card))
-    if not columns:
-        return ('unverified', identity(card))
-    scoring = tuple(sorted((fantasy_weights(card) or {}).items()))
-    event = ('espn', str(event_id)) if event_id else ('fixture', game, start.isoformat())
-    return (event, clean(player), columns, scoring, clean(card.get('Period') or 'fullgame'),
-            str(line), '' if across_platforms else clean(card.get('Platform')))
+    from core.forecast_rows import market_signature as signature
+    return signature(card, event_id, across_platforms, columns_for=market_columns,
+                     weights_for=fantasy_weights)
 
 
 def unique_forecasts(records, across_platforms=False):
-    """Earliest original forecast wins; source records remain untouched."""
-    def created(item):
-        stamp = utc_timestamp(item[1].get('created_at'))
-        return (pd.isna(stamp), stamp.value if pd.notna(stamp) else 0, str(item[0]))
-    kept = {}
-    for key, frozen in sorted(records, key=created):
-        signature = market_signature(frozen.get('card') or {}, frozen.get('event_id'), across_platforms)
-        kept.setdefault(signature, (key, frozen))
-    return list(kept.values())
-
+    from core.forecast_rows import unique_forecasts as deduplicate
+    return deduplicate(records, across_platforms, signature_for=market_signature)
 
 def forecast_index(records):
-    # Retain original IDs, plus a narrowly bounded fixture lookup for providers
-    # that reverse team order or report tipoff a few minutes apart.
-    class ForecastLookup(dict):
-        pass
-    lookup = ForecastLookup(records)
-    earliest = {}
-    candidates = {}
-    for key, frozen in unique_forecasts(records):
-        signature=market_signature(frozen['card'])
-        earliest.setdefault(signature,frozen)
-        if signature[0][0]=='fixture' and frozen.get('event_id'):
-            group=(('fixture_candidates',signature[0][1]),)+signature[1:]
-            candidates.setdefault(group,[]).append(frozen)
-    lookup.update(earliest)
-    lookup.fixture_candidates=candidates
-    return lookup
+    from core.play_evidence import forecast_index as shared
+    return shared(records, signature_for=market_signature, deduplicate=unique_forecasts)
 
 
 def saved_prediction(index, card):
-    signature=market_signature(card)
-    exact=index.get(signature)
-    if exact:
-        return exact
-    direct=index.get(identity(card))
-    if direct and market_signature(direct.get('card') or {})==signature:
-        return direct
-    if signature[0][0]!='fixture':
-        return None
-    start=utc_timestamp(card.get('Start (UTC)'))
-    group=(('fixture_candidates',signature[0][1]),)+signature[1:]
-    matches=[]
-    for frozen in getattr(index,'fixture_candidates',{}).get(group,[]):
-        original=utc_timestamp((frozen.get('card') or {}).get('Start (UTC)'))
-        created=utc_timestamp(frozen.get('created_at'))
-        if (pd.notna(start) and pd.notna(original) and pd.notna(created)
-                and abs((original-start).total_seconds())<=900
-                and created<min(start,original)):
-            matches.append(frozen)
-    # Never choose between ambiguous events, or use a post-tipoff prediction.
-    if len({str(f.get('event_id')) for f in matches})!=1:
-        return None
-    return min(matches,key=lambda f:utc_timestamp(f['created_at']))
+    from core.play_evidence import saved_prediction as shared
+    return shared(index, card, signature_for=market_signature)
 
 
 class TursoStore(Store):
@@ -4844,16 +4613,8 @@ def run_grading_pass(wf, time_budget=15, checked_ids=None, force_retry=False):
 
 
 def compact_result_stat(value):
-    import re
-    text = re.sub(r'(?i)^over under player\s+', '', str(value))
-    text = re.sub(r'(?i)\s*\(incl\.?\s*overtime\)', '', text)
-    for word, short in [('fantasy score', 'Fantasy'), ('3 point field goals', '3PM'),
-                        ('3 point fg', '3PM'), ('points', 'PTS'), ('rebounds', 'REB'),
-                        ('assists', 'AST'), ('steals', 'STL'), ('blocks', 'BLK'),
-                        ('turnovers', 'TOV')]:
-        text = re.sub(re.escape(word), short, text, flags=re.I)
-    return text.strip()
-
+    from core.results import compact_result_stat as compact
+    return compact(value)
 
 def result_table_html(records):
     """Human-readable results; internal identifiers stay in the CSV export."""
@@ -4910,25 +4671,8 @@ def compact_audit_table(records, columns):
 
 
 def audit_pending_detail(row, errors, checks, current=None):
-    """Describe saved evidence only; never fetch a boxscore while browsing."""
-    if row.get('Outcome') != 'PENDING':
-        return '', ''
-    current = pd.Timestamp.now(tz='UTC') if current is None else current
-    start = pd.to_datetime(row.get('Start (UTC)'), utc=True, errors='coerce')
-    if pd.isna(start):
-        return 'Missing or invalid game start — needs review', ''
-    if start > current:
-        return 'Game has not started', ''
-    key = str(row.get('ID', ''))
-    error = errors.get(key) or {}
-    if error and not error.get('resolved'):
-        reason = str(error.get('reason') or 'Statistics could not be retrieved')
-        label = reason if reason.startswith('Final game: ') else 'Data unavailable: ' + reason
-        return label, str(error.get('retry_after') or '')
-    check = checks.get('pending:' + key) or {}
-    if check.get('reason') == 'not_final':
-        return 'Game not final at last check', ''
-    return 'Awaiting a recorded game-status check', ''
+    from core.settings_reports import audit_pending_detail as shared
+    return shared(row, errors, checks, current)
 
 
 def render_audit_status(wf, st):
@@ -5013,25 +4757,8 @@ def results_attention_groups(frame):
 
 
 def results_comparison_rows(frame):
-    """One prop family at a time; missing actuals never become zero bars."""
-    records = frame.sort_values('Start (UTC)', ascending=False).head(6).to_dict('records')
-    bars = []
-    for i, row in enumerate(records):
-        book = {'prizepicks':'PP', 'draftkings':'DK', 'kalshi':'Kalshi'}.get(str(row.get('Platform')), str(row.get('Platform')))
-        label = f"{row.get('Game date')} · {book} · line {row.get('Line')} ({i + 1})"
-        for field in ('Line', 'Projection', 'Actual'):
-            try:
-                value = float(row.get(field))
-                if not math.isfinite(value):
-                    continue
-            except (ValueError, TypeError):
-                continue
-            if field == 'Actual' and row.get('Outcome') in ('PENDING', 'DNP', 'LATE_EXCLUDED'):
-                continue
-            bars.append({'Pick': label, 'Series': field, 'Value': value,
-                         'Outcome': row.get('Outcome'), 'Direction': row.get('Pick')})
-    return bars
-
+    from core.results import results_comparison_rows as build_chart
+    return build_chart(frame)
 
 def render_combo_hit_rates(store, st, date='All dates', research=False, compact=False):
     st.markdown('**Combo hit rates · 2–6 players**')
@@ -5604,47 +5331,8 @@ def shadow_capture(wf):
     return counts
 
 def moved_line_results(store):
-    records = list(store.items('moved_line_tracker'))
-    grades = dict(store.items('grade')) if records else {}
-    forecast_indexes = {}
-    reference = combo_clock()
-    rows = []
-    for _, pick in records:
-        card = pick['card']
-        start = utc_timestamp(card.get('Start (UTC)'))
-        direction = pick['direction']
-        probability = pick['probability']
-        grade = grades.get(pick['forecast_id']) or {}
-        event_id = pick.get('event_id')
-        if not grade and not event_id and pd.notna(start) and start <= reference:
-            # Forecast preparation may have happened after the filter was opened.
-            day = slate_day(start)
-            if day not in forecast_indexes:
-                reader = getattr(store, 'coverage_forecast_items', None)
-                forecasts = reader(day) if callable(reader) else store.items('forecast')
-                forecast_indexes[day] = forecast_index(forecasts)
-            frozen = saved_prediction(forecast_indexes[day], card) or {}
-            event_id = frozen.get('event_id')
-            grade = grades.get(frozen.get('id')) or {}
-
-        outcome, exclusion = 'Pending', ''
-        if event_id and grade.get('event_id') and str(grade['event_id']) != str(event_id):
-            grade = {}
-        if grade.get('status') == 'FINAL':
-            actual = ui_number(grade.get('actual'))
-            if actual is not None:
-                line = pick['prizepicks_line']
-                if abs(actual - line) < 1e-9:
-                    outcome, exclusion = 'Excluded', 'Tie'
-                else:
-                    outcome = 'Win' if (actual > line) == (direction == 'MORE') else 'Loss'
-        elif grade.get('status') == 'DNP':
-            outcome, exclusion = 'Excluded', 'DNP'
-        elif grade.get('status') == 'EXCLUDED' and grade.get('outcome') == 'EXCLUDED_INSUFFICIENT_EVIDENCE':
-            outcome, exclusion = 'Excluded', 'Insufficient evidence'
-        rows.append({'Stat': pick['stat'], 'Direction': direction, 'Probability': probability,
-                     'Raw': probability, 'Outcome': outcome, 'Exclusion': exclusion})
-    return pd.DataFrame(rows, columns=['Stat', 'Direction', 'Probability', 'Raw', 'Outcome', 'Exclusion'])
+    from core.settings_reports import moved_line_results as shared
+    return shared(store)
 
 
 def render_moved_line_performance(store, st):
@@ -6469,31 +6157,8 @@ def odds_fixture_params(fixture_id):
 
 
 def line_freshness(card, reference=None, refresh_checks=None, allow_daily_capture=False):
-    current=pd.Timestamp.now(tz='UTC') if reference is None else utc_timestamp(reference)
-    if not today_pregame(card.get('Start (UTC)'),current):return not allow_daily_capture,'Saved pregame record; game started or outside today.'
-    field='Tier Fetched At' if card.get('Tier Source')=='prizepicksapi.com' else 'Odds checked (UTC)'
-    stamp=utc_timestamp(card.get(field))
-    observed=utc_timestamp(card.get('Tier Observed At'))
-    if card.get('Tier Source')=='prizepicksapi.com' and pd.notna(observed) and pd.notna(stamp):stamp=min(stamp,observed)
-    check=(refresh_checks or {}).get(str(card.get('Fixture ID'))) or {}
-    attempted=utc_timestamp(check.get('attempted_at'))
-    if pd.notna(attempted) and (pd.isna(stamp) or attempted>stamp):
-        if check.get('state')=='retained':
-            return False,'Required game line check did not complete; review needed.'
-        if card.get('Tier Source')=='prizepicksapi.com':
-            return False,'Native tier line predates the latest game change/check; verify PrizePicks.'
-    limit=1800 if (utc_timestamp(card.get('Start (UTC)'))-current).total_seconds()<=3600 else 7200
-    if pd.isna(stamp):
-        return False,'Quote capture time is missing; verify the exact offered line.'
-    age=(current-stamp).total_seconds()
-    captured=stamp.tz_convert('America/Los_Angeles')
-    if (allow_daily_capture and age>=0 and captured.hour>=12
-            and captured.date()==current.tz_convert('America/Los_Angeles').date()):
-        return True,'Saved quote captured '+captured.strftime('%b %d, %I:%M %p PT')+'; daily board retained. Confirm the posted line before playing.'
-    if not 0 <= age<=limit:
-        captured=stamp.tz_convert('America/Los_Angeles').strftime('%b %d, %I:%M %p PT')
-        return False,'Saved quote captured '+captured+'; current offer is unverified. Browsing keeps the daily cache and makes no paid refresh.'
-    return True,'Line source checked '+stamp.tz_convert('America/Los_Angeles').strftime('%I:%M %p PT')+'.'
+    from core.play_evidence import line_freshness as shared
+    return shared(card, reference, refresh_checks, allow_daily_capture)
 
 
 def odds_refresh_plan(board,health,previous,attempts,reference=None):
@@ -6725,11 +6390,8 @@ def odds_usage_panel(store,st):
 
 
 def today_pregame(start_value, reference=None):
-    """A future tipoff on the user's Pacific calendar date, never a UTC-date guess."""
-    current = pd.Timestamp.now(tz="UTC") if reference is None else pd.to_datetime(reference, utc=True)
-    start = utc_timestamp(start_value)
-    return bool(pd.notna(start) and start > current
-                and start.tz_convert(SLATE_TIMEZONE).date() == current.tz_convert(SLATE_TIMEZONE).date())
+    from core.play_evidence import today_pregame as shared
+    return shared(start_value, reference)
 
 
 def is_nba_fixture(game):
@@ -7223,8 +6885,8 @@ def load_nba_player_logs(season):
 # ---------------- DEEP PLAYER HISTORY ----------------
 
 def normalize_player(name):
-    from market_compare import normalize_player_name
-    return normalize_player_name(name)
+    from core.play_evidence import normalize_player as shared
+    return shared(name)
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -7359,31 +7021,8 @@ def fetch_player_history(player_id, player_name, season):
 
 
 def market_columns(card):
-    if str(card["Period"]).lower() != "result":
-        return None
-    name = str(card["Stat"]).lower()
-    name = re.sub(r"\s*\(incl\.?\s*overtime\)\s*", "", name)
-    name = name.replace("over under player ", "").strip()
-    mapping = {
-        "points": ["PTS"],
-        "rebounds": ["REB"],
-        "assists": ["AST"],
-        "steals": ["STL"],
-        "blocks": ["BLK"],
-        "turnovers": ["TOV"],
-        "3 point fg": ["FG3M"],
-        "3 point field goals": ["FG3M"],
-        "points + rebounds": ["PTS", "REB"],
-        "points + assists": ["PTS", "AST"],
-        "assists + rebounds": ["AST", "REB"],
-        "rebounds + assists": ["REB", "AST"],
-        "points + assists + rebounds": ["PTS", "AST", "REB"],
-        "points + rebounds + assists": ["PTS", "REB", "AST"],
-        "blocks + steals": ["BLK", "STL"],
-        "steals + blocks": ["STL", "BLK"],
-    }
-    return mapping.get(name)
-
+    from core.forecast_rows import _base_market_columns
+    return _base_market_columns(card)
 
 def window_summary(frame, line, label):
     count = len(frame)
@@ -8180,8 +7819,8 @@ ENGINE_VERSION = "minutes-rates-matchup-v1"
 
 
 def engine_team_key(name):
-    from team_normalization import normalize_team
-    return normalize_team(name)
+    from core.play_evidence import engine_team_key as shared
+    return shared(name)
 def engine_game_context(card):
     try:
         start = pd.to_datetime(
@@ -8556,9 +8195,8 @@ def engine_position(team, athlete, season):
 
 
 def engine_no_vig(card, rows=None):
-    from market_compare import compare_no_vig
-    return compare_no_vig(card,(st.session_state.get("v4_rows",[]) if rows is None else rows) + (card.get("Sportsbook Quotes") or []),
-                          normalize_player,engine_team_key,market_columns,fantasy_weights)
+    from core.play_markets import engine_no_vig as shared
+    return shared(card, st.session_state.get('v4_rows', []) if rows is None else rows)
 
 
 def calculate_player_projection(
@@ -9753,27 +9391,13 @@ _base_market_columns = market_columns
 
 
 def fantasy_weights(card):
-    name = str(card.get("Stat", "")).lower()
-    if (
-        "fantasy" in name
-        and card.get("Platform") == "prizepicks"
-        and str(card.get("Period", "")).lower() == "result"
-    ):
-        return {
-            "PTS": 1.0,
-            "REB": 1.2,
-            "AST": 1.5,
-            "STL": 3.0,
-            "BLK": 3.0,
-            "TOV": -1.0,
-        }
-    return None
+    from core.forecast_rows import fantasy_weights as weights_for
+    return weights_for(card)
 
 
 def market_columns(card):
     weights = fantasy_weights(card)
     return list(weights) if weights else _base_market_columns(card)
-
 
 def score_frame(frame, card):
     columns = market_columns(card)
@@ -10169,11 +9793,8 @@ def fantasy_saved_records(records, grades, reference=None):
 
 
 def earliest_game_first(cards):
-    """Stable display order: earliest tipoff first, existing rank within each game."""
-    def key(card):
-        start = utc_timestamp(card.get('Start (UTC)'))
-        return start.value if pd.notna(start) else float('inf')
-    return sorted(cards, key=key)
+    from core.play_evidence import earliest_game_first as shared
+    return shared(cards)
 
 
 def current_fantasy_records(rows, records, grades, reference=None):
@@ -10791,9 +10412,8 @@ import sys
 
 
 def player_health_key(card):
-    # Names only group queries; Workflow.player still verifies the ESPN ID
-    # against both current matchup rosters before any status is accepted.
-    return str(card.get('Game')) + '|' + str(card.get('Player'))
+    from core.play_evidence import player_health_key as shared
+    return shared(card)
 
 
 def feed_request_cap():
@@ -11517,31 +11137,18 @@ def ui_text(value):
 
 
 def ui_name(value):
-    text = str(value)
-    if ',' in text:
-        last, first = text.split(',', 1)
-        return first.strip() + ' ' + last.strip()
-    return text
+    from core.play_evidence import ui_name as shared
+    return shared(value)
 
 
 def ui_stat(card):
-    if fantasy_weights(card):
-        return 'Fantasy Score'
-    labels = {'PTS': 'PTS', 'REB': 'REB', 'AST': 'AST', 'FG3M': '3PM',
-              'TOV': 'TO', 'STL': 'STL', 'BLK': 'BLK'}
-    columns = market_columns(card)
-    return ' + '.join(labels.get(c, c) for c in columns) if columns else str(card.get('Stat', ''))
+    from core.play_evidence import ui_stat as shared
+    return shared(card)
 
 
 def ui_photo(frozen):
-    result = (frozen or {}).get('result', {})
-    athlete = result.get('roster', {}).get('athlete', {})
-    if not athlete:
-        athlete = (frozen or {}).get('snapshot', {}).get('roster', {})
-    photo = athlete.get('headshot', {}) or (frozen or {}).get('portrait') or {}
-    href = photo.get('href', '') if isinstance(photo, dict) else str(photo or '')
-    # Only use source-provided HTTPS images; no name-based guesses or new requests.
-    return href if href.startswith('https://') else ''
+    from core.play_evidence import ui_photo as shared
+    return shared(frozen)
 
 
 def ui_matches_family(a, b):
@@ -11620,55 +11227,18 @@ def ui_sparkline(values, line, direction):
 
 
 def consensus_edge_info(card, result, board_rows=None):
-    """Display-only saved quote screen. Never changes the frozen model side."""
-    def valid(market):
-        if not isinstance(market,dict):return False
-        values=[ui_number(market.get(side)) for side in ('more','less')]
-        return all(v is not None and 0<=v<=1 for v in values) and abs(sum(values)-1)<.001
-    market=result.get('market') or {}
-    source='saved forecast'
-    if not valid(market):
-        market=(engine_no_vig(card) if board_rows is None else engine_no_vig(card,board_rows)) or {}
-        source='matching saved board'
-    if not valid(market):return {'line_edge':line_edge_info(card,result,board_rows),'model_probability':None,'best_side':None,'best_probability':None,'book_count':0,'aligned':False,'sharp_ev':False}
-    from market_compare import sharp_weighted_market
-    market=sharp_weighted_market(market)
-    direction=str(result.get('direction') or '').upper()
-    offered=(pick_offered_sides(card) or ()) if str(card.get('Platform','')).lower()=='prizepicks' else ()
-    probability=market.get(direction.lower()) if direction in ('MORE','LESS') else None
-    best=max(offered,key=lambda side:float(market[side.lower()])) if offered else None
-    best_probability=float(market[best.lower()]) if best else None
-    count=ui_number(market.get('book_count'))
-    count=int(count) if count is not None and count>=1 else len(market.get('books') or []) or (1 if market.get('book') else 0)
-    return {'model_probability':float(probability) if probability is not None else None,
-            'best_side':best,'best_probability':best_probability,'book_count':count,'source':source,'market':market,
-            'aligned':direction in offered and probability is not None and float(probability)>=.535,
-            'sharp_ev':best_probability is not None and best_probability>=.54}
+    from core.play_markets import consensus_edge_info as shared
+    return shared(card, result, board_rows, compare=engine_no_vig, moved_line=line_edge_info)
 
 
 def line_edge_info(card, result, board_rows=None):
-    from line_edges import detect
-    from market_compare import fuzzy_name_match, matchup_key
-
-    rows=list(st.session_state.get('v4_rows',[]) if board_rows is None else board_rows)
-    rows+=card.get('Sportsbook Quotes') or []
-    rows+=st.session_state.get('_ui_saved_quote_rows',[]) if board_rows is None else []
-    game = matchup_key(card.get('Game'), engine_team_key)
-    if not game:
-        return None
-    rows = [row for row in rows if matchup_key(row.get('Game'), engine_team_key) == game]
-    candidates = [row for row in rows if fuzzy_name_match(card.get('Player'), row.get('Player'))]
-    # The line search can use only candidate prices, while the comparison
-    # still needs the other PrizePicks names to recognize ambiguous aliases.
-    edge = detect(card, result, candidates, lambda candidate, _: engine_no_vig(candidate, rows),
-                  pick_offered_sides(card) or (), market_columns(card), bool(fantasy_weights(card)))
-    # Keep the display guard here too: a warm Streamlit process may retain
-    # an older imported detector while rerunning this entrypoint after deploy.
-    if edge:
-        pp=float(card['Line'])
-        if abs(pp-round(pp))<1e-6 and abs(float(edge['book_line'])-pp)<1.0:
-            return None
-    return edge
+    from core.play_markets import line_edge_info as shared
+    saved_rows = []
+    if board_rows is None:
+        board_rows = st.session_state.get('v4_rows', [])
+        saved_rows = st.session_state.get('_ui_saved_quote_rows', [])
+    return shared(card, result, board_rows, saved_rows, compare=engine_no_vig,
+                  team_key=engine_team_key, columns_for=market_columns, weights_for=fantasy_weights)
 
 
 def _has_pinnacle(books=None, book=None):
@@ -11688,18 +11258,13 @@ def ui_line_edge_badge(edge):
 
 
 def consensus_matches_filter(info, mode):
-    return info.get('aligned',False) if mode=='✓ Sharp aligned (53.5%+)' else bool(info.get('sharp_ev') or info.get('line_edge')) if mode=='🔥 Sharp +EV (54%+)' else True
+    from core.play_markets import consensus_matches_filter as shared
+    return shared(info, mode)
 
 
 def consensus_sort_records(records, infos, scores, sort_by):
-    if sort_by=='Game time':return list(records)
-    field='best_probability' if sort_by=='Highest sharp %' else None
-    def rank(card):
-        key=identity(card)
-        info=infos.get(key) or {}
-        value=max(info.get(field) or -1,(info.get('line_edge') or {}).get('probability',-1)) if field else scores.get(key)
-        return ui_number(value,-1)
-    return sorted(records,key=rank,reverse=True)
+    from core.play_markets import consensus_sort_records as shared
+    return shared(records, infos, scores, sort_by, identify=lambda card: identity(card))
 
 
 def ui_sharp_side_badge(info, direction):
@@ -12223,51 +11788,8 @@ def render_news_ticker():
 
 
 def fantasy_plays_index(store, rows, forecasts, reference):
-    from live_mc_v1 import VERSION
-
-    selected = {}
-    pending = {}
-    for card in rows:
-        if (not card.get('Decoded') or str(card.get('Platform')).lower() != 'prizepicks'
-                or not fantasy_weights(card) or not today_pregame(card.get('Start (UTC)'), reference)):
-            continue
-        key = identity(card)
-        frozen = saved_prediction(forecasts, card)
-        if (frozen and (frozen.get('result') or {}).get('forecast_model') == VERSION
-                and str(frozen['card'].get('Line Type')).lower() == str(card.get('Line Type')).lower()):
-            selected[key] = dict(frozen, card=card)
-        else:
-            pending[f'{VERSION}:{key}'] = (key, card)
-    if not pending:
-        return selected
-
-    reader = getattr(store, 'mc_v1_fantasy_items', None)
-    shadow = reader(pending) if callable(reader) else {
-        key: store.get('monte_carlo_results', key) for key in pending
-    }
-    for shadow_key, (key, card) in pending.items():
-        saved = shadow.get(shadow_key) or {}
-        start = utc_timestamp(card['Start (UTC)'])
-        generated = utc_timestamp(saved.get('generated_at'))
-        if (saved.get('version') != VERSION or saved.get('forecast_id') != key
-                or saved.get('player') != card.get('Player') or saved.get('game') != card.get('Game')
-                or saved.get('stat') != str(card.get('Stat')).lower()
-                or ui_number(saved.get('line')) != ui_number(card.get('Line'))
-                or utc_timestamp(saved.get('start')) != start
-                or pd.isna(generated) or generated > reference or generated >= start):
-            continue
-
-        # The shadow writer records the primary forecast's side in "direction".
-        # Read MC V1's side from its two saved conditional simulation probabilities.
-        more = ui_number(saved.get('conditional_more'))
-        less = ui_number(saved.get('conditional_less'))
-        if more is None or less is None or not (0 <= more <= 1 and 0 <= less <= 1) or more == less:
-            continue
-        side, probability = ('MORE', more) if more > less else ('LESS', less)
-        selected[key] = dict(id=key, card=card, created_at=saved['generated_at'], mc_v1_shadow=True,
-                             result=dict(direction=side, forecast_model=VERSION,
-                                         estimated_hit_probability=probability))
-    return selected
+    from core.play_evidence import fantasy_plays_index as shared
+    return shared(store, rows, forecasts, reference)
 
 
 def is_fantasy_plays_view():
@@ -12306,48 +11828,15 @@ def ui_moved_line_card(card, pick, frozen, injury_warning=""):
 
 
 def moved_line_quote_reference(cards, rows, saved_rows, reference):
-    from itertools import chain
-    from line_edges import stamp
-
-    # The cache key stays stable until a quote becomes eligible. Keep future
-    # timestamps out and use the real clock separately to exclude live games.
-    latest = pd.Timestamp(reference).floor('D')
-    embedded = chain.from_iterable(card.get('Sportsbook Quotes') or [] for card in cards)
-    for quote in chain(rows, saved_rows, embedded):
-        if str(quote.get('Platform', '')).lower() != 'pinnacle':
-            continue
-        observed = stamp(quote.get('Odds checked (UTC)'))
-        captured = stamp(quote.get('Provider fetched at'))
-        if observed and captured:
-            available = max(observed, captured)
-            if latest < available <= reference:
-                latest = available
-    return latest
+    from core.settings_reports import moved_line_quote_reference as shared
+    return shared(cards, rows, saved_rows, reference)
 
 
 @st.cache_data(ttl=300, max_entries=8, show_spinner=False)
 def calculate_moved_line_picks(cards, rows, saved_rows, quote_reference):
-    from line_edges import experimental_moved_line
-    from market_compare import matchup_key
-    from team_normalization import normalize_team
-
-    games = {}
-    for quote in rows + saved_rows:
-        games.setdefault(matchup_key(quote.get('Game'), normalize_team), []).append(quote)
-    picks = {}
-    for card in cards:
-        game = matchup_key(card.get('Game'), normalize_team)
-        estimate = experimental_moved_line(
-            card, games.get(game, []), quote_reference, engine_no_vig,
-            market_columns(card), pick_offered_sides(card),
-        )
-        if estimate:
-            picks[market_signature(card)] = (card, {
-                'Side': estimate['side'],
-                'PrizePicks line': float(card['Line']), 'Pinnacle line': estimate['book_line'],
-                'Hit if no push': estimate['probability'], 'Push': estimate['push'],
-            })
-    return sorted(picks.items(), key=lambda item: item[1][1]['Hit if no push'], reverse=True)
+    from core.settings_reports import calculate_moved_line_picks as shared
+    return shared(cards, rows, saved_rows, quote_reference, compare=engine_no_vig,
+                  columns_for=market_columns, signature_for=market_signature, sides_for=pick_offered_sides)
 
 
 def plays_page(records, view_key, per_page=50):
@@ -12417,16 +11906,8 @@ def ui_saved_quote_rows():
 
 
 def board_live_injuries(rows, posts, reference):
-    from injury_news import card_news_key, live_status_for
-
-    statuses = {}
-    if posts:
-        players = {card_news_key(card) for card in rows if today_pregame(card.get('Start (UTC)'), reference)}
-        for player in players:
-            status = live_status_for(posts, *player, reference)
-            if status in ('OUT', 'QUESTIONABLE', 'DOUBTFUL'):
-                statuses[player] = status
-    return statuses
+    from core.play_evidence import board_live_injuries as shared
+    return shared(rows, posts, reference)
 
 
 def ui_board(page, *, moved_lines=False):

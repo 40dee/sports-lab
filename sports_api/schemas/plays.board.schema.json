@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "coverage": {
+      "type": [
+        "array",
+        "object",
+        "string",
+        "null"
+      ]
+    },
+    "day": {
+      "type": "string"
+    },
+    "hidden_alternates": {
+      "type": "number"
+    },
+    "needs_verification": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "coverage",
+    "day",
+    "hidden_alternates",
+    "needs_verification"
+  ],
+  "title": "plays.board",
+  "type": "object"
+}

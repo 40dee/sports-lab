@@ -1,0 +1,147 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "combo_id": {
+      "type": "string"
+    },
+    "created_at": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "day": {
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "injuries": {
+      "items": {},
+      "type": "array"
+    },
+    "legs": {
+      "items": {
+        "properties": {
+          "card": {
+            "type": [
+              "array",
+              "object",
+              "string",
+              "null"
+            ]
+          },
+          "direction": {
+            "type": "string"
+          },
+          "event_id": {
+            "type": "string"
+          },
+          "forecast_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "home_spread": {
+            "type": "number"
+          },
+          "model_probability": {
+            "type": "number"
+          },
+          "player_id": {
+            "type": "string"
+          },
+          "projection": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "stat_group": {
+            "type": "string"
+          },
+          "team_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "card",
+          "direction",
+          "event_id",
+          "forecast_id",
+          "home_spread",
+          "model_probability",
+          "player_id",
+          "projection",
+          "stat_group",
+          "team_id"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "policy": {
+      "type": "string"
+    },
+    "ranking_model": {
+      "properties": {
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "version"
+      ],
+      "type": "object"
+    },
+    "ranking_score": {
+      "type": "number"
+    },
+    "ready": {
+      "type": "boolean"
+    },
+    "review_note": {
+      "type": "string"
+    },
+    "rules_version": {
+      "type": "string"
+    },
+    "selection_revision": {
+      "type": "string"
+    },
+    "size": {
+      "type": "number"
+    }
+  },
+  "required": [
+    "combo_id",
+    "created_at",
+    "day",
+    "id",
+    "injuries",
+    "legs",
+    "policy",
+    "ranking_model",
+    "ranking_score",
+    "ready",
+    "review_note",
+    "rules_version",
+    "selection_revision",
+    "size"
+  ],
+  "title": "combos.suggestions",
+  "type": "object"
+}
