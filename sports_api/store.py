@@ -85,3 +85,47 @@ class TursoReader:
     def versions(self, *namespaces):
         return tuple((namespace, key, updated) for namespace in namespaces
                      for key, updated in self._pages('updated', namespace))
+
+    def slate_forecast_items(self, day):
+        from datetime import date, timedelta
+        from zoneinfo import ZoneInfo
+
+        pacific = ZoneInfo('America/Los_Angeles')
+        from datetime import datetime, time, timezone
+        start = date.fromisoformat(day)
+        bounds = tuple(datetime.combine(d, time.min, pacific).astimezone(timezone.utc).isoformat()
+                       for d in (start, start + timedelta(days=1)))
+        cursor = ''
+        out = []
+        while True:
+            rows = self._select(
+                """SELECT key,json_remove(payload,'$.snapshot','$.result.roster','$.result.game_context'),
+                          COALESCE(json_extract(payload,'$.result.roster.athlete.headshot'),
+                                   json_extract(payload,'$.snapshot.roster.headshot'))
+                   FROM sports_records WHERE namespace='forecast' AND key>?
+                   AND julianday(json_extract(payload,'$.card."Start (UTC)"')) >= julianday(?)
+                   AND julianday(json_extract(payload,'$.card."Start (UTC)"')) < julianday(?)
+                   ORDER BY key LIMIT 200""", (cursor, *bounds))
+            for key, payload, portrait in rows:
+                value = json.loads(payload)
+                value['portrait'] = json.loads(portrait) if portrait and portrait.startswith('{') else portrait
+                out.append((key, value))
+            if len(rows) < 200:
+                return out
+            cursor = rows[-1][0]
+
+    def mc_v1_fantasy_items(self, keys):
+        keys = list(keys)
+        result = {}
+        for offset in range(0, len(keys), 100):
+            records = self.records([('monte_carlo_results', key) for key in keys[offset:offset + 100]])
+            result.update({key: value for (_, key), value in records.items()})
+        return result
+
+    def get_many(self, namespace, keys):
+        keys = list(dict.fromkeys(keys))
+        result = {}
+        for offset in range(0, len(keys), 100):
+            records = self.records([(namespace, key) for key in keys[offset:offset + 100]])
+            result.update({key: value for (_, key), value in records.items()})
+        return result
