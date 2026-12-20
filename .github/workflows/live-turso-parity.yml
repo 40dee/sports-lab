@@ -1,9 +1,6 @@
 name: Live Turso parity and soak
 
 on:
-  push:
-    branches: [main]
-    paths: [.github/workflows/live-turso-parity.yml]
   workflow_dispatch:
     inputs:
       snapshot_only:
@@ -41,5 +38,5 @@ jobs:
           TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
           TURSO_READ_ONLY_TOKEN: ${{ secrets.TURSO_READ_ONLY_TOKEN }}
           HF_COMMIT_SHA: ${{ github.sha }}
-          PARITY_SNAPSHOT_ONLY: ${{ github.event_name == 'push' || inputs.snapshot_only }}
+          PARITY_SNAPSHOT_ONLY: ${{ inputs.snapshot_only }}
         run: python -m scripts.live_turso_parity
