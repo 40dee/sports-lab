@@ -214,6 +214,7 @@ def create_app(store=None):
 
     @app.exception_handler(UpstreamTimeout)
     async def timeout(request, error):
+        LOG.warning('Turso timeout on %s: %s', request.url.path, error)
         return failure(request, APIError(504, 'timeout', 'Turso read timed out.'))
 
     @app.exception_handler(HTTPException)

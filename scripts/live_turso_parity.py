@@ -17,12 +17,12 @@ from core.combos import combo_hit_rates
 from core.forecast_rows import utc_timestamp
 from core.results import results_summary
 from core.slate import slate_day
-from sports_api.board import ReadSnapshot
+from sports_api.board import ReadSnapshot, load_status
 from sports_api.combo_research import build_combo_research
 from sports_api.main import create_app, digest, json_safe
 from sports_api.results import filter_results, prop_family, results_frame
 from sports_api.settings import public_config
-from sports_api.store import TursoReader
+from sports_api.store import TursoReader, UpstreamTimeout
 
 
 SECTIONS = ('suggestions', 'goblin', 'played', 'hit_rates_by_size')
@@ -115,11 +115,12 @@ def check_plays(client, store, query, reference=None):
     from sports_api.main import bad_param, positive_int
     from starlette.datastructures import QueryParams
 
+    reference = reference or datetime.now(timezone.utc)
     query = {**query, 'include': 'result'}
     filters, _, _, _, _ = plays_params(QueryParams(query), bad_param, positive_int)
-    expected = json_safe(build_plays(ReadSnapshot(store), reference or datetime.now(timezone.utc), filters))
     response = data(client, '/v1/plays', query)
     require(response['meta']['preparation_complete'], 'Plays returned an older complete snapshot')
+    expected = json_safe(build_plays(ReadSnapshot(store), reference, filters))
     require(not response['page']['next'], 'Parity request exceeded the Plays safety cap')
     require(response['data'] == expected, 'Plays differs from the saved-board builder')
     return response['data']['cards']
@@ -151,6 +152,7 @@ def check_filter_matrix(client, store):
     namespaces = ('board', 'forecast', 'health', 'coverage', 'injury_news', 'odds_refresh',
                   'monte_carlo_results', 'calculation_status', 'source', 'board_run', 'automation',
                   'preparation', 'grade_run', 'nba_schedule_status')
+    require_current_snapshot(store)
     before = store.versions(*namespaces)
     reference = datetime.now(timezone.utc)
 
@@ -184,9 +186,10 @@ def check_filter_matrix(client, store):
 
 
 def check_combos(client, store):
-    expected = json_safe(build_combos(ReadSnapshot(store), datetime.now(timezone.utc), SECTIONS))
+    reference = datetime.now(timezone.utc)
     response = data(client, '/v1/combos', {'include': 'hit_rates_by_size'})
     require(response['meta']['preparation_complete'], 'Combos returned an older complete snapshot')
+    expected = json_safe(build_combos(ReadSnapshot(store), reference, SECTIONS))
     require(response['data'] == expected, 'Combos differs from the saved-combo builders')
     return response['data']
 
@@ -234,6 +237,21 @@ def check_meta(client, store):
     automation = store.get('automation', day)
     require(snapshot['automation_snap'] == (automation or {}).get('last_run'), 'Pacific slate key differs')
     return snapshot
+
+
+def require_current_snapshot(store):
+    day = slate_day()
+    status = load_status(store, day, digest)
+    if status['import_complete'] and status['preparation_complete']:
+        return
+    board = status['last_worker_run']['board'] or {}
+    prep = store.get('preparation', 'last') or {}
+    raise Blocked(
+        f'{day} stage={board.get("stage")}, import_complete={status["import_complete"]}, '
+        f'preparation_state={prep.get("state")}, preparation_complete={status["preparation_complete"]}, '
+        f'pending={prep.get("pending")}, board_started_at={board.get("started_at")}, '
+        f'preparation_started_at={prep.get("run_at")}'
+    )
 
 
 def check_versions(client):
@@ -295,14 +313,17 @@ def main():
     results = []
 
     def report(number, status, message):
-        results.append((number, status, message))
-        print(f'{number:02} {status}: {message}', flush=True)
+        label = f'{number:02}' if isinstance(number, int) else number
+        results.append((label, status, message))
+        print(f'{label} {status}: {message}', flush=True)
 
     def run(number, label, check):
         try:
             check()
         except (Blocked, AssertionError) as error:
             report(number, 'BLOCKED' if isinstance(error, Blocked) else 'FAIL', f'{label}. {error}')
+        except UpstreamTimeout as error:
+            report(number, 'FAIL', f'{label}. {error}')
         except Exception as error:
             report(number, 'FAIL', f'{label}. {type(error).__name__}')
         else:
@@ -331,7 +352,17 @@ def main():
 
         run(1, 'Results summary', summary)
         report(2, 'REFERENCE', 'Goblin singles fixture ran in CI; historical baseline needs original inputs')
-        run(3, 'Plays and Combos goldens', lambda: (check_plays(client, store, {}), check_combos(client, store)))
+        if os.environ.get('PARITY_SNAPSHOT_ONLY') == 'true':
+            def probe_slate_forecasts():
+                started = monotonic()
+                day = slate_day()
+                count = len(store.slate_forecast_items(day))
+                print(f'Slate forecast query: {day}, {count} rows in {monotonic() - started:.1f}s', flush=True)
+
+            run('03 query', 'Bounded slate forecast read', probe_slate_forecasts)
+        run('03a', 'Plays golden', lambda: check_plays(client, store, {}))
+        run('03b', 'Combos golden', lambda: check_combos(client, store))
+        run('03 status', 'Current snapshot readiness', lambda: require_current_snapshot(store))
         run(4, 'Filter matrix', lambda: check_filter_matrix(client, store))
         run(5, 'Fantasy/PRA membership', membership)
         run(6, 'Results pagination and chart', lambda: (check_pages(client, frame), check_chart(client, frame)))
@@ -353,7 +384,7 @@ def main():
         with open(destination, 'a', encoding='utf-8') as summary:
             summary.write('## Live Turso parity and soak\n\n')
             for number, status, message in results:
-                summary.write(f'- {number:02} **{status}** — {message}\n')
+                summary.write(f'- {number} **{status}** — {message}\n')
     if any(status in ('FAIL', 'BLOCKED') for _, status, _ in results):
         raise SystemExit('Live run did not clear the deployment gate')
 

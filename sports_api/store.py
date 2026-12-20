@@ -2,6 +2,7 @@
 
 from datetime import date, datetime, time, timedelta, timezone
 import json
+from time import monotonic
 from zoneinfo import ZoneInfo
 from urllib.parse import urlsplit
 
@@ -27,7 +28,8 @@ class TursoReader:
         self.endpoint = f'https://{parsed.netloc}/v2/pipeline'
         self.headers = {'Authorization': f'Bearer {token}'}
 
-    def _select(self, sql, args=(), timeout=5):
+    def _select(self, sql, args=(), timeout=5, *, operation='query'):
+        started = monotonic()
         try:
             response = requests.post(
                 self.endpoint, headers=self.headers, allow_redirects=False, timeout=timeout,
@@ -45,7 +47,7 @@ class TursoReader:
             return [[cell.get('value') for cell in row]
                     for row in item['response']['result']['rows']]
         except requests.Timeout:
-            raise UpstreamTimeout from None
+            raise UpstreamTimeout(f'{operation} timed out after {monotonic() - started:.1f}s') from None
         except (requests.RequestException, ValueError, KeyError, IndexError, TypeError):
             raise UpstreamUnavailable from None
 
@@ -54,15 +56,21 @@ class TursoReader:
 
     def get(self, namespace, key):
         rows = self._select(
-            'SELECT payload FROM sports_records WHERE namespace=? AND key=?', (namespace, key))
+            'SELECT payload FROM sports_records WHERE namespace=? AND key=?', (namespace, key),
+            operation=f'{namespace} point read')
         return json.loads(rows[0][0]) if rows else None
 
     def records(self, keys):
+        if not keys:
+            return {}
         pairs = ','.join('(?,?)' for _ in keys)
         args = tuple(value for pair in keys for value in pair)
+        namespaces = ', '.join(sorted({ns for ns, _ in keys}))
         rows = self._select(
-            'SELECT namespace,key,payload FROM sports_records '
-            f'WHERE (namespace,key) IN (VALUES {pairs})', args)
+            f'WITH wanted(ns,k) AS (VALUES {pairs}) '
+            'SELECT r.namespace,r.key,r.payload FROM wanted CROSS JOIN sports_records AS r '
+            'WHERE r.namespace=wanted.ns AND r.key=wanted.k', args,
+            operation=f'batch read ({namespaces})')
         return {(namespace, key): json.loads(payload) for namespace, key, payload in rows}
 
     def _pages(self, expression, namespace):
@@ -71,7 +79,8 @@ class TursoReader:
             predicate = " AND key GLOB 'the_odds_api_game_v2:*'" if namespace == 'source' else ''
             rows = self._select(
                 f'SELECT key,{expression} FROM sports_records '
-                f'WHERE namespace=? AND key>?{predicate} ORDER BY key LIMIT 200', (namespace, cursor))
+                f'WHERE namespace=? AND key>?{predicate} ORDER BY key LIMIT 200', (namespace, cursor),
+                operation=f'{namespace} page ({expression})')
             yield from rows
             if len(rows) < 200:
                 return
@@ -98,14 +107,28 @@ class TursoReader:
         out = []
         while True:
             rows = self._select(
-                """SELECT key,json_remove(payload,'$.snapshot','$.result.roster','$.result.game_context'),
-                          COALESCE(json_extract(payload,'$.result.roster.athlete.headshot'),
-                                   json_extract(payload,'$.snapshot.roster.headshot'))
-                   FROM sports_records WHERE namespace='forecast' AND key>?
-                   AND julianday(json_extract(payload,'$.card."Start (UTC)"')) >= julianday(?)
-                   AND julianday(json_extract(payload,'$.card."Start (UTC)"')) < julianday(?)
-                   ORDER BY key LIMIT 200""", (cursor, *bounds))
+                """WITH page AS MATERIALIZED (
+                       SELECT key,payload FROM sports_records
+                       WHERE namespace='forecast' AND key>? ORDER BY key LIMIT 200
+                   ), dated AS MATERIALIZED (
+                       SELECT key,payload,
+                              julianday(json_extract(payload,'$.card."Start (UTC)"')) >= julianday(?)
+                              AND julianday(json_extract(payload,'$.card."Start (UTC)"')) < julianday(?)
+                                  AS in_slate
+                       FROM page
+                   )
+                   SELECT key,
+                          CASE WHEN in_slate THEN
+                              json_remove(payload,'$.snapshot','$.result.roster','$.result.game_context')
+                          END,
+                          CASE WHEN in_slate THEN
+                              COALESCE(json_extract(payload,'$.result.roster.athlete.headshot'),
+                                       json_extract(payload,'$.snapshot.roster.headshot'))
+                          END
+                   FROM dated ORDER BY key""", (cursor, *bounds), operation='slate forecast page')
             for key, payload, portrait in rows:
+                if payload is None:
+                    continue
                 value = json.loads(payload)
                 value['portrait'] = json.loads(portrait) if portrait and portrait.startswith('{') else portrait
                 out.append((key, value))
