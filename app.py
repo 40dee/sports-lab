@@ -58,6 +58,15 @@ _refresh_injury_news_helpers()
 import numpy as np
 import pandas as pd
 
+from core.combos import (
+    combo_hit_rates,
+    combo_pattern_rows,
+    combo_research_summary,
+    combo_results_rows,
+    combo_tier_result_rows,
+)
+from core.results import result_hit_rate, results_daily_summary, results_summary, standard_results_frame
+
 
 def now():
     return datetime.now(timezone.utc).isoformat()
@@ -1752,20 +1761,6 @@ def update_combos(store, generate=False, reference=None, quote_mode="verified"):
     return {'generated':generated,'reviewed_at':current.isoformat(),'learning':reviews,'held_reason':held_reason if not generate else None}
 
 
-def combo_results_rows(store):
-    combos,grades=dict(store.items('combo')),dict(store.items('combo_grade'))
-    cohorts=store.items('combo_cohort')
-    rows=[]
-    for _,cohort in cohorts:
-        for policy,keys in cohort['policies'].items():
-            for key in keys:
-                c=combos.get(key); g=grades.get(key,{})
-                if c: rows.append({'Day':c['day'],'Size':c['size'],'Policy':policy,
-                    'Result':g.get('state','PENDING'),'Wins':g.get('wins',0),
-                    'Legs':len(c['legs']),'Combo ID':key})
-    return rows
-
-
 def combo_legs_html(legs, forecasts=None):
     from html import escape
     text=lambda value:escape(str(value))
@@ -1818,16 +1813,9 @@ def render_combo_research_history(wf, st):
     rows=combo_results_rows(wf.store)
     if rows:
         df=pd.DataFrame(rows)
-        settled=df[df['Result'].isin(['ALL_HIT','MISSED'])]
-        summary=[]
-        for (size,policy),group in df.groupby(['Size','Policy']):
-            final=group[group['Result'].isin(['ALL_HIT','MISSED'])]
-            summary.append({'Players':int(size),'Policy':policy,'All hit':int((final['Result']=='ALL_HIT').sum()),
-                'Missed':int((final['Result']=='MISSED').sum()),'Pending / void review':len(group)-len(final),
-                'All-hit rate':None if final.empty else float((final['Result']=='ALL_HIT').mean()),'Days':group['Day'].nunique()})
+        summary, chart = combo_research_summary(df)
         st.dataframe(pd.DataFrame(summary),hide_index=True,use_container_width=True)
-        if not settled.empty:
-            chart=settled.assign(hit=settled['Result'].eq('ALL_HIT').astype(float)).groupby(['Size','Policy'],as_index=False)['hit'].mean()
+        if chart is not None:
             st.bar_chart(chart,x='Size',y='hit',color='Policy',height=220)
         with st.expander('Patterns: direction, stat, tier and shared-game exposure'):
             st.dataframe(pd.DataFrame(combo_pattern_rows(wf.store,rows)),hide_index=True,use_container_width=True)
@@ -2165,29 +2153,6 @@ def combo_money_result(entry,grade):
     amount=round(entry['stake']*multiplier,2)
     return {'Status':'Calculated from recorded terms; confirm any platform reboots or adjustments',
             'Stake':entry['stake'],'Return':amount,'Profit':round(amount-entry['stake'],2)}
-
-
-def combo_pattern_rows(store,cohort_rows):
-    from collections import defaultdict
-    buckets=defaultdict(dict)
-    grades=dict(store.items('grade'))
-    combos=dict(store.items('combo'))
-    for row in cohort_rows:
-        combo=combos[row['Combo ID']]
-        for leg in combo['legs']:
-            outcome=(grades.get(leg['forecast_id']) or {}).get('outcome')
-            if outcome not in ('WIN','LOSS'):continue
-            key=leg['forecast_id']
-            for label in ('Direction: '+leg['direction'],'Stat: '+leg['stat_group'],
-                          'Tier: '+str(leg['card'].get('Line Type'))):
-                buckets[label][key]=outcome
-        if row['Result'] in ('ALL_HIT','MISSED'):
-            games=len({leg['event_id'] for leg in combo['legs']})
-            label='Combo exposure: '+('Separate games' if games==combo['size'] else 'Shared game')
-            buckets[label][combo['id']]=row['Result']
-    return [{'Pattern':label,'Unique records':len(values),
-             'Hit / all-hit rate':sum(v in ('WIN','ALL_HIT') for v in values.values())/len(values)}
-            for label,values in sorted(buckets.items())]
 
 
 def permanent_final_absence(reason, attempts, start, current):
@@ -5041,18 +5006,6 @@ def run_audit_worker(wf):
     return report
 
 
-def results_daily_summary(frame):
-    rows = []
-    for day, group in frame.groupby('Game date', sort=True):
-        wins = int(group['Outcome'].eq('WIN').sum())
-        losses = int(group['Outcome'].eq('LOSS').sum())
-        decided = wins + losses
-        rows.append({'Date': str(day), 'Wins': wins, 'Losses': losses,
-                     'Settled picks': decided,
-                     'Hit rate': wins / decided if decided else None})
-    return rows
-
-
 def results_short_reason(reason):
     text = str(reason or '').lower()
     if 'has not started' in text:
@@ -5111,65 +5064,6 @@ def results_comparison_rows(frame):
     return bars
 
 
-def combo_hit_rate_summary(rows):
-    summaries=[];seen=set();unique=[]
-    for row in rows:
-        key=row.get('Combo ID')
-        if key and key in seen:continue
-        if key:seen.add(key)
-        unique.append(row)
-    for size in range(2,7):
-        group=[r for r in unique if r.get('Size')==size]
-        hits=sum(r.get('Result')=='ALL_HIT' for r in group)
-        misses=sum(r.get('Result')=='MISSED' for r in group)
-        decided=hits+misses
-        summaries.append({'Players':size,'Full combo hits':hits,'Misses':misses,
-            'Settled combos':decided,'Hit rate':f'{hits/decided:.1%}' if decided else '—',
-            'Pending':sum(r.get('Result','PENDING')=='PENDING' for r in group),
-            'Tie / DNP review':sum(r.get('Result')=='VOID_REVIEW' for r in group),
-            'Days':len({r['Day'] for r in group})})
-    return summaries
-
-
-def combo_line_type(combo):
-    tiers={str(leg.get('card',{}).get('Line Type','')).strip().lower() for leg in combo.get('legs',[])}
-    tiers={'standard' if tier=='regular' else tier for tier in tiers}
-    if not tiers or not tiers<={'standard','goblin','demon'}:return 'Unverified'
-    return next(iter(tiers)).title() if len(tiers)==1 else 'Mixed'
-
-
-def combo_playable_result_tier(combo, tier):
-    legs = combo.get('legs') or []
-    if not legs:
-        return False
-    for leg in legs:
-        line_type = str(leg.get('card', {}).get('Line Type', '')).strip().lower()
-        direction = str(leg.get('direction', '')).strip().upper()
-        if line_type not in ('standard', 'regular', 'goblin'):
-            return False
-        if direction not in ('MORE', 'LESS') or (line_type == 'goblin' and direction != 'MORE'):
-            return False
-    return tier == 'All Playable' or combo_line_type(combo) == tier
-
-
-def combo_tier_result_rows(combos, grades, tier, policy, ranking_version, all_saved=False):
-    # Freeze the first available three options per day/size/tier/policy/version.
-    # Later rebuilds and hindsight winners must not inflate the record.
-    groups={};rows=[]
-    ordered=sorted(combos.items(),key=lambda item:(str(item[1].get('created_at','')),
-        -float(item[1].get('ranking_score') or 0),item[0]))
-    for key,combo in ordered:
-        version=(combo.get('ranking_model') or {}).get('version','original-gap-v1')
-        if combo.get('policy')!=policy or not (combo_line_type(combo)==tier if tier=='Demon' else combo_playable_result_tier(combo,tier)) or version!=ranking_version:continue
-        group=(combo.get('day'),combo.get('size'),combo_line_type(combo))
-        if not all_saved and groups.get(group,0)>=3:continue
-        groups[group]=groups.get(group,0)+1
-        grade=grades.get(key) or {}
-        rows.append({'Combo ID':key,'Day':combo['day'],'Size':combo['size'],
-            'Result':grade.get('state','PENDING')})
-    return rows
-
-
 def render_combo_hit_rates(store, st, date='All dates', research=False, compact=False):
     st.markdown('**Combo hit rates · 2–6 players**')
     tier = 'Standard + Goblin' if compact else st.selectbox('Combo line type', ['Standard + Goblin', 'All Playable', 'Standard', 'Goblin', 'Mixed'],
@@ -5184,29 +5078,18 @@ def render_combo_hit_rates(store, st, date='All dates', research=False, compact=
         dates = ['All dates'] + sorted({str(c['day']) for c in combos.values() if c.get('day')}, reverse=True)
         date = st.selectbox('Game date (Pacific)', dates, key='combo_hit_rates_date_'+str(research))
     paired = tier == 'Standard + Goblin'
-    tiers = ('Standard', 'Goblin') if paired else (tier,)
-    rows_by_tier = {label: [] for label in tiers}
-    for key, combo in combos.items():
-        if date != 'All dates' and combo.get('day') != date:
-            continue
-        label = combo_line_type(combo) if paired else tier
-        if label in rows_by_tier and combo_playable_result_tier(combo, label):
-            rows_by_tier[label].append({'Combo ID': key, 'Day': combo['day'], 'Size': combo['size'],
-                'Result': (combo_grades.get(key) or {}).get('state', 'PENDING')})
+    summaries = combo_hit_rates(combos, combo_grades, tier, date)
     if compact:
+        tiers = ('Standard', 'Goblin')
         columns = st.columns(len(tiers))
         for column, label in zip(columns, tiers):
-            summary = combo_hit_rate_summary(rows_by_tier[label])
+            summary = [group for group_label, group in summaries if group_label == label]
             hits = sum(group['Full combo hits'] for group in summary)
             settled = sum(group['Settled combos'] for group in summary)
             column.metric(label, f'{hits / settled:.1%}' if settled else '—')
             column.caption(f'{hits} of {settled} settled combos hit')
         return
     st.caption('All unique eligible saved combo IDs across ranking policies and versions. Includes later rebuilds; unsaved candidates are not included. Overlapping combinations are not independent.')
-    summaries_by_tier = [combo_hit_rate_summary(rows_by_tier[label]) for label in tiers]
-    summaries = [(label, summary) for group in zip(*summaries_by_tier)
-                 if any(summary['Days'] for summary in group)
-                 for label, summary in zip(tiers, group)]
     if summaries:
         html = '<div class="sl-results-kpi" style="display:block;margin:8px 0 14px">'
         for i, (label, m) in enumerate(summaries):
@@ -5256,7 +5139,8 @@ def render_result_record_cards(st, records, *, brier_by_label=None):
 
 def render_compact_result_summary(st, wins, losses, brier, pushes=None):
     total = wins + losses
-    rate = f'{wins/total:.1%}' if total else '—'
+    hit_rate = result_hit_rate(wins, losses)
+    rate = f'{hit_rate:.1%}' if hit_rate is not None else '—'
     brier_html = result_brier_card_html(brier).replace('<div class="sl-results-kpi">','<div style="min-width:0">',1)
     html = '<div class="sl-results-kpi" style="display:block;margin:8px 0 14px"><div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px">'
     html += '<div><span>Hit rate</span><strong style="font-size:1.15rem">'+ui_text(rate)+'</strong></div>'+brier_html+'<div><span>Settled picks</span><strong style="font-size:1.15rem">'+ui_text(total)+'</strong></div></div>'
@@ -5847,8 +5731,7 @@ def render_results_dashboard(wf, st, audit_mode=False):
     date = st.selectbox('Game date (Pacific)', dates, key='audit_results_date' if audit_mode else 'results_date')
     from result_scopes import standard_playable_rows
     if scope=='Standard playable (1 per stat)':
-        ids={row['ID'] for row in standard_playable_rows(research)}
-        visible=frame[frame['ID'].isin(ids)].copy()
+        visible = standard_results_frame(frame, research)
     else:
         visible=frame.copy()
     if audit_mode:
@@ -5879,22 +5762,11 @@ def render_results_dashboard(wf, st, audit_mode=False):
     print("RESULTS_PENDING_RECONCILIATION " + diagnostic, flush=True)
     if audit_mode:
         st.caption(diagnostic)
-    wins, losses, pending = (int(visible['Outcome'].eq(value).sum()) for value in ('WIN', 'LOSS', 'PENDING'))
-    metrics=[('Settled picks',wins+losses),('Wins',wins),('Losses',losses),
-             ('Hit rate',f'{wins/(wins+losses):.1%}' if wins+losses else '—')]
     if results_view == 'Overview':
-        # Display-only Overall Brier, using the same formula as Fantasy.
-        from result_scopes import timestamp
-        settled = visible[visible['Outcome'].isin(['WIN', 'LOSS']) & visible['Grade status'].eq('FINAL')]
-        settled = settled[settled.apply(lambda row: bool(
-            timestamp(row.get('Created (UTC)')) and timestamp(row.get('Start (UTC)'))
-            and timestamp(row.get('Created (UTC)')) < timestamp(row.get('Start (UTC)'))
-            and row.get('Pick') in ('MORE', 'LESS')), axis=1)] if not settled.empty else settled
-        probabilities = pd.to_numeric(settled['Estimated hit probability'], errors='coerce') if 'Estimated hit probability' in settled else pd.Series(index=settled.index, dtype=float)
-        valid = probabilities.between(0, 1)
-        brier = ((probabilities[valid] - settled.loc[valid, 'Outcome'].eq('WIN').astype(float)) ** 2).mean()
-        render_compact_result_summary(st, wins, losses, brier)
-        st.caption(f'Overall Brier: {int(valid.sum())} final pregame picks with valid saved probabilities. Rating labels are display thresholds, not a separate calibration test.')
+        summary = results_summary(visible)
+        wins, losses = summary.wins, summary.losses
+        render_compact_result_summary(st, wins, losses, summary.brier)
+        st.caption(f'Overall Brier: {summary.brier_count} final pregame picks with valid saved probabilities. Rating labels are display thresholds, not a separate calibration test.')
         daily = results_daily_summary(visible)
         if wins + losses:
             st.vega_lite_chart({'data': {'values': daily}, 'height': 210,
