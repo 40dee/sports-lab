@@ -11,6 +11,8 @@ from types import SimpleNamespace
 import numpy as np
 import pandas as pd
 
+from core.combos import combo_pattern_rows, combo_results_rows
+
 SOURCE=Path(__file__).resolve().parents[1]/'app.py'
 tree=ast.parse(SOURCE.read_text())
 names={'json_safe','encode','identity','utc_timestamp','market_signature','unique_forecasts',
@@ -151,7 +153,7 @@ class ComboTests(unittest.TestCase):
   for _,c in store.items('combo'):
    for leg in c['legs']:store.put('grade',leg['forecast_id'],{'outcome':'WIN','actual':24})
   env['update_combos'](store,False,REF)
-  rows=env['combo_pattern_rows'](store,env['combo_results_rows'](store))
+  rows=combo_pattern_rows(store, combo_results_rows(store))
   direction=next(r for r in rows if r['Pattern']=='Direction: MORE')
   self.assertLessEqual(direction['Unique records'],18)
   self.assertEqual(direction['Hit / all-hit rate'],1)
