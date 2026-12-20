@@ -34,3 +34,19 @@ Before deployment, run the full v1.3 parity checklist against live read-only
 Turso, including a full worker-cycle soak. The historical Goblin singles
 production figures still require the original frozen inputs. This backend
 slice does not include the Next.js client or the manual import workflow.
+
+## Manual live parity on main
+
+In 40dee/sports-lab, create the GitHub Actions environment `parity-test`. Add
+two Environment secrets named `TURSO_DATABASE_URL` and `TURSO_READ_ONLY_TOKEN`.
+Use the read-only database token. Run **Live Turso parity and soak** from the
+Actions tab with branch **main**. The workflow checks strict health, then
+runs the checklist against the in-process main API and samples a full
+75-minute worker window. It never triggers the worker or deploys the API.
+
+Check the run summary for pass, fail, blocked, reference, and deferred items.
+The soak requires an observed completed board run. Production mutations and
+outages, deployed HF provenance, and browser-bundle checks are outside the
+read-only, undeployed runner and keep the complete cutover gate open until
+verified separately. Historical Goblin singles stay reference-only without
+the original fixture, and item 15 remains deferred.
