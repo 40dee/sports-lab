@@ -4,11 +4,13 @@ from unittest import TestCase
 from unittest.mock import Mock
 import pandas as pd
 
+from core.slate import slate_day
+
 source=Path('app.py').read_text()
 tree=ast.parse(source)
-names={'utc_timestamp','slate_day','today_pregame','scheduled_scoreboard_starts'}
+names={'utc_timestamp','today_pregame','scheduled_scoreboard_starts'}
 nodes=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name in names]
-env={'pd':pd,'SLATE_TIMEZONE':'America/Los_Angeles'}
+env={'pd':pd,'slate_day':slate_day,'SLATE_TIMEZONE':'America/Los_Angeles'}
 exec(compile(ast.Module(body=nodes,type_ignores=[]),'app.py','exec'),env)
 
 class ScheduledScoreboardTests(TestCase):

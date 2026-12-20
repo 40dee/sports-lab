@@ -10,11 +10,13 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 import numpy as np
 import pandas as pd
+
+from core.slate import slate_day
 import requests
 
 SOURCE=Path(__file__).resolve().parents[1]/'app.py'
 tree=ast.parse(SOURCE.read_text())
-names={'compact_forecast','CompactViewStore','Store','now','json_safe','encode','identity','utc_timestamp','slate_day','today_pregame',
+names={'compact_forecast','CompactViewStore','Store','now','json_safe','encode','identity','utc_timestamp','today_pregame',
  'odds_account_snapshot','odds_monthly_budget','batch_fixture_objects','batch_verified_games','odds_cache_key','odds_daily_cap','reserve_odds_request','api_get','odds_fixture_params',
  'line_freshness','odds_refresh_plan','player_health_key','merge_scan_rows','decode_game',
  'numeric_line','outcome_direction','explicit_tier','automatic_board_run'}
@@ -134,8 +136,10 @@ class FreshnessTests(unittest.TestCase):
   c.update({'Tier Source':'prizepicksapi.com','Tier Fetched At':'2026-11-19T23:04:00Z','Tier Observed At':'2026-11-19T17:00:00Z'})
   self.assertFalse(env['line_freshness'](c,'2026-11-20T00:54:00Z',allow_daily_capture=True)[0])
  def test_ui_only_callers_opt_in_to_retained_daily_captures(self):
-  for name in ('ui_save_pick','ui_card','ui_detail','ui_board'):
-   node=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name==name)
+  plays = ast.parse((SOURCE.parent / 'core' / 'plays.py').read_text())
+  for source, name in ((tree, 'ui_save_pick'), (tree, 'ui_detail'),
+                       (plays, 'play_card_data'), (plays, 'board_ready_records')):
+   node=next(n for n in source.body if isinstance(n,ast.FunctionDef) and n.name==name)
    calls=[c for c in ast.walk(node) if isinstance(c,ast.Call) and isinstance(c.func,ast.Name) and c.func.id=='line_freshness']
    self.assertTrue(calls,name)
    self.assertTrue(all(any(k.arg=='allow_daily_capture' and isinstance(k.value,ast.Constant) and k.value.value is True for k in c.keywords) for c in calls),name)

@@ -1,3 +1,4 @@
+from core.slate import slate_day
 import ast,copy,unittest
 from pathlib import Path
 import pandas as pd
@@ -46,7 +47,6 @@ class ScheduledCaptureTests(unittest.TestCase):
  def test_scheduled_scoreboard_includes_late_utc_tipoffs_but_only_today_pacific(self):
   helper=next(n for n in TREE.body if isinstance(n,ast.FunctionDef) and n.name=='scheduled_scoreboard_starts')
   today_node=next(n for n in TREE.body if isinstance(n,ast.FunctionDef) and n.name=='today_pregame')
-  slate_node=next(n for n in TREE.body if isinstance(n,ast.FunctionDef) and n.name=='slate_day')
   for day in ('2026-07-12','2026-11-22'):
    late=local('22:00',day).tz_convert('UTC')
    tomorrow=local('00:30',day)+pd.DateOffset(days=1)
@@ -54,8 +54,8 @@ class ScheduledCaptureTests(unittest.TestCase):
    fetch=Mock(side_effect=[
     {'events':[{'date':local('08:00',day).isoformat()},{'date':'bad'}]},
     {'events':[{'date':late.isoformat()},{'date':tomorrow.isoformat()}]}])
-   env=dict(ENV)
-   exec(compile(ast.Module(body=[slate_node,today_node,helper],type_ignores=[]),'app.py','exec'),env)
+   env=dict(ENV, slate_day=slate_day)
+   exec(compile(ast.Module(body=[today_node,helper],type_ignores=[]),'app.py','exec'),env)
    starts=env['scheduled_scoreboard_starts'](fetch,'offline/',local('14:45',day))
    self.assertEqual(fetch.call_count,2)
    begin=pd.Timestamp(day,tz='America/Los_Angeles')

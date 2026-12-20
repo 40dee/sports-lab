@@ -1,3 +1,4 @@
+from core.status import combo_board_readiness
 import ast,unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,6 +13,7 @@ class NavigationSpeedTests(unittest.TestCase):
   verify=Mock(return_value=coverage)
   env={'combo_clock':lambda _:0,'slate_day':lambda _:'day','utc_timestamp':lambda v:v,
        'pd':SimpleNamespace(isna=lambda v:v is None,notna=lambda v:v is not None),'board_coverage':verify}
+  env['combo_board_readiness'] = combo_board_readiness
   node=next(n for n in TREE.body if isinstance(n,ast.FunctionDef) and n.name=='combo_board_ready')
   exec(compile(ast.Module(body=[node],type_ignores=[]),'app.py','exec'),env)
   return env,store,verify

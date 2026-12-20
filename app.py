@@ -65,6 +65,15 @@ from core.combos import (
     combo_results_rows,
     combo_tier_result_rows,
 )
+from core.plays import (
+    board_market_records, board_ordered_records, board_pick_records, board_ready_records,
+    board_sharp_records, board_sources, play_card_data,
+)
+from core.slate import SLATE_TIMEZONE, slate_day
+from core.status import (
+    board_coverage_data, board_preparation_counts, board_status_label,
+    combo_board_readiness, grading_status_records,
+)
 from core.results import result_hit_rate, results_daily_summary, results_summary, standard_results_frame
 
 
@@ -1599,27 +1608,7 @@ def empty_nba_slate(store, day):
 def render_board_status_pill(store, st):
     """Read-only summary; worker completion never certifies pick eligibility."""
     from html import escape
-    run=store.get('board_run',slate_day()) or {}
-    stage=run.get('stage')
-    coverage=store.get('coverage',slate_day()) or {}
-    if stage=='importing':
-        progress=store.get('board_download',slate_day()) or {}
-        total=progress.get('games_total')
-        label='Importing board'+(f" · {progress.get('games_done',0)}/{total} games" if total else '')
-    elif stage=='preparing':
-        progress=store.get('preparation','last') or {}
-        began,started=utc_timestamp(progress.get('run_at')),utc_timestamp(run.get('started_at'))
-        current=pd.notna(began) and pd.notna(started) and began>=started
-        label='Preparing picks'+(f" · {progress.get('ready',0)}/{progress['total']}" if current and progress.get('total') else '')
-    elif stage=='finished':
-        label='Saved board'
-        if coverage.get('board_scan_at')==run.get('board_scan_at') and coverage.get('ready') is not None:
-            label+=f" · {coverage['ready']} projections"
-        if not run.get('import_complete'):label+=' · Partial feed'
-        stamp=utc_timestamp(run.get('finished_at'))
-        if pd.notna(stamp):label+=' · '+stamp.tz_convert(SLATE_TIMEZONE).strftime('%I:%M %p PT')
-    elif stage=='failed':label='Worker interrupted · See Settings'
-    else:label='Waiting for saved board'
+    label = board_status_label(store, slate_day=slate_day, utc_timestamp=utc_timestamp)
     st.markdown('<div class="sl-status" role="status">● '+escape(label)+'</div>',unsafe_allow_html=True)
 
 
@@ -1645,29 +1634,10 @@ def board_run_stage(store, stage, import_complete=None):
 
 
 def combo_board_ready(store, reference=None):
-    """Release frozen rows independently; individual pick checks remain mandatory."""
-    current=combo_clock(reference)
-    run=store.get('board_run',slate_day(current)) or {}
-    if run.get('stage') not in ('importing','preparing','finished','failed'):
-        return False,'Waiting for a recorded board worker pass.'
-    board=store.get('board','board') or {}
-    from types import SimpleNamespace
-    # Recompute against the current board, never an older completion snapshot.
-    # This only reads saved projections; it makes no provider requests.
-    coverage=(store.get('coverage',slate_day(current)) or {}) if getattr(store,'ui_read_projection',False) else {}
-    verified=utc_timestamp(coverage.get('checked_at'))
-    finished=utc_timestamp(run.get('finished_at'))
-    if (coverage.get('board_scan_at')!=board.get('v4_scan_at') or pd.isna(verified)
-            or (run.get('stage')=='finished' and (pd.isna(finished) or verified<finished))):
-        coverage=board_coverage(SimpleNamespace(store=store),board,reference=current)
-    if not coverage.get('imported') or not coverage.get('ready'):
-        return False,'Waiting for a usable frozen pregame projection.'
-    unfinished=coverage.get('upcoming_pending',0)+coverage.get('missed_start',0)
-    if unfinished or not run.get('import_complete') or run.get('stage')!='finished':
-        return True,('Showing ready projections; unfinished games and lines are excluded '
-                     'while background preparation continues. Board coverage: '
-                     +str(coverage['ready'])+'/'+str(coverage['imported'])+' ready.')
-    return True,'Ready projections available; unavailable projections excluded.'
+    return combo_board_readiness(
+        store, reference, combo_clock=combo_clock, slate_day=slate_day, utc_timestamp=utc_timestamp,
+        board_coverage=board_coverage,
+    )
 
 
 def recent_board_passes(store, record):
@@ -1712,9 +1682,9 @@ def render_board_run_status(store, st):
     if download.get('pages') is not None:
         st.caption(f"PrizePicks feed: {download['pages']} saved pages · {download.get('feed_rows',0)} rows · "+('pagination complete' if download.get('pagination_complete') else 'pagination incomplete'))
     preparation=store.get('preparation','last') or {}
-    began,run_start=utc_timestamp(preparation.get('run_at')),utc_timestamp(record.get('started_at'))
-    if pd.notna(began) and pd.notna(run_start) and began>=run_start and preparation.get('total'):
-        count=preparation['total'];ready=preparation.get('ready',0)
+    preparation_counts = board_preparation_counts(preparation, record, utc_timestamp=utc_timestamp)
+    if preparation_counts is not None:
+        count, ready = preparation_counts
         st.progress(min(1.,ready/count),text=f"Projections ready: {ready}/{count} ({min(100,int(100*ready/count))}%)")
         st.caption(f"{preparation.get('unavailable',0)} unavailable · {preparation.get('pending',max(0,count-ready))} pending · {preparation.get('state','running')}")
         st.caption('Last calculation update: '+str(preparation.get('updated_at') or preparation.get('finished_at') or preparation.get('run_at'))+' UTC')
@@ -4962,8 +4932,7 @@ def audit_pending_detail(row, errors, checks, current=None):
 
 
 def render_audit_status(wf, st):
-    attempt = wf.store.get('grade_run', 'worker_latest') or {}
-    success = wf.store.get('grade_run', 'worker_last_success') or {}
+    attempt, success = grading_status_records(wf.store)
     st.markdown('#### Automatic audit')
     def local_time(value):
         stamp = pd.to_datetime(value, utc=True, errors='coerce')
@@ -6753,14 +6722,6 @@ def odds_usage_panel(store,st):
                 'Checked':display_time(value.get('attempted_at')),'Note':value.get('note') or '—'}
                 for key,value in sorted(latest,key=lambda item:item[1].get('attempted_at',''),reverse=True)[:12]])
 
-
-
-SLATE_TIMEZONE = "America/Los_Angeles"
-
-
-def slate_day(reference=None):
-    stamp = pd.Timestamp.now(tz="UTC") if reference is None else pd.to_datetime(reference, utc=True)
-    return stamp.tz_convert(SLATE_TIMEZONE).date().isoformat()
 
 
 def today_pregame(start_value, reference=None):
@@ -10949,46 +10910,12 @@ def refresh_board_health(wf, board):
 
 def board_coverage(wf, board, reference=None):
     """Count missed deadlines separately so a shrinking slate cannot look complete."""
-    current=combo_clock(reference)
-    index = forecast_index(saved_forecast_records(wf.store,current,coverage=True))
-    statuses = dict(wf.store.items('calculation_status'))
-    cards = {}
-    for card in board.get('v4_rows') or []:
-        if str(card.get('Platform','')).lower()=='draftkings':continue
-        start = pd.to_datetime(card.get('Start (UTC)'), utc=True, errors='coerce')
-        if card.get('Decoded') and market_columns(card) and pd.notna(start) and slate_day(start) == slate_day(current):
-            cards.setdefault(market_signature(card), card)
-    report = {'checked_at': now(), 'board_scan_at':board.get('v4_scan_at'), 'imported': len(cards), 'ready': 0,
-              'upcoming_pending': 0, 'upcoming_unavailable': 0, 'missed_start': 0}
-    for card in cards.values():
-        frozen = saved_prediction(index, card)
-        created = pd.to_datetime((frozen or {}).get('created_at'), utc=True, errors='coerce')
-        start = pd.to_datetime(card['Start (UTC)'], utc=True)
-        if frozen and pd.notna(created) and created < start:
-            report['ready'] += 1
-        elif (statuses.get(identity(card)) or {}).get('Status') == 'Unavailable':
-            # An already-skipped market stays skipped after tipoff; it must
-            # not turn into a missed deadline that hides all remaining games.
-            report['upcoming_unavailable'] += 1
-        elif not today_pregame(card['Start (UTC)'],current):
-            report['missed_start'] += 1
-        else:
-            report['upcoming_pending'] += 1
-    if report['upcoming_pending'] and not getattr(wf.store,'ui_read_projection',False):
-        full_index=forecast_index(saved_forecast_records(wf.store))
-        differences=[]
-        for card in cards.values():
-            if saved_prediction(index,card):
-                continue
-            frozen=saved_prediction(full_index,card)
-            if frozen:
-                differences.append({'player':card.get('Player'),'platform':card.get('Platform'),
-                    'line':card.get('Line'),'board_start':card.get('Start (UTC)'),
-                    'frozen_start':(frozen.get('card') or {}).get('Start (UTC)'),
-                    'created_at':frozen.get('created_at'),'event_id':frozen.get('event_id'),
-                    'same_market':market_signature(card)==market_signature(frozen.get('card') or {})})
-        print('SPORTS_LAB_COVERAGE_DIAGNOSTIC',encode({'scoped_missing':report['upcoming_pending'],
-            'found_in_history':len(differences),'samples':differences[:8]}),flush=True)
+    current, report = board_coverage_data(
+        wf, board, reference, combo_clock=combo_clock, forecast_index=forecast_index,
+        saved_forecast_records=saved_forecast_records, market_columns=market_columns,
+        slate_day=slate_day, market_signature=market_signature, now=now,
+        saved_prediction=saved_prediction, identity=identity, today_pregame=today_pregame, encode=encode,
+    )
     wf.store.put('coverage', slate_day(current), report)
     return report
 
@@ -11846,53 +11773,26 @@ def ui_card_header(card, frozen, direction_class, direction_text, prop_text, mar
 
 def ui_card(card, frozen, health, line_checks, injury_warning=""):
     """Mobile-first pick card. Only frozen model values are displayed."""
-    result = (frozen or {}).get('result') or {}
-    health = (health.get('players') or {}).get(player_health_key(card)) or {}
-    direction = str(result.get('direction') or '').upper()
-    projection = ui_number(result.get('projection'))
-    probability = ui_number(__import__('probability_calibration').display_probability(result))
-    line = ui_number(card.get('Line'))
-    line_text = f'{line:g}' if line is not None else '—'
-    is_more = direction == 'MORE'
-    direction_class = 'more' if is_more else 'less' if direction == 'LESS' else 'pending'
-    direction_text = ('↑ MORE' if is_more else '↓ LESS' if direction == 'LESS' else (workflow_store.get('calculation_status', identity(card)) or {}).get('Status', 'Queued'))
-    if result:
-        direction_text = pick_display_label(card, result) if (frozen or {}).get('mc_v1_shadow') else model_direction_label(result)
-        if result.get('tie'):direction_class='pending'
-        if not pick_is_selectable(card,result):
-            direction_text=pick_display_label(card,result)
-            direction_class='pending'
-            probability=None
-    fresh, freshness_note = line_freshness(card, refresh_checks=line_checks, allow_daily_capture=True)
-    if result and not fresh and not fantasy_weights(card):
-        probability = None
-    platform = str(card.get('Platform', '')).upper()
-    tier = str(card.get('Line Type', '')).strip() if platform == 'PRIZEPICKS' else ''
+    data = play_card_data(
+        card, frozen, health, line_checks, workflow_store, injury_warning,
+        player_health_key=player_health_key, ui_number=ui_number, identity=identity,
+        pick_display_label=pick_display_label, model_direction_label=model_direction_label,
+        pick_is_selectable=pick_is_selectable, line_freshness=line_freshness,
+        fantasy_weights=fantasy_weights, pick_side_note=pick_side_note, consensus_edge_info=consensus_edge_info,
+    )
+    result, direction, line = data['result'], data['direction'], data['line']
+    sharp_info, tier = data['sharp_info'], data['tier']
     marker = ui_tier_marker(card)
-    tier_note = 'Line type unverified' if platform == 'PRIZEPICKS' and tier.lower() not in ('standard', 'regular', 'goblin', 'demon') else ''
     marker_html = f'<span title="{ui_text(tier)}">{marker}</span>' if marker else ''
-    proj_text = f'{projection:.2f}' if projection is not None else '—'
-    prob_text = f'{probability:.0%}' if probability is not None else '—'
-    prob_label='Saved est. hit' if fantasy_weights(card) and not fresh else 'Est. hit'
-    footer=[]
-    if injury_warning:footer.append(injury_warning)
-    if health.get('blocked'):footer.append('Unavailable · '+str(health.get('note') or 'Player status requires review'))
-    elif health.get('statuses'):footer.append('Injury: '+', '.join(health['statuses']))
-    if result and not pick_is_selectable(card,result):footer.append(pick_side_note(card,result))
-    elif not fresh:footer.append(freshness_note+' · Verify line')
-    elif not result:footer.append((workflow_store.get('calculation_status',identity(card)) or {}).get('reason') or 'Projection pending')
-    else:footer.append(freshness_note+' · Estimates experimental')
-    tier_label=tier_note or tier or platform
-    sharp_info=consensus_edge_info(card,result)
     st.markdown(ui_html(f'''<div class="sl-card sl-compact">
-      {ui_card_header(card, frozen, direction_class, direction_text, f'{ui_stat(card)} · Line {line_text}', marker_html)}
-      <div class="sl-pickline"><div class="sl-proj"><small>Projection</small><b>{proj_text}</b></div>
-      <div class="sl-proj"><small>{prob_label}</small><b>{prob_text}</b></div>
-      <span class="sl-badge">{ui_text(tier_label)}</span>
+      {ui_card_header(card, frozen, data["direction_class"], data["direction_text"], f'{ui_stat(card)} · Line {data["line_text"]}', marker_html)}
+      <div class="sl-pickline"><div class="sl-proj"><small>Projection</small><b>{data["proj_text"]}</b></div>
+      <div class="sl-proj"><small>{data["prob_label"]}</small><b>{data["prob_text"]}</b></div>
+      <span class="sl-badge">{ui_text(data["tier_label"])}</span>
       <span class="sl-badge">Model: {ui_forecast_model(card, result)}</span></div>
       <div class="sl-badges">{ui_card_badges(dict(result,market=sharp_info.get("market") or {}),direction)}{ui_sharp_side_badge(sharp_info,direction)}{ui_line_edge_badge(sharp_info.get("line_edge"))}</div>
       {ui_sparkline(result.get("recent_values"),line,direction)}
-      <div class="sl-footer">{ui_text(' · '.join(footer))}</div></div>'''), unsafe_allow_html=True)
+      <div class="sl-footer">{ui_text(' · '.join(data["footer"]))}</div></div>'''), unsafe_allow_html=True)
     if fantasy_weights(card):ui_fantasy_contributions(card,result)
     key = identity(card)
     with st.container(key='pick_actions_'+key):
@@ -12533,19 +12433,14 @@ def ui_board(page, *, moved_lines=False):
     # Browsing renders saved forecasts only; worker controls live in Settings.
     rows = st.session_state.get('v4_rows', [])
     reference = combo_clock()
-    forecasts = forecast_index(saved_forecast_records(workflow_store, reference))
-    if page == 'Plays' and is_fantasy_plays_view():
-        forecasts = fantasy_plays_index(workflow_store, rows, forecasts, reference)
-    health = workflow_store.get('health', slate_day()) or {}
-    coverage = workflow_store.get('coverage', slate_day()) or {}
-    from injury_news import card_news_key, news_warning, read_live_posts
-    injuries = board_live_injuries(rows, read_live_posts(workflow_store), reference)
-    blocked_news = {key for key, status in injuries.items() if status == 'OUT'}
-    warnings = {key: news_warning(status) for key, status in injuries.items() if status != 'OUT'}
-    for card in rows:
-        frozen = saved_prediction(forecasts, card)
-        if frozen:
-            forecasts[identity(card)] = frozen
+    from injury_news import card_news_key
+    forecasts, health, coverage, blocked_news, warnings = board_sources(
+        rows, workflow_store, reference, lambda: page == 'Plays' and is_fantasy_plays_view(),
+        forecast_index=forecast_index, saved_forecast_records=saved_forecast_records,
+        fantasy_plays_index=fantasy_plays_index, slate_day=slate_day,
+        board_live_injuries=board_live_injuries, saved_prediction=saved_prediction,
+        identity=identity,
+    )
     if blocked_news:
         st.warning('Ruled out by Bluesky injury news: ' + ', '.join(sorted({name for name, _ in blocked_news})))
     if moved_lines:
@@ -12597,34 +12492,11 @@ def ui_board(page, *, moved_lines=False):
         tier=st.selectbox('Line type',['All','Standard','Goblin','Demon','Unverified'],key='saved_clean_tier')
     auto=workflow_store.get('automation',slate_day()) or {}
     if auto.get('feed_partial') or auto.get('fantasy_partial'):st.caption('Partial feed · Missing provider pages are excluded.')
-    records = [card for card in rows if str(card.get('Platform','')).lower() not in ('draftkings','kalshi')]
-    # Keep every not-yet-started game visible, including late tipoffs.
-    if game_window == 'Later games':
-        cutoff = pd.Timestamp.now(tz='UTC') + pd.Timedelta(minutes=60)
-        records = [c for c in records if pd.notna(utc_timestamp(c.get('Start (UTC)')))
-                   and utc_timestamp(c.get('Start (UTC)')) > cutoff]
-    unique = {}
-    for card in records:
-        if card_news_key(card) in blocked_news:
-            continue
-        if not card.get('Decoded') or not market_columns(card):
-            continue
-        if page != 'Saved':
-            if not today_pregame(card.get('Start (UTC)')):
-                continue
-        if platform != 'All' and str(card.get('Platform')).lower() != platform.lower():
-            continue
-        stat_columns=set(market_columns(card))
-        required={'Points':{'PTS'},'Rebounds':{'REB'},'Assists':{'AST'},'PRA':{'PTS','REB','AST'},'3PM':{'FG3M'}}
-        if stat=='Fantasy Score' and not fantasy_weights(card):continue
-        if stat in required and (fantasy_weights(card) or stat_columns!=required[stat]):continue
-        if search.strip() and search.strip().lower() not in ui_name(card['Player']).lower():
-            continue
-        signature = market_signature(card)
-        if page == 'Plays' and kind == 'Fantasy':
-            signature = (signature, str(card.get('Line Type')).strip().lower())
-        unique.setdefault(signature, card)
-    records = list(unique.values())
+    records = board_market_records(
+        rows, blocked_news, page, kind, stat, platform, search, game_window,
+        utc_timestamp=utc_timestamp, market_columns=market_columns, today_pregame=today_pregame,
+        fantasy_weights=fantasy_weights, ui_name=ui_name, market_signature=market_signature,
+    )
     if kind == 'Fantasy':
         if platform not in ('All', 'PrizePicks'):
             st.info('Fantasy Score is currently supported for PrizePicks NBA. Choose PrizePicks or All platforms.')
@@ -12632,49 +12504,24 @@ def ui_board(page, *, moved_lines=False):
             st.info('No PrizePicks Fantasy Score lines are imported for today. In Settings, rebuild the saved PrizePicks feed without API calls. The feed must contain an actual fantasy line.')
         elif view == 'Top plays' and not any(identity(c) in forecasts for c in records):
             st.info('Fantasy lines are imported. Waiting for saved MC V1 picks for these lines.')
-    records = [c for c in records if tier=='All' or (str(c.get('Platform','')).lower()=='prizepicks' and
-               (str(c.get('Line Type','')).lower() in ('standard','regular') if tier=='Standard' else
-                str(c.get('Line Type','')).lower() not in ('standard','regular','goblin','demon') if tier=='Unverified' else
-                str(c.get('Line Type','')).lower()==tier.lower()))]
-    # Filter frozen model directions before market ranking, grouping and pagination.
-    def matches_direction(card):
-        result = (saved_prediction(forecasts, card) or {}).get('result') or {}
-        direction = str(result.get('direction') or '').upper()
-        return direction in ('MORE', 'LESS') and (str(card.get('Line Type','')).lower() != 'goblin' or direction == 'MORE') and (direction_filter == 'All' or direction == direction_filter)
-    records = [card for card in records if matches_direction(card)]
-    if confidence_filter == 'Proven Edges':
-        from probability_calibration import display_probability
-        def matches_proven_edges(card):
-            result = (saved_prediction(forecasts, card) or {}).get('result') or {}
-            direction = str(result.get('direction') or '').upper()
-            if direction not in ('MORE', 'LESS'):
-                return False
-            is_fantasy = bool(fantasy_weights(card))
-            probability = display_probability(result)
-            return ((not is_fantasy and set(market_columns(card)) == {'FG3M'})
-                    or (is_fantasy and direction == 'MORE')
-                    or (probability is not None and 0 <= probability < 0.50))
-        records = [card for card in records if matches_proven_edges(card)]
+    records = board_pick_records(
+        records, forecasts, tier, direction_filter, confidence_filter,
+        saved_prediction=saved_prediction, fantasy_weights=fantasy_weights, market_columns=market_columns,
+    )
     sharp_infos={}
     if page=='Plays' and (market_filter!='All' or sharp_sort=='Highest sharp %'):
-        from market_compare import matchup_key
-
-        # Keep provider aliases and other PrizePicks players in the matchup for identity checks.
-        board_by_game = {}
-        for row in rows + ui_saved_quote_rows():
-            game = matchup_key(row.get('Game'), engine_team_key)
-            board_by_game.setdefault(game, []).append(row)
-        sharp_infos={identity(c):consensus_edge_info(c,(saved_prediction(forecasts,c) or {}).get('result') or {},
-            board_by_game.get(matchup_key(c.get('Game'), engine_team_key),[])) for c in records}
-        records=[c for c in records if consensus_matches_filter(sharp_infos[identity(c)],market_filter)]
+        records, sharp_infos = board_sharp_records(
+            rows, ui_saved_quote_rows(), records, forecasts, market_filter,
+            engine_team_key=engine_team_key, identity=identity, consensus_edge_info=consensus_edge_info,
+            saved_prediction=saved_prediction, consensus_matches_filter=consensus_matches_filter,
+        )
     if view == 'Top plays':
         line_checks = dict(workflow_store.items('odds_refresh'))
-        calculated = [c for c in records if identity(c) in forecasts
-                   and not (health.get('players', {}).get(player_health_key(c)) or {}).get('blocked', False)]
-        verified = [c for c in calculated
-                   if line_freshness(c,refresh_checks=line_checks,allow_daily_capture=True)[0]
-                   and pick_is_selectable(c, forecasts[identity(c)]['result'])
-                   and not forecasts[identity(c)]['result'].get('tie', False)]
+        calculated, verified = board_ready_records(
+            records, forecasts, health, line_checks, identity=identity,
+            player_health_key=player_health_key, line_freshness=line_freshness,
+            pick_is_selectable=pick_is_selectable,
+        )
         records = calculated
         if calculated and not verified:
             st.warning('No entry-ready picks passed the current checks. Showing saved pregame projections for review below. Their exact lines or offered directions need verification; these are not current slip recommendations.')
@@ -12683,53 +12530,16 @@ def ui_board(page, *, moved_lines=False):
 
     else:
         records.sort(key=lambda c: (str(c['Player']), ui_stat(c), float(c['Line'])))
-    # Display-only grouping: alternate thresholds are still retained as
-    # separate immutable forecast identities for audit and grading.
-    if page != 'Saved' and records:
-        if compact_lines:
-            groups = {}
-            for candidate in records:
-                group_key = (
-                    str(candidate.get('Fixture ID', '')),
-                    str(candidate.get('Platform', '')).lower(),
-                    str(candidate.get('Player', '')).casefold().strip(),
-                    str(candidate.get('Stat Key', '')),
-                    str(candidate.get('Period', '')),
-                    str(candidate.get('Line Type', '')),
-                )
-                groups.setdefault(group_key, []).append(candidate)
-            grouped = []
-            hidden = 0
-            for alternatives in groups.values():
-                if len(alternatives) == 1:
-                    grouped.append(alternatives[0])
-                    continue
-                # Frozen, eligible forecasts rank ahead of uncalculated lines.
-                # Do not infer confidence from unvalidated probability fields.
-                def display_priority(candidate):
-                    frozen = forecasts.get(identity(candidate))
-                    if not frozen:
-                        return (0, -1.0, -1.0)
-                    result = frozen.get('result', {})
-                    if not pick_is_selectable(candidate, result):
-                        return (1, -1.0, -1.0)
-                    captured=utc_timestamp(candidate.get('Tier Fetched At') if candidate.get('Tier Source')=='prizepicksapi.com' else candidate.get('Odds checked (UTC)'))
-                    return (2, captured.value if pd.notna(captured) else 0, 0)
-                grouped.append(max(alternatives, key=display_priority))
-                hidden += len(alternatives) - 1
-            records = grouped
-            if view != 'Top plays':
-                records.sort(key=lambda c: (str(c['Player']), ui_stat(c), float(c['Line'])))
-            if hidden:
-                st.caption(
-                    f'{hidden} alternate threshold(s) hidden from display only. '
-                    'Turn off grouping to see all lines; saved picks and grading are unchanged.'
-                )
-    if page != 'Saved':
-        records = earliest_game_first(records)
-    if page=='Plays':
-        scores={key:((value or {}).get('result') or {}).get('standardized_gap') for key,value in forecasts.items()}
-        records=consensus_sort_records(records,sharp_infos,scores,sharp_sort)
+    records, hidden = board_ordered_records(
+        records, forecasts, page, view, compact_lines, sharp_infos, sharp_sort,
+        identity=identity, pick_is_selectable=pick_is_selectable, utc_timestamp=utc_timestamp,
+        ui_stat=ui_stat, earliest_game_first=earliest_game_first, consensus_sort_records=consensus_sort_records,
+    )
+    if hidden:
+        st.caption(
+            f'{hidden} alternate threshold(s) hidden from display only. '
+            'Turn off grouping to see all lines; saved picks and grading are unchanged.'
+        )
     if not records:
         st.info("No matching upcoming picks for today (Pacific time). Try All props or clear filters. The app will not substitute tomorrow's games. Imports and calculation are under Settings.")
         return
