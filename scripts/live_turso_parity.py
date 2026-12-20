@@ -342,7 +342,10 @@ def main():
         run(11, 'Combo hit rates', lambda: check_rates(client, store))
         run(12, 'Version markers', lambda: check_versions(client))
         run(13, 'Security', lambda: check_auth(client))
-        run(14, '75-minute worker-cycle soak', lambda: soak(client, store))
+        if os.environ.get('PARITY_SNAPSHOT_ONLY') == 'true':
+            report(14, 'SKIPPED', 'Snapshot-only run; worker-cycle soak is unverified')
+        else:
+            run(14, '75-minute worker-cycle soak', lambda: soak(client, store))
         report(15, 'DEFERRED', 'Per-pick detail remains out of scope')
 
     destination = os.environ.get('GITHUB_STEP_SUMMARY')

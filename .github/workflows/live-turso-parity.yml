@@ -2,6 +2,11 @@ name: Live Turso parity and soak
 
 on:
   workflow_dispatch:
+    inputs:
+      snapshot_only:
+        description: Check the current saved Turso snapshot and skip the worker-cycle soak
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -28,9 +33,10 @@ jobs:
         run: |
           python -m scripts.freeze_v1_contract --check
           python -m pytest -q tests/test_phase2_api.py tests/test_core_parity.py tests/test_plays_status_parity.py
-      - name: Check live parity and observe a worker cycle
+      - name: Check live Turso parity
         env:
           TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
           TURSO_READ_ONLY_TOKEN: ${{ secrets.TURSO_READ_ONLY_TOKEN }}
           HF_COMMIT_SHA: ${{ github.sha }}
+          PARITY_SNAPSHOT_ONLY: ${{ inputs.snapshot_only }}
         run: python -m scripts.live_turso_parity
