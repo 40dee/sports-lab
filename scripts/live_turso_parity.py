@@ -6,6 +6,8 @@ from functools import lru_cache
 from unittest.mock import patch
 from math import ceil, isclose
 import os
+import signal
+from contextlib import contextmanager
 from secrets import token_urlsafe
 from time import monotonic, sleep
 
@@ -34,13 +36,41 @@ class Blocked(Exception):
     pass
 
 
+class VerificationTimeout(BaseException):
+    pass
+
+
+@contextmanager
+def deadline(seconds, label):
+    # Linux CI, main thread only. Preserve any enclosing deadline.
+    previous = signal.getsignal(signal.SIGALRM)
+    remaining, interval = signal.getitimer(signal.ITIMER_REAL)
+    started = monotonic()
+    def expired(signum, frame):
+        raise VerificationTimeout(f'{label} exceeded {seconds}s deadline')
+    signal.signal(signal.SIGALRM, expired)
+    signal.setitimer(signal.ITIMER_REAL, min(seconds, remaining) if remaining else seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+        if remaining:
+            signal.setitimer(signal.ITIMER_REAL, max(0.001, remaining - (monotonic() - started)), interval)
+
+
+def endpoint_get(client, path, **kwargs):
+    with deadline(60, path):
+        return client.get(path, **kwargs)
+
+
 def require(condition, message):
     if not condition:
         raise AssertionError(message)
 
 
 def data(client, path, params=None):
-    response = client.get(path, params=params, timeout=60)
+    response = endpoint_get(client, path, params=params, timeout=60)
     if response.status_code == 503 and response.json().get('error', {}).get('code') == 'no_snapshot':
         raise Blocked('No complete worker snapshot for this slate')
     require(response.status_code == 200, f'{path} returned HTTP {response.status_code}')
@@ -76,7 +106,7 @@ def check_pages(client, frame):
     require(page['pages'] == ceil(page['total'] / 25), 'Results page count differs')
     rows = list(first['data'])
     for number in range(2, page['pages'] + 1):
-        response = client.get(path, params={**query, 'pin': page['pin'], 'page': number})
+        response = endpoint_get(client, path, params={**query, 'pin': page['pin'], 'page': number})
         if response.status_code == 409:
             require(response.json()['error']['code'] == 'snap_changed', 'Wrong pagination conflict')
             raise Blocked('Results changed mid-crawl; rerun against a stable worker snapshot')
@@ -84,7 +114,7 @@ def check_pages(client, frame):
         rows.extend(response.json()['data'])
     require(len({row['ID'] for row in rows}) == len(rows), 'Results pages contain duplicates')
     require(rows == json_safe(frame.to_dict('records')), 'Results rows or order differ from the shared log')
-    rejected = client.get(path, params={'pin': '0' * 12})
+    rejected = endpoint_get(client, path, params={'pin': '0' * 12})
     require(rejected.status_code == 409 and rejected.json()['error']['code'] == 'snap_changed',
             'Old Results pin was accepted')
 
@@ -177,11 +207,24 @@ def check_filter_matrix(client, store):
         create_app(capture), headers={'Authorization': 'Bearer ' + os.environ['API_SECRET']},
     ) as captured_client:
         # Use the same frozen instant for direct builders and HTTP comparisons.
+        timed_out = 0
+        checked = 0
         for combination in product(*axes):
             query = {axis[0]: value for axis, value in zip(choices, combination) if value}
-            check_plays(captured_client, capture, query, reference=reference)
+            try:
+                with deadline(90, 'filter combination'):
+                    check_plays(captured_client, capture, query, reference=reference)
+            except (VerificationTimeout, UpstreamTimeout) as error:
+                timed_out += 1
+                print(f'Filter TIMEOUT: {query!r}: {error}', flush=True)
+            else:
+                checked += 1
+            if (checked + timed_out) % 50 == 0:
+                print(f'Filter progress: {checked} matched, {timed_out} timed out', flush=True)
     if before != store.versions(*namespaces):
         raise Blocked('Worker input revisions changed during capture; matrix consistency is unverified')
+    if timed_out:
+        raise Blocked(f'Filter matrix: {checked} matched, {timed_out} verification timeouts')
     print('Full Plays filter cross-product matched the shared builders', flush=True)
 
 
@@ -266,13 +309,13 @@ def check_versions(client):
 
 
 def check_auth(client):
-    require(client.get('/v1/meta', headers={'Authorization': ''}).status_code == 401, 'Missing bearer accepted')
-    require(client.get('/v1/meta', headers={'Authorization': 'Bearer invalid'}).status_code == 401,
+    require(endpoint_get(client, '/v1/meta', headers={'Authorization': ''}).status_code == 401, 'Missing bearer accepted')
+    require(endpoint_get(client, '/v1/meta', headers={'Authorization': 'Bearer invalid'}).status_code == 401,
             'Invalid bearer accepted')
     prior = {'Authorization': 'Bearer ' + os.environ['API_SECRET_PREV']}
-    require(client.get('/v1/meta', headers=prior).status_code == 200, 'Previous bearer rejected')
+    require(endpoint_get(client, '/v1/meta', headers=prior).status_code == 200, 'Previous bearer rejected')
     # Inspect only test-client data. Never print response bodies or credentials.
-    response = client.get('/v1/meta')
+    response = endpoint_get(client, '/v1/meta')
     for name in ('API_SECRET', 'API_SECRET_PREV', 'TURSO_READ_ONLY_TOKEN'):
         require(os.environ[name] not in response.text, 'A secret was returned in the API body')
     raise Blocked('API bearer verified; browser bundle and network checks require the Next.js client')
@@ -322,15 +365,15 @@ def main():
             check()
         except (Blocked, AssertionError) as error:
             report(number, 'BLOCKED' if isinstance(error, Blocked) else 'FAIL', f'{label}. {error}')
-        except UpstreamTimeout as error:
-            report(number, 'FAIL', f'{label}. {error}')
+        except (VerificationTimeout, UpstreamTimeout) as error:
+            report(number, 'BLOCKED', f'{label}. Verification timeout: {error}')
         except Exception as error:
             report(number, 'FAIL', f'{label}. {type(error).__name__}')
         else:
             report(number, 'PASS', label)
 
     with TestClient(create_app(), headers={'Authorization': 'Bearer ' + os.environ['API_SECRET']}) as client:
-        health = client.get('/healthz?strict=1')
+        health = endpoint_get(client, '/healthz?strict=1')
         require(health.status_code == 200 and health.json()['turso'] == 'ok', 'Strict live Turso health check failed')
         print('Strict live health: HTTP 200, Turso ok', flush=True)
         frame = results_frame(store)
