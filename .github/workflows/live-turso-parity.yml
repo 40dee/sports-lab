@@ -8,6 +8,11 @@ on:
         type: boolean
         default: false
 
+      filter_matrix:
+        description: Run the advisory post-cutover Plays filter matrix (known timeout)
+        type: boolean
+        default: false
+
 permissions:
   contents: read
 
@@ -38,5 +43,6 @@ jobs:
           TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
           TURSO_READ_ONLY_TOKEN: ${{ secrets.TURSO_READ_ONLY_TOKEN }}
           HF_COMMIT_SHA: ${{ github.sha }}
+          PARITY_FILTER_MATRIX: ${{ inputs.filter_matrix }}
           PARITY_SNAPSHOT_ONLY: ${{ inputs.snapshot_only }}
         run: python -m scripts.live_turso_parity
