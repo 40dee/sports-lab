@@ -3,6 +3,9 @@ on:
   push:
     paths:
       - app.py
+      - core/**
+      - sports_api/**
+      - requirements-api.txt
       - scripts/**
       - .github/workflows/**
       - tests/**
@@ -17,5 +20,5 @@ jobs:
         with:
           python-version: '3.11'
           cache: pip
-      - run: pip install -r requirements.txt pytest
+      - run: pip install -r requirements.txt -r requirements-api.txt httpx pytest
       - run: python -m pytest tests -q

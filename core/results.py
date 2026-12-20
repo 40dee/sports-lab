@@ -1,6 +1,7 @@
 """Read-only performance summaries over saved Results rows."""
 
 from dataclasses import dataclass
+import math
 
 import pandas as pd
 
@@ -51,3 +52,36 @@ def results_daily_summary(frame):
                      'Settled picks': decided,
                      'Hit rate': wins / decided if decided else None})
     return rows
+
+
+def compact_result_stat(value):
+    import re
+    text = re.sub(r'(?i)^over under player\s+', '', str(value))
+    text = re.sub(r'(?i)\s*\(incl\.?\s*overtime\)', '', text)
+    for word, short in [('fantasy score', 'Fantasy'), ('3 point field goals', '3PM'),
+                        ('3 point fg', '3PM'), ('points', 'PTS'), ('rebounds', 'REB'),
+                        ('assists', 'AST'), ('steals', 'STL'), ('blocks', 'BLK'),
+                        ('turnovers', 'TOV')]:
+        text = re.sub(re.escape(word), short, text, flags=re.I)
+    return text.strip()
+
+
+def results_comparison_rows(frame):
+    """One prop family at a time; missing actuals never become zero bars."""
+    records = frame.sort_values('Start (UTC)', ascending=False, kind='stable').head(6).to_dict('records')
+    bars = []
+    for i, row in enumerate(records):
+        book = {'prizepicks':'PP', 'draftkings':'DK', 'kalshi':'Kalshi'}.get(str(row.get('Platform')), str(row.get('Platform')))
+        label = f"{row.get('Game date')} · {book} · line {row.get('Line')} ({i + 1})"
+        for field in ('Line', 'Projection', 'Actual'):
+            try:
+                value = float(row.get(field))
+                if not math.isfinite(value):
+                    continue
+            except (ValueError, TypeError):
+                continue
+            if field == 'Actual' and row.get('Outcome') in ('PENDING', 'DNP', 'LATE_EXCLUDED'):
+                continue
+            bars.append({'Pick': label, 'Series': field, 'Value': value,
+                         'Outcome': row.get('Outcome'), 'Direction': row.get('Pick')})
+    return bars

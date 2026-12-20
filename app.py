@@ -74,7 +74,10 @@ from core.status import (
     board_coverage_data, board_preparation_counts, board_status_label,
     combo_board_readiness, grading_status_records,
 )
-from core.results import result_hit_rate, results_daily_summary, results_summary, standard_results_frame
+from core.results import (
+    result_hit_rate, results_daily_summary,
+    results_summary, standard_results_frame,
+)
 
 
 def now():
@@ -125,18 +128,8 @@ def encode(value):
 
 
 def identity(card):
-    fields = (
-        "Fixture ID",
-        "Platform",
-        "Player",
-        "Stat Key",
-        "Period",
-        "Line",
-        "Line Type",
-    )
-    values = [str(card.get(field)) for field in fields]
-    return hashlib.sha256(encode(values).encode()).hexdigest()
-
+    from core.forecast_rows import identity as identify
+    return identify(card)
 
 def compact_forecast(value):
     record={k:v for k,v in value.items() if k!='snapshot'}
@@ -3776,53 +3769,9 @@ class Workflow:
         return output
 
     def research_rows(self, across_platforms=False):
-        rows = []
-        grades = dict(self.store.items("grade"))
-
-        reader=getattr(self.store,"research_forecast_items",None)
-        records=reader() if callable(reader) else saved_forecast_records(self.store)
-        for key, frozen in unique_forecasts(records, across_platforms=across_platforms):
-            grade = grades.get(key)
-            card = frozen["card"]
-            result = frozen["result"]
-            start=utc_timestamp(card.get("Start (UTC)"))
-
-            rows.append({
-                "ID": key,
-                "Line type": card.get("Line Type") or card.get("Line type") or "Unverified",
-                "Stat columns": self.e["market_columns"](card),
-                "Period": card.get("Period","fullgame"),
-                "Selectable": result.get("selection_allowed") is not False and result.get("direction") in ("MORE","LESS") and not result.get("tie") and (result.get("direction") in card["Available Sides"] if isinstance(card.get("Available Sides"), (list, tuple)) else str(card.get("Line Type") or card.get("Line type") or "").lower() in ("standard", "regular")),
-                "Grade status": (grade or {}).get("status"),
-                "Start (UTC)": card.get("Start (UTC)"),
-                "Player": card["Player"],
-                "Platform": card["Platform"],
-                "Stat": card["Stat"],
-                "Line": card["Line"],
-                "Pick": result["direction"],
-                "Forecast model": result.get("forecast_model"),
-                "Analytical forecast": result.get("analytical_forecast"),
-                "Projection": result["projection"],
-                "Estimated hit probability": __import__("probability_calibration").display_probability(result),
-                "Raw hit probability": __import__("probability_calibration").raw_probability(result),
-                "Market": result.get("market"),
-                "Available sides": card.get("Available Sides"),
-                "Actual": (
-                    grade.get("actual")
-                    if grade
-                    else None
-                ),
-                "Outcome": (
-                    grade.get("outcome")
-                    if grade
-                    else "PENDING"
-                ),
-                "Created (UTC)": frozen["created_at"],
-                "Event": frozen["event_id"],
-                "Game date": start.tz_convert("America/Los_Angeles").strftime("%Y-%m-%d") if pd.notna(start) else "Unknown",
-            })
-
-        return rows
+        from core.forecast_rows import research_rows
+        return research_rows(self.store, self.e["market_columns"], across_platforms,
+                             deduplicate=unique_forecasts)
 
     def learn(self):
         groups = {}
@@ -4275,59 +4224,19 @@ def save_ticket(store, ticket, settle=False):
 
 
 def utc_timestamp(value):
-    """Fast scalar timestamp parsing for saved rows; invalid values stay missing."""
-    try:
-        stamp = pd.Timestamp(value)
-        if pd.isna(stamp):
-            return pd.NaT
-        return stamp.tz_localize('UTC') if stamp.tzinfo is None else stamp.tz_convert('UTC')
-    except (TypeError, ValueError, OverflowError):
-        return pd.NaT
+    from core.forecast_rows import utc_timestamp as parse
+    return parse(value)
 
 
 def market_signature(card, event_id=None, across_platforms=False):
-    """Stable market identity; scan IDs and tier-label corrections are metadata."""
-    import re
-    import unicodedata
-    def clean(value):
-        value = unicodedata.normalize('NFKD', str(value or ''))
-        return re.sub(r'[^a-z0-9]', '', value.encode('ascii', 'ignore').decode().lower())
-    player = str(card.get('Player') or '')
-    if ',' in player:
-        last, first = player.split(',', 1)
-        player = first + ' ' + last
-    start = utc_timestamp(card.get('Start (UTC)'))
-    teams=str(card.get('Game') or '').split(' vs ')
-    game = '|'.join(sorted(clean(team) for team in teams)) if len(teams)==2 else clean(card.get('Game'))
-    # Refuse to merge unknown events or unknown players on weak metadata.
-    if not player or (not event_id and (not game or pd.isna(start))):
-        return ('unverified', identity(card))
-    try:
-        line = Decimal(str(card['Line'])).normalize()
-        if not line.is_finite():
-            raise ValueError('Invalid line')
-        columns = tuple(sorted(market_columns(card) or ()))
-    except (ValueError, TypeError, KeyError, ArithmeticError):
-        return ('unverified', identity(card))
-    if not columns:
-        return ('unverified', identity(card))
-    scoring = tuple(sorted((fantasy_weights(card) or {}).items()))
-    event = ('espn', str(event_id)) if event_id else ('fixture', game, start.isoformat())
-    return (event, clean(player), columns, scoring, clean(card.get('Period') or 'fullgame'),
-            str(line), '' if across_platforms else clean(card.get('Platform')))
+    from core.forecast_rows import market_signature as signature
+    return signature(card, event_id, across_platforms, columns_for=market_columns,
+                     weights_for=fantasy_weights)
 
 
 def unique_forecasts(records, across_platforms=False):
-    """Earliest original forecast wins; source records remain untouched."""
-    def created(item):
-        stamp = utc_timestamp(item[1].get('created_at'))
-        return (pd.isna(stamp), stamp.value if pd.notna(stamp) else 0, str(item[0]))
-    kept = {}
-    for key, frozen in sorted(records, key=created):
-        signature = market_signature(frozen.get('card') or {}, frozen.get('event_id'), across_platforms)
-        kept.setdefault(signature, (key, frozen))
-    return list(kept.values())
-
+    from core.forecast_rows import unique_forecasts as deduplicate
+    return deduplicate(records, across_platforms, signature_for=market_signature)
 
 def forecast_index(records):
     # Retain original IDs, plus a narrowly bounded fixture lookup for providers
@@ -4844,16 +4753,8 @@ def run_grading_pass(wf, time_budget=15, checked_ids=None, force_retry=False):
 
 
 def compact_result_stat(value):
-    import re
-    text = re.sub(r'(?i)^over under player\s+', '', str(value))
-    text = re.sub(r'(?i)\s*\(incl\.?\s*overtime\)', '', text)
-    for word, short in [('fantasy score', 'Fantasy'), ('3 point field goals', '3PM'),
-                        ('3 point fg', '3PM'), ('points', 'PTS'), ('rebounds', 'REB'),
-                        ('assists', 'AST'), ('steals', 'STL'), ('blocks', 'BLK'),
-                        ('turnovers', 'TOV')]:
-        text = re.sub(re.escape(word), short, text, flags=re.I)
-    return text.strip()
-
+    from core.results import compact_result_stat as compact
+    return compact(value)
 
 def result_table_html(records):
     """Human-readable results; internal identifiers stay in the CSV export."""
@@ -5013,25 +4914,8 @@ def results_attention_groups(frame):
 
 
 def results_comparison_rows(frame):
-    """One prop family at a time; missing actuals never become zero bars."""
-    records = frame.sort_values('Start (UTC)', ascending=False).head(6).to_dict('records')
-    bars = []
-    for i, row in enumerate(records):
-        book = {'prizepicks':'PP', 'draftkings':'DK', 'kalshi':'Kalshi'}.get(str(row.get('Platform')), str(row.get('Platform')))
-        label = f"{row.get('Game date')} · {book} · line {row.get('Line')} ({i + 1})"
-        for field in ('Line', 'Projection', 'Actual'):
-            try:
-                value = float(row.get(field))
-                if not math.isfinite(value):
-                    continue
-            except (ValueError, TypeError):
-                continue
-            if field == 'Actual' and row.get('Outcome') in ('PENDING', 'DNP', 'LATE_EXCLUDED'):
-                continue
-            bars.append({'Pick': label, 'Series': field, 'Value': value,
-                         'Outcome': row.get('Outcome'), 'Direction': row.get('Pick')})
-    return bars
-
+    from core.results import results_comparison_rows as build_chart
+    return build_chart(frame)
 
 def render_combo_hit_rates(store, st, date='All dates', research=False, compact=False):
     st.markdown('**Combo hit rates · 2–6 players**')
@@ -7359,31 +7243,8 @@ def fetch_player_history(player_id, player_name, season):
 
 
 def market_columns(card):
-    if str(card["Period"]).lower() != "result":
-        return None
-    name = str(card["Stat"]).lower()
-    name = re.sub(r"\s*\(incl\.?\s*overtime\)\s*", "", name)
-    name = name.replace("over under player ", "").strip()
-    mapping = {
-        "points": ["PTS"],
-        "rebounds": ["REB"],
-        "assists": ["AST"],
-        "steals": ["STL"],
-        "blocks": ["BLK"],
-        "turnovers": ["TOV"],
-        "3 point fg": ["FG3M"],
-        "3 point field goals": ["FG3M"],
-        "points + rebounds": ["PTS", "REB"],
-        "points + assists": ["PTS", "AST"],
-        "assists + rebounds": ["AST", "REB"],
-        "rebounds + assists": ["REB", "AST"],
-        "points + assists + rebounds": ["PTS", "AST", "REB"],
-        "points + rebounds + assists": ["PTS", "REB", "AST"],
-        "blocks + steals": ["BLK", "STL"],
-        "steals + blocks": ["STL", "BLK"],
-    }
-    return mapping.get(name)
-
+    from core.forecast_rows import _base_market_columns
+    return _base_market_columns(card)
 
 def window_summary(frame, line, label):
     count = len(frame)
@@ -9753,27 +9614,13 @@ _base_market_columns = market_columns
 
 
 def fantasy_weights(card):
-    name = str(card.get("Stat", "")).lower()
-    if (
-        "fantasy" in name
-        and card.get("Platform") == "prizepicks"
-        and str(card.get("Period", "")).lower() == "result"
-    ):
-        return {
-            "PTS": 1.0,
-            "REB": 1.2,
-            "AST": 1.5,
-            "STL": 3.0,
-            "BLK": 3.0,
-            "TOV": -1.0,
-        }
-    return None
+    from core.forecast_rows import fantasy_weights as weights_for
+    return weights_for(card)
 
 
 def market_columns(card):
     weights = fantasy_weights(card)
     return list(weights) if weights else _base_market_columns(card)
-
 
 def score_frame(frame, card):
     columns = market_columns(card)
