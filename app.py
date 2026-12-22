@@ -1331,7 +1331,8 @@ def refresh_combo_health(wf, board=None, reference=None):
     return health
 
 
-def combo_save_standard_suggestions(store, current, quote_mode, *, forecast_lookup=None, include_mixed=False):
+def combo_save_standard_suggestions(store, current, quote_mode, *, forecast_lookup=None,
+                                    include_mixed=False, worker_stage=None):
     from standard_combo_portfolio import legs_key, portfolio_id, save_portfolio, slate_combo_budget
 
     day = slate_day(current)
@@ -1386,6 +1387,21 @@ def combo_save_standard_suggestions(store, current, quote_mode, *, forecast_look
     store.put('combo_suggestions', day + ':standard' + suffix, suggestions)
     if include_mixed:
         store.put('combo_suggestions', day + suffix, dict(suggestions, tier_mode='mixed'))
+    if worker_stage is not None:
+        candidate_ids_by_size = {str(size): set() for size in range(2, 7)}
+        for combo in candidates:
+            candidate_ids_by_size[str(combo['size'])].add(portfolio_id(combo))
+        diagnostics = {
+            'day': day, 'created_at': suggestions['created_at'],
+            'stage': worker_stage, 'quote_mode': quote_mode,
+            'eligible_players': suggestions['eligible_players'],
+            'sizes': {'2': suggestions['sizes']['2']},
+            'distinct_candidate_legs': suggestions['distinct_candidate_legs'],
+            'saved_portfolio_count_before_selection': len(saved) - generated,
+            'candidate_count_by_size': {size: len(ids) for size, ids in candidate_ids_by_size.items()},
+            'generated': generated,
+        }
+        print('STANDARD_COMBO_SELECTION', encode(diagnostics), flush=True)
     return suggestions, generated
 
 
@@ -1616,7 +1632,9 @@ def update_combos(store, generate=False, reference=None, quote_mode="verified"):
         allowed,held_reason=combo_board_ready(store,current)
         generate=allowed
     if generate:
-        _, generated = combo_save_standard_suggestions(store, current, quote_mode, include_mixed=True)
+        _, generated = combo_save_standard_suggestions(
+            store, current, quote_mode, include_mixed=True, worker_stage='standard_update',
+        )
     grades=dict(store.items('grade'))
     prior=dict(store.items('combo_grade'))
     for key,combo in store.items('combo'):
@@ -4347,7 +4365,10 @@ def prepare_saved_board(wf, board, budget_seconds=20, max_picks=6, clock=time.mo
         try:
             current = combo_clock()
             prepared_lookup = forecast_index(wf._preparation_existing)
-            combo_save_standard_suggestions(wf.store, current, 'verified', forecast_lookup=prepared_lookup, include_mixed=True)
+            combo_save_standard_suggestions(
+                wf.store, current, 'verified', forecast_lookup=prepared_lookup,
+                include_mixed=True, worker_stage='early_preparation',
+            )
         except Exception as error:
             print('EARLY_VERIFIED_COMBO_BUILD', type(error).__name__, flush=True)
 
