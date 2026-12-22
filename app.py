@@ -1177,11 +1177,11 @@ def combo_rank(legs, policy):
     return math.prod(float(leg['model_probability']) for leg in legs)
 
 
-def combo_player_exposure(store, tier_mode, quote_mode, size, reference=None):
+def combo_player_exposure(store, tier_mode, quote_mode, size, reference=None, *, include_suggestions=True):
     """Count peers in other visible sizes and user-marked entries, once per combo."""
     day=slate_day(combo_clock(reference))
     suffix=(':'+tier_mode if tier_mode!='mixed' else '')+(':research' if quote_mode=='research' else '')
-    saved=store.get('combo_suggestions',day+suffix) or {}
+    saved=(store.get('combo_suggestions',day+suffix) or {}) if include_suggestions else {}
     keys={key for count,ids in (saved.get('sizes') or {}).items() if str(count)!=str(size) for key in ids}
     keys.update(v.get('combo_id') for _,v in store.items('combo_played') if v.get('active'))
     keys.update(v.get('combo_id') for _,v in store.items('combo_actual'))
@@ -1312,7 +1312,7 @@ def combo_inputs_version(store, reference=None):
     health=store.get('health',slate_day(current)) or {}
     prep=store.get('preparation','last') or {}
     return [combo_rules_version(),store.get('combo_ranking','mode','original'),(store.get('pick_reliability_evaluation','latest') or {}).get('input_digest'),board.get('v4_scan_at'),health.get('checked_at'),prep.get('updated_at') or prep.get('run_at'),
-            prep.get('ready'),int(current.timestamp()//300),board.get('_side_metadata_revision'),'standard-portfolio-v2',combo_selection_revision()]
+            prep.get('ready'),int(current.timestamp()//300),board.get('_side_metadata_revision'),'standard-portfolio-v3',combo_selection_revision()]
 
 
 def refresh_combo_health(wf, board=None, reference=None):
@@ -1347,7 +1347,9 @@ def combo_save_standard_suggestions(store, current, quote_mode, *, forecast_look
             active = 'balanced-v1'
         active_by_size[size] = active
         policies_by_size[size] = {}
-        exposure = combo_player_exposure(store, 'standard', quote_mode, size, current)
+        exposure = combo_player_exposure(
+            store, 'standard', quote_mode, size, current, include_suggestions=False,
+        )
         for policy in (active,) + tuple(p for p in COMBO_POLICIES if p != active):
             options = combo_candidates(pool, size, policy, exposure, tier_mode='standard',
                                        option_count=6, rotate_players=True)
@@ -1364,8 +1366,15 @@ def combo_save_standard_suggestions(store, current, quote_mode, *, forecast_look
         for snapshots in policies.values()
         if option < len(snapshots)
     ]
-    saved, generated = save_portfolio(store, day, candidates, current.isoformat(), encode)
-    candidate_legs = {leg for combo in list(saved.values()) + candidates for leg in legs_key(combo)}
+    preferred = {
+        portfolio_id(combo)
+        for size, policies in policies_by_size.items()
+        for combo in policies[active_by_size[size]]
+    }
+    selected, generated, historical_count = save_portfolio(
+        store, day, candidates, current.isoformat(), encode, preferred=preferred,
+    )
+    candidate_legs = {leg for combo in candidates for leg in legs_key(combo)}
     suggestions = {
         'slate_budget': slate_combo_budget(len(candidate_legs)),
         'distinct_candidate_legs': len(candidate_legs),
@@ -1375,10 +1384,13 @@ def combo_save_standard_suggestions(store, current, quote_mode, *, forecast_look
     }
     for size, policies in policies_by_size.items():
         keys_by_policy = {
-            policy: [key for combo in snapshots if (key := portfolio_id(combo)) in saved][:3]
+            policy: [key for combo in snapshots if (key := portfolio_id(combo)) in selected][:3]
             for policy, snapshots in policies.items()
         }
-        suggestions['sizes'][str(size)] = keys_by_policy[active_by_size[size]]
+        active_keys = keys_by_policy[active_by_size[size]]
+        suggestions['sizes'][str(size)] = active_keys or [
+            key for key, combo in selected.items() if combo['size'] == size
+        ][:3]
         if include_mixed and quote_mode == 'verified' and all(len(keys) == 3 for keys in keys_by_policy.values()):
             store.put('combo_cohort', day + ':' + str(size), {
                 'day': day, 'size': size, 'created_at': current.isoformat(), 'policies': keys_by_policy,
@@ -1395,9 +1407,10 @@ def combo_save_standard_suggestions(store, current, quote_mode, *, forecast_look
             'day': day, 'created_at': suggestions['created_at'],
             'stage': worker_stage, 'quote_mode': quote_mode,
             'eligible_players': suggestions['eligible_players'],
-            'sizes': {'2': suggestions['sizes']['2']},
+            'sizes': suggestions['sizes'],
             'distinct_candidate_legs': suggestions['distinct_candidate_legs'],
-            'saved_portfolio_count_before_selection': len(saved) - generated,
+            'saved_portfolio_count_before_selection': historical_count,
+            'selected_portfolio_count': len(selected),
             'candidate_count_by_size': {size: len(ids) for size, ids in candidate_ids_by_size.items()},
             'generated': generated,
         }
