@@ -1715,30 +1715,66 @@ def combo_played_button(store, combo, st, context):
 
 
 def render_combo_research_history(wf, st):
-    st.caption('Learning uses the first complete daily paper cohort for both policies. Later rebuilds cannot replace that cohort. Repeated legs do not add samples to single-pick learning.')
-    rows=combo_results_rows(wf.store)
+    import altair as alt
+
+    def show_legs(combo, grade):
+        results = {item['forecast_id']: item for item in grade.get('legs', [])}
+        for leg in combo['legs']:
+            result = results.get(leg['forecast_id'], {})
+            with st.container(border=True):
+                st.text(f"{ui_name(leg['card']['Player'])} · {result.get('outcome', 'PENDING')}")
+                st.text(f"{ui_stat(leg['card'])} · {leg['direction']} {leg['card']['Line']}")
+                actual = result.get('actual')
+                st.caption(f"Projection {leg['projection']} · Actual {actual if actual is not None else '—'}")
+
+    rows = combo_results_rows(wf.store)
     if rows:
-        df=pd.DataFrame(rows)
+        df = pd.DataFrame(rows)
         summary, chart = combo_research_summary(df)
-        st.dataframe(pd.DataFrame(summary),hide_index=True,use_container_width=True)
+        st.markdown('**Frozen cohort hit rates**')
         if chart is not None:
-            st.bar_chart(chart,x='Size',y='hit',color='Policy',height=220)
-        with st.expander('Patterns: direction, stat, tier and shared-game exposure'):
-            st.dataframe(pd.DataFrame(combo_pattern_rows(wf.store,rows)),hide_index=True,use_container_width=True)
-        with st.expander('Frozen paper entry history and individual legs'):
-            history=df.sort_values('Day',ascending=False).head(100)
-            st.dataframe(history,hide_index=True,use_container_width=True)
+            plot = alt.Chart(chart).mark_bar(cornerRadiusTopLeft=3, cornerRadiusTopRight=3).encode(
+                x=alt.X('Size:O', title='Players', sort=[2, 3, 4, 5, 6], axis=alt.Axis(labelAngle=0)),
+                xOffset=alt.XOffset('Policy:N'),
+                y=alt.Y('hit:Q', title='All-hit rate', stack=None, axis=alt.Axis(format='.0%'),
+                        scale=alt.Scale(domain=[0, 1])),
+                color=alt.Color('Policy:N', scale=alt.Scale(range=['#66d9ef', '#f5b96c']),
+                                legend=alt.Legend(orient='bottom', title=None)),
+                tooltip=[alt.Tooltip('Size:O', title='Players'), alt.Tooltip('Policy:N'),
+                         alt.Tooltip('hit:Q', title='All-hit rate', format='.1%')],
+            ).properties(height=230)
+            st.altair_chart(plot, use_container_width=True)
+        else:
+            st.caption('Hit rates appear after the first combo settles.')
+        with st.expander('Cohort breakdown'):
+            size = st.selectbox('Players', [2, 3, 4, 5, 6], key='combo_cohort_size')
+            for row in summary:
+                if row['Players'] == size:
+                    rate = row['All-hit rate']
+                    st.text(f"{row['Policy']} · {f'{rate:.1%}' if rate is not None else '—'}")
+                    st.caption(f"{row['All hit']} hit · {row['Missed']} missed · "
+                               f"{row['Pending / void review']} pending or void · {row['Days']} days")
+            st.caption('Uses the first complete paper cohort each day. Later rebuilds cannot replace it.')
+        with st.expander('Performance patterns'):
+            category = st.selectbox('Group by', ['Direction', 'Stat', 'Tier', 'Combo exposure'],
+                                    key='combo_pattern_group')
+            patterns = [row for row in combo_pattern_rows(wf.store, rows)
+                        if row['Pattern'].startswith(category + ': ')]
+            if not patterns:
+                st.caption('No settled records for this group.')
+            for row in patterns:
+                label = row['Pattern'].split(': ', 1)[1]
+                st.text(f"{label} · {row['Hit / all-hit rate']:.1%}")
+                st.caption(f"{row['Unique records']} unique records")
+        with st.expander('Frozen combo history'):
+            history = df.sort_values('Day', ascending=False).head(100)
             labels={row['Combo ID']:f"{row['Day']} · {row['Size']} players · {row['Policy']} · {row['Result']} · {row['Combo ID'][:7]}" for row in history.to_dict('records')}
             selected=st.selectbox('Inspect a frozen combo',list(labels),format_func=lambda key:labels[key],key='combo_history_detail')
             combo=wf.store.get('combo',selected)
             grade=wf.store.get('combo_grade',selected) or {}
-            leg_grades={item['forecast_id']:item for item in grade.get('legs',[])}
-            st.dataframe(pd.DataFrame([{'Player':ui_name(leg['card']['Player']),
-                'Stat':ui_stat(leg['card']),'Line':leg['card']['Line'],'Pick':leg['direction'],
-                'Projection':leg['projection'],'Actual':leg_grades.get(leg['forecast_id'],{}).get('actual'),
-                'Result':leg_grades.get(leg['forecast_id'],{}).get('outcome','PENDING')}
-                for leg in combo['legs']]),hide_index=True,use_container_width=True)
-            st.caption('Frozen '+combo['created_at']+' UTC · Research outcomes do not establish platform payout or reboot settlement.')
+            if combo:
+                show_legs(combo, grade)
+                st.caption('Frozen '+combo['created_at']+' UTC · Paper results do not establish platform settlement.')
     else:st.info('No complete daily learning cohorts yet. Historical singles are not backfilled into successful combos.')
     with st.expander('All saved suggestions — graded legs'):
         reader=getattr(wf.store,'combo_audit_items',None)
@@ -1752,12 +1788,7 @@ def render_combo_research_history(wf, st):
             chosen=st.selectbox('Saved paper combo',ordered,format_func=lambda key:
                 f"{all_combos[key]['day']} · {all_combos[key]['size']} players · {all_grades.get(key,{}).get('state','PENDING')} · {key[:7]}",key='combo_all_history')
             combo=all_combos[chosen];grade=all_grades.get(chosen,{})
-            results={leg['forecast_id']:leg for leg in grade.get('legs',[])}
-            st.dataframe(pd.DataFrame([{'Player':ui_name(leg['card']['Player']),
-                'Stat':ui_stat(leg['card']),'Line':leg['card']['Line'],'Pick':leg['direction'],
-                'Projection':leg['projection'],'Actual':results.get(leg['forecast_id'],{}).get('actual'),
-                'Result':results.get(leg['forecast_id'],{}).get('outcome','PENDING')}
-                for leg in combo['legs']]),hide_index=True,use_container_width=True)
+            show_legs(combo, grade)
             combo_played_button(wf.store,combo,st,'history')
             st.caption('Frozen '+combo['created_at']+' UTC · '+grade.get('state','PENDING')+' · Paper direction results; no payout assumed.')
         else:st.caption('No saved suggestions yet.')
