@@ -1333,7 +1333,16 @@ def refresh_combo_health(wf, board=None, reference=None):
 
 def combo_save_standard_suggestions(store, current, quote_mode, *, forecast_lookup=None,
                                     include_mixed=False, worker_stage=None):
-    from standard_combo_portfolio import legs_key, portfolio_id, save_portfolio, slate_combo_budget
+    from importlib import reload
+    import standard_combo_portfolio as portfolio
+
+    # Streamlit can rerun app.py after a deploy while keeping imported modules.
+    if 'preferred' not in (portfolio.save_portfolio.__kwdefaults__ or {}):
+        reload(portfolio)
+    legs_key = portfolio.legs_key
+    portfolio_id = portfolio.portfolio_id
+    save_portfolio = portfolio.save_portfolio
+    slate_combo_budget = portfolio.slate_combo_budget
 
     day = slate_day(current)
     pool, excluded = combo_pool(
