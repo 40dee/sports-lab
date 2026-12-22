@@ -33,7 +33,7 @@ def slate_combo_budget(distinct_legs):
     return min(MAX_SLATE_COMBOS, (distinct_legs + 1) // 2)
 
 
-def choose_additions(saved, candidates):
+def choose_additions(saved, candidates, *, preferred=()):
     """Pick the highest score first, then rotate through sizes, players and games."""
     used = Counter(leg for combo in saved.values() for leg in legs_key(combo))
     proposals = {}
@@ -58,10 +58,11 @@ def choose_additions(saved, candidates):
         combo, legs = proposals[key]
         score = -combo["ranking_score"]
         if not sizes:
-            return (score, key)
+            return (key not in preferred, score, key)
         size = combo["size"]
         return (
             size in sizes,
+            key not in preferred,
             sum(used[leg] for leg in legs) / size,
             sum(players[leg[1]] for leg in legs) / size,
             sum(games[leg[0]] for leg in legs) / size,
@@ -94,27 +95,29 @@ def saved_portfolio(store, day):
     return {key: combo for key, combo in store.items("combo") if key.startswith(prefix)}
 
 
-def save_portfolio(store, day, candidates, stamp, encode):
+def save_portfolio(store, day, candidates, stamp, encode, *, preferred=()):
+    # Rebuild the active portfolio from current candidates. Historical records
+    # remain immutable and can be linked again when their legs qualify.
+    selected = choose_additions({}, candidates, preferred=preferred)
     for _ in range(4):
-        saved = saved_portfolio(store, day)
-        additions = choose_additions(saved, candidates)
+        historical = saved_portfolio(store, day)
+        additions = {key: combo for key, combo in selected.items() if key not in historical}
         if not additions:
-            return saved, 0
+            return selected, 0, len(historical)
         if not callable(getattr(store, "query", None)):
             for key, combo in additions.items():
                 store.put("combo", key, combo, immutable=True)
-            return dict(saved, **additions), len(additions)
+            return selected, len(additions), len(historical)
 
-        # The unique batch key serializes writers across processes. The same SQL
-        # statement writes the marker and the entire balanced batch or neither.
-        marker = f"{day}:standard:diversification:{len(saved)}"
+        # Keep the batch marker and new records atomic across concurrent builds.
+        marker = f"{day}:standard:diversification:{len(historical)}"
         batch = [("combo_suggestions", marker, encode({"count": len(additions)}), stamp)]
         batch.extend(("combo", key, encode(combo), stamp) for key, combo in additions.items())
         values = tuple(value for row in batch for value in row)
         try:
             store.query("INSERT INTO sports_records VALUES " + ",".join(["(?,?,?,?)"] * len(batch)), values)
         except Exception:
-            if set(saved_portfolio(store, day)) == set(saved):
+            if set(saved_portfolio(store, day)) == set(historical):
                 raise
             continue
         cache = getattr(store, "_read_cache", None)
@@ -124,5 +127,5 @@ def save_portfolio(store, day, candidates, stamp, encode):
                     cache.pop(key, None)
                 elif key[:2] == ("get", "combo") and key[2] in additions:
                     cache.pop(key, None)
-        return dict(saved, **additions), len(additions)
+        return selected, len(additions), len(historical)
     raise RuntimeError("Standard suggestions changed during concurrent builds.")
