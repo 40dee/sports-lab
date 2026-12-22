@@ -1,23 +1,46 @@
 from collections import Counter
+from copy import deepcopy
 
-from standard_combo_portfolio import legs_key, saved_portfolio
+from standard_combo_portfolio import legs_key, portfolio_id, saved_portfolio
 from test_combo_regression import REF, env, populated
 
 
-def test_persisted_cap_spans_sizes_modes_and_rebuilds():
+def test_full_history_does_not_fill_current_suggestion_slots():
     store = populated(18)
     env['update_combos'](store, True, REF)
-    first = saved_portfolio(store, '2026-11-09')
+    day = '2026-11-09'
+    first = saved_portfolio(store, day)
     assert {combo['size'] for combo in first.values()} == set(range(2, 7))
 
-    env['combo_research_suggestions'](store, 'standard', 6, REF)
-    env['update_combos'](store, True, '2026-11-09T18:10:00Z')
-    saved = saved_portfolio(store, '2026-11-09')
-    assert all(saved[key] == combo for key, combo in first.items())
-    usage = Counter(leg for combo in saved.values() for leg in legs_key(combo))
+    # Start with a full, unlinked historical portfolio with different lines.
+    archived = populated(18)
+    seed = next(iter(first.values()))
+    for index in range(15):
+        old = deepcopy(seed)
+        old['legs'][0]['card']['Line'] += index + 1
+        key = portfolio_id(old)
+        old['id'] = key
+        archived.put('combo', key, old, immutable=True)
+    history = saved_portfolio(archived, day)
+
+    snapshot, generated = env['combo_save_standard_suggestions'](
+        archived, env['combo_clock'](REF), 'research',
+    )
+    saved = saved_portfolio(archived, day)
+    linked = [key for keys in snapshot['sizes'].values() for key in keys]
+    assert generated > 0
+    assert all(saved[key] == combo for key, combo in history.items())
+    assert all(snapshot['sizes'][str(size)] for size in range(2, 7))
+    assert set(linked).isdisjoint(history)
+    assert len(linked) <= snapshot['slate_budget'] <= 15
+    usage = Counter(leg for key in linked for leg in legs_key(saved[key]))
     assert max(usage.values()) <= 3
-    assert len(saved) <= min(15, (18 + 1) // 2)
-    assert len(usage) >= 12
+
+    repeated, generated = env['combo_save_standard_suggestions'](
+        archived, env['combo_clock'](REF), 'research',
+    )
+    assert repeated['sizes'] == snapshot['sizes']
+    assert generated == 0
 
 
 def test_thin_slate_saves_its_only_valid_combo():
