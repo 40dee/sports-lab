@@ -1,0 +1,29 @@
+name: Read-only grading audit
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: parity-test
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r requirements-api.txt
+      - name: Read frozen grading data and compute audit
+        env:
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_READ_ONLY_TOKEN: ${{ secrets.TURSO_READ_ONLY_TOKEN }}
+        run: python -m scripts.grading_audit_readonly
+      - uses: actions/upload-artifact@v4
+        with:
+          name: grading-audit-${{ github.run_id }}
+          path: grading-audit/
+          if-no-files-found: error
