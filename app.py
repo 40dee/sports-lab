@@ -1331,6 +1331,30 @@ def refresh_combo_health(wf, board=None, reference=None):
     return health
 
 
+def combo_publish_suggestions(store, snapshots):
+    """Publish one build without letting an older overlapping build replace it."""
+    stamp = next(iter(snapshots.values()))['created_at']
+    query = getattr(store, 'query', None)
+    if not callable(query):
+        for key, snapshot in snapshots.items():
+            previous = store.get('combo_suggestions', key) or {}
+            if previous.get('created_at', '') <= stamp:
+                store.put('combo_suggestions', key, snapshot)
+        return
+
+    values = tuple(value for key, snapshot in snapshots.items()
+                   for value in ('combo_suggestions', key, encode(snapshot), stamp))
+    placeholders = ','.join(['(?,?,?,?)'] * len(snapshots))
+    query('INSERT INTO sports_records VALUES ' + placeholders +
+          ' ON CONFLICT(namespace,key) DO UPDATE SET payload=excluded.payload, updated=excluded.updated'
+          ' WHERE sports_records.updated <= excluded.updated', values)
+    cache = getattr(store, '_read_cache', None)
+    if isinstance(cache, dict):
+        cache.pop(('items', 'combo_suggestions', None), None)
+        for key in snapshots:
+            cache.pop(('get', 'combo_suggestions', key), None)
+
+
 def combo_save_standard_suggestions(store, current, quote_mode, *, forecast_lookup=None,
                                     include_mixed=False, worker_stage=None):
     from importlib import reload
@@ -1405,9 +1429,10 @@ def combo_save_standard_suggestions(store, current, quote_mode, *, forecast_look
                 'day': day, 'size': size, 'created_at': current.isoformat(), 'policies': keys_by_policy,
             }, immutable=True)
     suffix = ':research' if quote_mode == 'research' else ''
-    store.put('combo_suggestions', day + ':standard' + suffix, suggestions)
+    snapshots = {day + ':standard' + suffix: suggestions}
     if include_mixed:
-        store.put('combo_suggestions', day + suffix, dict(suggestions, tier_mode='mixed'))
+        snapshots[day + suffix] = dict(suggestions, tier_mode='mixed')
+    combo_publish_suggestions(store, snapshots)
     if worker_stage is not None:
         candidate_ids_by_size = {str(size): set() for size in range(2, 7)}
         for combo in candidates:
@@ -1867,6 +1892,31 @@ def render_combo_builder_tools(wf, st):
             st.caption('No rejection reasons recorded. The saved board may be empty; check the Plays tab and board storage.')
 
 
+def render_saved_standard_combos(store, st):
+    """Keep archived paper entries visible independently of the current suggestions."""
+    from datetime import date, timedelta
+
+    day = st.date_input('Slate date', value=date.fromisoformat(slate_day()) - timedelta(days=1),
+                        key='saved_standard_combo_day').isoformat()
+    size = st.selectbox('Players', [2, 3, 4, 5, 6], key='saved_standard_combo_size')
+    reader = getattr(store, 'combo_audit_items', None)
+    records = (reader(day=day, recent_limit=100) if callable(reader) else
+               [(key, combo, store.get('combo_grade', key) or {}) for key, combo in store.items('combo')
+                if combo.get('day') == day])
+    records = [(key, combo, grade) for key, combo, grade in records
+               if key.startswith('std-diversified:') and combo.get('size') == size]
+    st.caption('Paper history from the 100 most recent saved combos on this slate. These entries do not occupy current suggestion slots.')
+    if not records:
+        st.info('No saved entries of this size in the recent slate history.')
+        return
+    choices = {key: (combo, grade) for key, combo, grade in records}
+    key = st.selectbox('Saved combo', list(choices), key='saved_standard_combo_entry',
+                       format_func=lambda key: choices[key][0]['created_at'] + ' · ' +
+                       (choices[key][1] or {}).get('state', 'PENDING') + ' · ' + key[-7:])
+    combo, _ = choices[key]
+    st.markdown(ui_html(combo_legs_html(combo['legs'])), unsafe_allow_html=True)
+
+
 def render_combos(wf, st):
     st.subheader('Combos')
     st.caption('MC V1 picks for Fantasy Score, Assists, 3-Pointers, and PRA. No repeated stat groups within a game.')
@@ -1887,6 +1937,7 @@ def render_combos(wf, st):
         'Suggestions': 'Suggestions',
         'Goblin Combos': 'Goblin',
         'Played entries': 'Played',
+        'Saved history': 'History',
     }
     if st.session_state.get('combo_mode') is not None and st.session_state['combo_mode'] not in combo_views:
         st.session_state.pop('combo_mode', None)
@@ -1902,6 +1953,9 @@ def render_combos(wf, st):
         st.warning('Combo hit rates are temporarily unavailable.')
     if mode=='Goblin Combos':
         render_goblin_tracker(wf, st, allow_save=True)
+        return
+    if mode == 'Saved history':
+        render_saved_standard_combos(wf.store, st)
         return
     if mode=='Suggestions':
         try:refresh_combo_health(wf)
