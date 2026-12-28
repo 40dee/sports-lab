@@ -11464,6 +11464,54 @@ def ui_card_header(card, frozen, direction_class, direction_text, prop_text, mar
       <div class="sl-side {direction_class}">{ui_text(direction_text)}</div></div>'''
 
 
+def ui_pick_audit_badge(card, result, probability):
+    """Show observed Dec 28 cohort results beside the saved model estimate."""
+    if probability is None or str(card.get('Platform', '')).lower() != 'prizepicks':
+        return ''
+    tier = str(card.get('Line Type') or card.get('Line type') or '').strip().lower()
+    if tier == 'regular':
+        tier = 'standard'
+    side = str(result.get('direction') or '').upper()
+    if tier not in ('standard', 'goblin') or side not in ('MORE', 'LESS'):
+        return ''
+
+    from core.results import compact_result_stat
+    from live_mc_v1 import VERSION
+
+    stat = compact_result_stat(card.get('Stat', '')).upper()
+    use_stat_bucket = (tier == 'standard' and side == 'LESS' and stat in ('REB', 'FANTASY')
+                       or tier == 'goblin' and stat == 'FANTASY')
+    is_mc_bucket = (result.get('forecast_model') == VERSION and probability >= .60
+                    and not use_stat_bucket)
+    bucket = 'MC V1 60%+' if is_mc_bucket else stat
+    record = {
+        ('standard', 'MC V1 60%+', 'MORE'): (42, 99),
+        ('standard', 'MC V1 60%+', 'LESS'): (186, 352),
+        ('goblin', 'MC V1 60%+', 'MORE'): (482, 708),
+        ('standard', 'FANTASY', 'MORE'): (284, 584),
+        ('standard', 'FANTASY', 'LESS'): (382, 716),
+        ('goblin', 'FANTASY', 'MORE'): (1163, 1663),
+        ('standard', 'REB', 'MORE'): (368, 776),
+        ('standard', 'REB', 'LESS'): (453, 833),
+    }.get((tier, bucket, side))
+    warning = tier == 'standard' and side == 'MORE' and probability >= .60
+    scope = f'{tier.title()} {bucket} {side}'
+    if record:
+        wins, settled = record
+        label = f'Historical hit rate {wins / settled:.1%} · n={settled}'
+        scope += ' · Dec 28, 2026 audit'
+        if not is_mc_bucket:
+            scope += ' · pooled models and confidence levels'
+    else:
+        label = 'Historical hit rate unavailable'
+        scope = 'No matching cohort in the Dec 28, 2026 audit'
+    if warning:
+        label = '⚠ ' + label
+        scope += ' · High-confidence Standard MORE'
+    return ('<span class="sl-badge" title="' + ui_text(scope) + '">' +
+            ui_text(label + (f' · {scope.split(" · ")[0]}' if record else '')) + '</span>')
+
+
 def ui_card(card, frozen, health, line_checks, injury_warning=""):
     """Mobile-first pick card. Only frozen model values are displayed."""
     data = play_card_data(
@@ -11480,10 +11528,10 @@ def ui_card(card, frozen, health, line_checks, injury_warning=""):
     st.markdown(ui_html(f'''<div class="sl-card sl-compact">
       {ui_card_header(card, frozen, data["direction_class"], data["direction_text"], f'{ui_stat(card)} · Line {data["line_text"]}', marker_html)}
       <div class="sl-pickline"><div class="sl-proj"><small>Projection</small><b>{data["proj_text"]}</b></div>
-      <div class="sl-proj"><small>{data["prob_label"]}</small><b>{data["prob_text"]}</b></div>
+      <div class="sl-proj"><small>{'Saved model confidence' if data["prob_label"].startswith("Saved") else 'Model confidence'}</small><b>{data["prob_text"]}</b></div>
       <span class="sl-badge">{ui_text(data["tier_label"])}</span>
       <span class="sl-badge">Model: {ui_forecast_model(card, result)}</span></div>
-      <div class="sl-badges">{ui_card_badges(dict(result,market=sharp_info.get("market") or {}),direction)}{ui_sharp_side_badge(sharp_info,direction)}{ui_line_edge_badge(sharp_info.get("line_edge"))}</div>
+      <div class="sl-badges">{ui_card_badges(dict(result,market=sharp_info.get("market") or {}),direction)}{ui_sharp_side_badge(sharp_info,direction)}{ui_line_edge_badge(sharp_info.get("line_edge"))}{ui_pick_audit_badge(card,result,data["probability"])}</div>
       {ui_sparkline(result.get("recent_values"),line,direction)}
       <div class="sl-footer">{ui_text(' · '.join(data["footer"]))}</div></div>'''), unsafe_allow_html=True)
     if fantasy_weights(card):ui_fantasy_contributions(card,result)
@@ -11813,7 +11861,7 @@ def ui_detail(card, forecasts, selection_key='selected_prop_card', back_label='�
         if not pick_is_selectable(card, result): probability = None
         st.markdown(ui_html(f'''<div class="sl-hero"><div class="sl-side {side_class}">{ui_text(side)} {line_text}</div>
         <div class="sl-proj"><small>Model: {ui_forecast_model(card, result)}</small><b>{f'{projection:.2f}' if projection is not None else '—'}</b></div>
-        <div class="sl-proj"><small>Estimated hit</small><b>{f'{probability:.0%}' if probability is not None else '—'}</b></div></div>'''), unsafe_allow_html=True)
+        <div class="sl-proj"><small>Model confidence</small><b>{f'{probability:.0%}' if probability is not None else '—'}</b></div></div><div class="sl-badges">{ui_pick_audit_badge(card,result,probability)}</div>'''), unsafe_allow_html=True)
         st.caption(line_freshness(card,refresh_checks=dict(workflow_store.items('odds_refresh')),allow_daily_capture=True)[1]+' · Frozen pregame forecast · Experimental probability estimate')
         if not pick_is_selectable(card, result):
             st.warning(pick_side_note(card, result))
