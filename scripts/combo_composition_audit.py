@@ -37,6 +37,128 @@ def summary(results):
                 brier=sum(errors) / len(errors) if errors else None)
 
 
+CONFIDENCE_EDGES = tuple(i / 100 for i in range(0, 105, 5))
+CALIBRATION_STATS = ('PTS', 'REB', 'AST', '3PM', 'AST + PTS + REB', 'Fantasy')
+
+
+def calibration_crosstab(cohorts):
+    """Aggregate final, eligible pregame picks without changing any prediction."""
+    cells = defaultdict(list)
+    unavailable = Counter()
+    for tier, rows in cohorts:
+        for row in rows:
+            side = row['Pick']
+            stat = prop_family(row['Stat'])
+            if (side not in SIDES or stat not in CALIBRATION_STATS or not pregame(row)
+                    or row['Grade status'] != 'FINAL' or row['Outcome'] not in ('WIN', 'LOSS')):
+                continue
+            p = probability(row['Estimated hit probability'])
+            if p is None:
+                unavailable[tier, side, stat] += 1
+                continue
+            index = min(len(CONFIDENCE_EDGES) - 2,
+                        max(i for i, edge in enumerate(CONFIDENCE_EDGES) if p >= edge))
+            cells[tier, side, stat, index].append((int(row['Outcome'] == 'WIN'), p))
+    result = []
+    for tier in ('Standard', 'Goblin'):
+        for side in SIDES:
+            for stat in CALIBRATION_STATS:
+                for i, (lo, hi) in enumerate(zip(CONFIDENCE_EDGES, CONFIDENCE_EDGES[1:])):
+                    values = cells.get((tier, side, stat, i), ())
+                    n = len(values)
+                    wins = sum(win for win, _ in values)
+                    result.append(dict(
+                        tier=tier, direction=side, stat='PRA' if stat == 'AST + PTS + REB' else stat,
+                        confidence_min=lo, confidence_max=hi, includes_max=hi == 1,
+                        mean_model_confidence=sum(p for _, p in values) / n if n else None,
+                        n=n, wins=wins, observed=wins / n if n else None,
+                        smoothed=(wins + 1) / (n + 2) if n else None,
+                        display_status='No sample' if not n else
+                        'Small sample · raw only' if n < 100 else 'Review for display',
+                    ))
+    missing = [dict(tier=tier, direction=side, stat='PRA' if stat == 'AST + PTS + REB' else stat, n=n)
+               for (tier, side, stat), n in sorted(unavailable.items())]
+    return dict(cells=result, missing_probability=missing,
+                confidence_bins='Five percentage points, lower bound included. Final bin includes 100%.',
+                smoothing='(wins + 1) / (n + 2). Small-sample smoothed values are for audit only.')
+
+
+def large_combo_audit(combos, grades, by_id, cutoff):
+    """Measure historical composition and count saved, distinct qualifying leg sets."""
+    composition = defaultdict(list)
+    edge_counts = defaultdict(list)
+    supply = defaultdict(set)
+    eligible_days = set()
+    for key, combo in combos.items():
+        day = combo.get('day')
+        legs = combo.get('legs') or []
+        size = len(legs)
+        if not day or day > cutoff or size not in (5, 6):
+            continue
+        eligible_days.add(day)
+        tiers = []
+        ids = []
+        players = set()
+        high_edge = goblin = rebound_less = mc_goblin = matched = 0
+        for leg in legs:
+            card = leg.get('card') or {}
+            side = leg.get('direction')
+            tier = str(card.get('Line Type') or card.get('Line type') or '').strip().lower()
+            tier = 'standard' if tier == 'regular' else tier
+            tiers.append(tier)
+            stat = prop_family(card.get('Stat') or '')
+            fid = leg.get('forecast_id')
+            ids.append(str(fid or ''))
+            player = str(card.get('Player') or '').strip().casefold()
+            if player:
+                players.add(player)
+            row = by_id.get(fid)
+            same_side = row is not None and row['Pick'] == side
+            matched += int(same_side)
+            p = probability(row['Estimated hit probability']) if same_side else None
+            mc = same_side and row['Forecast model'] == 'player-game-mc-v1' and p is not None and p >= .60
+            is_goblin = tier == 'goblin' and stat == 'Fantasy' and side == 'MORE'
+            is_rebound = tier == 'standard' and stat == 'REB' and side == 'LESS'
+            is_standard_edge = tier == 'standard' and side == 'LESS' and (is_rebound or stat == 'Fantasy' or mc)
+            high_edge += int(is_goblin or is_standard_edge)
+            goblin += int(is_goblin)
+            rebound_less += int(is_rebound)
+            mc_goblin += int(is_goblin and mc)
+
+        cohort = (tiers[0] if len(set(tiers)) == 1 else 'mixed with Goblin'
+                  if 'goblin' in tiers else 'other mixed')
+        if cohort in ('standard', 'goblin') and high_edge == size and len(players) == size and all(ids):
+            supply[day, size, cohort].add(tuple(sorted(ids)))
+        state = (grades.get(key) or {}).get('state')
+        if state not in ('ALL_HIT', 'MISSED'):
+            continue
+        result = (int(state == 'ALL_HIT'), None)
+        edge_counts[size, cohort, '4+' if high_edge >= 4 else str(high_edge)].append(result)
+        if goblin == size or rebound_less == size or (goblin and rebound_less and goblin + rebound_less == size):
+            composition[size, goblin, rebound_less].append(result)
+        if goblin == size:
+            composition[size, goblin, rebound_less, 'MC V1 60%+ on every leg'].extend(
+                [result] if mc_goblin == size else [])
+        if matched != size:
+            edge_counts[size, cohort, 'Includes missing or side-mismatched forecasts'].append(result)
+
+    return dict(
+        composition=[dict(size=key[0], goblin_fantasy_more=key[1], standard_reb_less=key[2],
+                          condition=key[3] if len(key) > 3 else 'All matching saved combos', **summary(values))
+                     for key, values in sorted(composition.items())],
+        high_edge_counts=[dict(size=size, leg_tier=tier, high_edge_legs=count, **summary(values))
+                          for (size, tier, count), values in sorted(edge_counts.items())],
+        saved_supply=[dict(game_date=day, size=size, leg_tier=tier,
+                           distinct_qualifying_saved_combos=len(supply[day, size, tier]))
+                      for day in sorted(eligible_days)
+                      for size in (5, 6) for tier in ('standard', 'goblin')],
+        notes=['High-edge means one of the proposed leg classes. This label is for retrospective grouping only.',
+               'MC V1 classification requires a linked forecast for the same leg side.',
+               'Supply counts saved leg sets only. It does not replay quote freshness, live player availability or all hypothetical combinations.',
+               'Mixed-tier combinations are retrospective benchmarks only.'],
+    )
+
+
 def audit(reader, cutoff):
     grades = dict(reader.items('grade'))
     forecasts = reader.research_forecast_items()
@@ -138,6 +260,8 @@ def audit(reader, cutoff):
     ]
     return dict(
         through_date_pacific=cutoff,
+        calibration=calibration_crosstab((('Standard', standard), ('Goblin', goblin))),
+        large_combos=large_combo_audit(combos, combo_grades, by_id, cutoff),
         singles=[dict(tier=tier, bucket=bucket, direction=side, **summary(results))
                  for (tier, bucket, side), results in sorted(singles.items())],
         goblin_eligible_less=sum(row['Pick'] == 'LESS' for row in goblin),
