@@ -9,7 +9,7 @@ class Pass3LayoutTests(unittest.TestCase):
   self.assertFalse(app.exception,list(app.exception))
   sections={e.label:e for e in app.expander}
   self.assertEqual(app.button_group(key='sports_lab_page_buttons').options,
-                   ['Plays', 'Combos', 'Results', 'Settings'])
+                   ['Plays', 'Combos', 'Results', 'Winning Edges', 'Settings'])
   self.assertIn('API credits', sections)
   self.assertTrue(any(b.label=='Prepare full workspace backup' for b in sections['Backups'].button))
   gated_buttons = {"Prepare today's board", 'Recheck all completed games',
