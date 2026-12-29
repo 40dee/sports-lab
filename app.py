@@ -11465,51 +11465,95 @@ def ui_card_header(card, frozen, direction_class, direction_text, prop_text, mar
 
 
 def ui_pick_audit_badge(card, result, probability):
-    """Show observed Dec 28 cohort results beside the saved model estimate."""
-    if probability is None or str(card.get('Platform', '')).lower() != 'prizepicks':
-        return ''
-    tier = str(card.get('Line Type') or card.get('Line type') or '').strip().lower()
-    if tier == 'regular':
-        tier = 'standard'
+    from core.calibration_display import load_crosstab, matching_cell, sharp_opposition, standard_more_trap, verified
+
     side = str(result.get('direction') or '').upper()
-    if tier not in ('standard', 'goblin') or side not in ('MORE', 'LESS'):
+    if probability is None or side not in ('MORE', 'LESS'):
         return ''
-
-    from core.results import compact_result_stat
-    from live_mc_v1 import VERSION
-
-    stat = compact_result_stat(card.get('Stat', '')).upper()
-    use_stat_bucket = (tier == 'standard' and side == 'LESS' and stat in ('REB', 'FANTASY')
-                       or tier == 'goblin' and stat == 'FANTASY')
-    is_mc_bucket = (result.get('forecast_model') == VERSION and probability >= .60
-                    and not use_stat_bucket)
-    bucket = 'MC V1 60%+' if is_mc_bucket else stat
-    record = {
-        ('standard', 'MC V1 60%+', 'MORE'): (42, 99),
-        ('standard', 'MC V1 60%+', 'LESS'): (186, 352),
-        ('goblin', 'MC V1 60%+', 'MORE'): (482, 708),
-        ('standard', 'FANTASY', 'MORE'): (284, 584),
-        ('standard', 'FANTASY', 'LESS'): (382, 716),
-        ('goblin', 'FANTASY', 'MORE'): (1163, 1663),
-        ('standard', 'REB', 'MORE'): (368, 776),
-        ('standard', 'REB', 'LESS'): (453, 833),
-    }.get((tier, bucket, side))
-    warning = tier == 'standard' and side == 'MORE' and probability >= .60
-    scope = f'{tier.title()} {bucket} {side}'
-    if record:
-        wins, settled = record
-        label = f'Historical hit rate {wins / settled:.1%} · n={settled}'
-        scope += ' · Dec 28, 2026 audit'
-        if not is_mc_bucket:
-            scope += ' · pooled models and confidence levels'
+    try:
+        cell = matching_cell(card, side, probability)
+        cutoff = load_crosstab()['through_date_pacific']
+    except (OSError, ValueError, KeyError):
+        cell, cutoff = None, ''
+    labels = []
+    if cell and cell['n']:
+        labels.append(f"Historical hit rate {cell['observed']:.1%} · n={cell['n']}")
+        if verified(cell):
+            labels.append(f"Calibrated (smoothed) {cell['smoothed']:.1%}")
+        else:
+            labels.append('Small sample · raw only')
     else:
-        label = 'Historical hit rate unavailable'
-        scope = 'No matching cohort in the Dec 28, 2026 audit'
-    if warning:
-        label = '⚠ ' + label
-        scope += ' · High-confidence Standard MORE'
-    return ('<span class="sl-badge" title="' + ui_text(scope) + '">' +
-            ui_text(label + (f' · {scope.split(" · ")[0]}' if record else '')) + '</span>')
+        labels.append('Historical hit rate unavailable')
+    traps = []
+    if standard_more_trap(cell):
+        traps.append('Standard MORE · historical hit rate below 50%')
+    if side == 'MORE' and probability < .50:
+        traps.append('MORE · model probability below 50%')
+    if sharp_opposition(result.get('market') or {}, side):
+        traps.append('Sharp opposition')
+    title = ui_text(f'Saved audit through {cutoff}' if cutoff else 'Saved audit unavailable')
+    return ''.join(f'<span class="sl-badge" title="{title}">{ui_text(label)}</span>' for label in labels) + ''.join(
+        f'<span class="sl-badge" style="color:#ff9c9c">{ui_text("⚠ " + label)}</span>' for label in traps)
+
+
+def render_winning_edges():
+    from core.calibration_display import edge_groups, is_winner, load_crosstab, standard_more_trap, verified
+
+    st.subheader('Winning Edges')
+    try:
+        report = load_crosstab()
+    except (OSError, ValueError, KeyError):
+        st.info('Saved calibration audit unavailable.')
+        return
+    st.caption(f"As of {report['through_date_pacific']} · Standard ≥53%, Goblin ≥65% · 100 settled minimum")
+    view = st.radio('Audit cells', ['Winners', 'Featured cohorts', 'Traps', 'Small samples'], horizontal=True)
+    if view == 'Featured cohorts':
+        for label, cells in edge_groups(report):
+            st.markdown(f'**{label}**')
+            if not cells:
+                st.caption('No settled sample.')
+                continue
+            st.dataframe([{
+                'Confidence bin': f"{cell['confidence_min']:.0%}–{cell['confidence_max']:.0%}",
+                'Historical hit rate': f"{cell['observed']:.1%}",
+                'Settled': cell['n'],
+                'Calibrated (smoothed)': f"{cell['smoothed']:.1%}" if verified(cell) else 'Small sample · raw only',
+                'Status': 'Winner' if is_winner(cell) else 'Below winner threshold' if verified(cell) else 'Small sample',
+            } for cell in cells], hide_index=True, use_container_width=True)
+        for tier, direction in (('Standard', 'LESS'), ('Goblin', 'MORE')):
+            st.markdown(f'**{tier} MC V1 60%+ {direction}**')
+            cohort = next((row for row in report.get('model_cohorts', ())
+                           if (row['tier'], row['direction']) == (tier, direction)), None)
+            if cohort:
+                st.caption(f"Historical hit rate {cohort['hit_rate']:.1%} · n={cohort['settled']} · Model-specific calibrated rate unavailable")
+            else:
+                st.caption('No saved model-specific cohort.')
+        return
+    rows = []
+    for cell in report['cells']:
+        if view == 'Winners':
+            show = is_winner(cell)
+        elif view == 'Traps':
+            show = verified(cell) and (cell['observed'] < .50 or
+                                       (cell['direction'] == 'MORE' and cell['confidence_max'] <= .50))
+        else:
+            show = 0 < cell['n'] < 100
+        if show:
+            rows.append({
+                'Tier': cell['tier'], 'Direction': cell['direction'], 'Stat': cell['stat'],
+                'Confidence bin': f"{cell['confidence_min']:.0%}–{cell['confidence_max']:.0%}",
+                'Mean model confidence': f"{cell['mean_model_confidence']:.1%}",
+                'Historical hit rate': f"{cell['observed']:.1%}", 'Settled': cell['n'],
+                'Calibrated (smoothed)': f"{cell['smoothed']:.1%}" if verified(cell) else 'Small sample · raw only',
+                'Flag': 'Standard MORE below 50%' if standard_more_trap(cell) else
+                        'MORE confidence below 50%' if cell['direction'] == 'MORE' and cell['confidence_max'] <= .50 else '',
+            })
+    if rows:
+        st.dataframe(rows, hide_index=True, use_container_width=True)
+    else:
+        st.info('No matching cells in the saved audit.')
+    if view == 'Traps':
+        st.caption('Sharp opposition is flagged on picks with matching saved sportsbook evidence.')
 
 
 def ui_card(card, frozen, health, line_checks, injury_warning=""):
@@ -12617,7 +12661,7 @@ def render_app_pages():
         for cache_key in ('_ui_saved_quote_rows', '_ui_quote_revision', 'calculated_board',
                           '_prepared_full_backup', '_prepared_history_cache_backup', 'deep_history'):
             st.session_state.pop(cache_key, None)
-    pages = ['Plays', 'Combos', 'Results', 'Settings']
+    pages = ['Plays', 'Combos', 'Results', 'Winning Edges', 'Settings']
     for key in ('sports_lab_page_buttons', 'sports_lab_page'):
         if st.session_state.get(key) not in (None, *pages):
             st.session_state[key] = 'Settings' if st.session_state[key] == 'Compare' else 'Plays'
@@ -12641,6 +12685,9 @@ def render_app_pages():
     if isinstance(history_cache, dict) and len(history_cache) > 3:
         for history_key in list(history_cache)[:-3]:
             history_cache.pop(history_key, None)
+    if app_page == 'Winning Edges':
+        render_winning_edges()
+        return
     # A single placeholder clears the previous page before slow reads begin.
     # This runs at app scope; timed fragments never own or empty the page body.
     page_body=st.empty()
