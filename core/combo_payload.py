@@ -51,8 +51,12 @@ def goblin_combos(store, reference):
     output = []
     forecasts = read_many(store, 'forecast', (leg['forecast_id'] for _, pair in pairs for leg in pair['legs']))
     grades = read_many(store, 'grade', (leg['forecast_id'] for _, pair in pairs for leg in pair['legs']))
-    output.extend({**combo, 'kind': 'suggestion'} for combo in suggestions(store, reference, tier='goblin')
-                  if combo.get('tier_composition') == 'goblin')
+    output.extend(
+        {**combo, 'kind': 'suggestion', 'outcome': 'Pending',
+         'legs': [{**leg, 'outcome': 'PENDING'} for leg in combo['legs']]}
+        for combo in suggestions(store, reference, tier='goblin')
+        if combo.get('tier_composition') == 'goblin'
+    )
     for key, pair in pairs:
         legs = []
         for leg in pair['legs']:
