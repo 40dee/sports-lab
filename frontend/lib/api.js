@@ -1,51 +1,37 @@
 import 'server-only';
 
-async function requestApi(base, token, path, params = {}) {
-  const url = new URL(path, base);
-  url.search = new URLSearchParams(params).toString();
-  return fetch(url, {
-    headers: { Authorization: `Bearer ${token}` },
-    cache: 'no-store',
-    redirect: 'error',
-    signal: AbortSignal.timeout(12_000),
-  });
-}
-
 export async function readApi(path, params = {}) {
-  const base = process.env.SPORTS_API_URL;
-  const token = process.env.SPORTS_API_TOKEN;
+  const base = process.env.SPORTS_API_URL?.trim();
+  const token = process.env.SPORTS_API_TOKEN?.trim();
   if (!base || !token) {
     console.error('Sports API configuration missing', { hasUrl: !!base, hasToken: !!token });
     throw new Error('Sports API connection is not configured.');
   }
 
-  let status;
-  let phase = 'fetch';
   try {
-    const response = await requestApi(base, token, path, params);
-    status = response.status;
+    const url = new URL(path, base);
+    url.search = new URLSearchParams(params).toString();
+    const response = await fetch(url, {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: 'no-store',
+      redirect: 'error',
+      signal: AbortSignal.timeout(12_000),
+    });
     if (!response.ok) {
-      phase = 'http';
-      throw new Error(`Sports API returned HTTP ${status}.`);
+      const payload = await response.json().catch(() => null);
+      const code = payload?.error?.code;
+      const error = new Error(`Sports API returned HTTP ${response.status}.`);
+      error.status = response.status;
+      if (['no_snapshot', 'upstream_unavailable', 'timeout', 'unauthorized'].includes(code)) {
+        error.code = code;
+      }
+      throw error;
     }
-    phase = 'json';
     return await response.json();
   } catch (error) {
     console.error('Sports API request failed', {
-      path, phase, status, errorType: error.name,
-      tokenOuterWhitespace: token !== token.trim(),
-      tokenHasBearerPrefix: /^Bearer\s/i.test(token.trim()),
+      path, status: error.status, code: error.code, errorType: error.name,
     });
-
-    if (path === '/v1/plays') {
-      try {
-        const probe = await requestApi(base, token, '/v1/meta');
-        console.info('Sports API meta probe', { status: probe.status });
-        await probe.body?.cancel();
-      } catch (probeError) {
-        console.error('Sports API meta probe failed', { errorType: probeError.name });
-      }
-    }
     throw error;
   }
 }
