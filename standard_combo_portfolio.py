@@ -25,7 +25,11 @@ def legs_key(combo):
 
 
 def portfolio_id(combo):
-    signature = json.dumps(legs_key(combo), separators=(",", ":"))
+    legs = legs_key(combo)
+    if combo.get("tier_split"):
+        # Version new suggestions without replacing immutable, pre-ladder history.
+        legs = (combo["selection_revision"], legs)
+    signature = json.dumps(legs, separators=(",", ":"))
     return "std-diversified:" + combo["day"] + ":" + sha256(signature.encode()).hexdigest()
 
 
