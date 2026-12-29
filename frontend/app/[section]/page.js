@@ -82,11 +82,16 @@ export default async function Section({ params, searchParams }) {
       readApi(`/v1/${section}`, paging),
       section === 'results' ? readApi('/v1/results/summary') : null,
     ]);
-  } catch {
+  } catch (error) {
+    const waitingForBoard = error.status === 503 && error.code === 'no_snapshot';
     return (
       <>
         <h1>{sections[section]}</h1>
-        <p className="notice" role="status">This view couldn’t load. The API may be unavailable or the snapshot may have changed.</p>
+        <p className="notice" role="status">{
+          waitingForBoard
+            ? 'Waiting for today’s board to finish preparing.'
+            : 'This view couldn’t load. The API may be unavailable or the snapshot may have changed.'
+        }</p>
         <a href={`/${section}`}>Reload {sections[section]}</a>
       </>
     );
