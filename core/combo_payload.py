@@ -2,14 +2,13 @@
 
 
 from injury_news import card_news_key, live_status_for, read_live_posts
-from goblin_tracker import NAMESPACE, combo_outcome, playable_rows, snapshot, suggested_pairs
+from goblin_tracker import NAMESPACE, combo_outcome
 
 from core.combo_evidence import (
     combo_directional_grade, combo_live_check, combo_money_result, combo_selection_revision,
     combo_selection_valid,
 )
 from core.combos import combo_hit_rates
-from core.forecast_rows import research_rows
 from core.goblin import leg_outcome
 from core.slate import slate_day
 
@@ -22,10 +21,11 @@ def read_many(store, namespace, keys):
     return {key: store.get(namespace, key) for key in keys}
 
 
-def suggestions(store, reference):
+def suggestions(store, reference, *, tier=None):
     day = slate_day(reference)
-    saved = (store.get('combo_suggestions', day + ':standard:research')
-             or store.get('combo_suggestions', day + ':standard') or {})
+    key = day + (':' + tier if tier else '')
+    saved = (store.get('combo_suggestions', key + ':research')
+             or store.get('combo_suggestions', key) or {})
     sizes = saved.get('sizes') or {}
     keys = [key for size in range(2, 7) for key in sizes.get(str(size), ())]
     combos = read_many(store, 'combo', keys)
@@ -47,26 +47,12 @@ def suggestions(store, reference):
 
 
 def goblin_combos(store, reference):
-    day = slate_day(reference)
-    posts = read_live_posts(store)
-    eligible = [row for row in playable_rows(research_rows(store))
-                if live_status_for(posts, row['Player'], row['Start (UTC)'], reference) != 'OUT']
     pairs = sorted(store.items(NAMESPACE), key=lambda item: item[1]['created_at'], reverse=True)
     output = []
     forecasts = read_many(store, 'forecast', (leg['forecast_id'] for _, pair in pairs for leg in pair['legs']))
     grades = read_many(store, 'grade', (leg['forecast_id'] for _, pair in pairs for leg in pair['legs']))
-    for rows in suggested_pairs(eligible, reference, day):
-        option = snapshot(rows, reference, day)
-        # A suggestion does not yet have a saved creation time.
-        option.pop('created_at')
-        legs = [
-            {**leg, 'card': {'Player': row['Player'], 'Stat': row['Stat'], 'Line': row['Line'],
-                             'Line Type': row['Line type'], 'Start (UTC)': row['Start (UTC)']},
-             'direction': row['Pick'], 'projection': row['Projection'], 'outcome': 'PENDING'}
-            for leg, row in zip(option['legs'], rows)
-        ]
-        output.append({**option, 'combo_id': option['id'], 'kind': 'suggestion', 'legs': legs,
-                       'outcome': 'Pending'})
+    output.extend({**combo, 'kind': 'suggestion'} for combo in suggestions(store, reference, tier='goblin')
+                  if combo.get('tier_composition') == 'goblin')
     for key, pair in pairs:
         legs = []
         for leg in pair['legs']:
