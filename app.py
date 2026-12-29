@@ -11496,8 +11496,44 @@ def ui_pick_audit_badge(card, result, probability):
         f'<span class="sl-badge" style="color:#ff9c9c">{ui_text("⚠ " + label)}</span>' for label in traps)
 
 
+def render_edge_cell_cards(cells, *, featured=False):
+    from core.calibration_display import is_winner, standard_more_trap, verified
+
+    for offset in range(0, len(cells), 2):
+        columns = st.columns(2, gap='small')
+        for column, cell in zip(columns, cells[offset:offset + 2]):
+            side = cell['direction']
+            arrow = '↑' if side == 'MORE' else '↓'
+            title = ui_text(f"{cell['tier']} · {cell['stat']}")
+            confidence_bin = f"{cell['confidence_min']:.0%}–{cell['confidence_max']:.0%}"
+            if verified(cell):
+                calibration = f"Calibrated (smoothed) {cell['smoothed']:.1%}"
+                if featured:
+                    calibration += ' · Winner' if is_winner(cell) else ' · Below winner threshold'
+            else:
+                calibration = 'Small sample · raw only'
+            flag = ''
+            if standard_more_trap(cell):
+                flag = '<span class="sl-badge">⚠ Standard MORE below 50%</span>'
+            elif side == 'MORE' and cell['confidence_max'] <= .50:
+                flag = '<span class="sl-badge">⚠ MORE confidence below 50%</span>'
+            column.markdown(
+                f'<div class="sl-card sl-compact"><div class="sl-person">'
+                f'<div class="sl-player-info"><h3>{title}</h3>'
+                f'<div class="sl-muted">Confidence bin {confidence_bin}</div></div></div>'
+                f'<div class="sl-pickline"><div class="sl-side {side.lower()}">{arrow} {side}</div>'
+                f'<div class="sl-proj"><small>Model confidence (mean)</small>'
+                f'<b>{cell["mean_model_confidence"]:.1%}</b></div>'
+                f'<div class="sl-proj"><small>Historical hit rate</small>'
+                f'<b>{cell["observed"]:.1%}</b></div></div>'
+                f'<span class="sl-badge">{calibration}</span>'
+                f'<span class="sl-badge">n={cell["n"]:,} settled</span>{flag}</div>',
+                unsafe_allow_html=True,
+            )
+
+
 def render_winning_edges():
-    from core.calibration_display import edge_groups, is_winner, load_crosstab, standard_more_trap, verified
+    from core.calibration_display import edge_groups, is_winner, load_crosstab, verified
 
     st.subheader('Winning Edges')
     try:
@@ -11513,13 +11549,7 @@ def render_winning_edges():
             if not cells:
                 st.caption('No settled sample.')
                 continue
-            st.dataframe([{
-                'Confidence bin': f"{cell['confidence_min']:.0%}–{cell['confidence_max']:.0%}",
-                'Historical hit rate': f"{cell['observed']:.1%}",
-                'Settled': cell['n'],
-                'Calibrated (smoothed)': f"{cell['smoothed']:.1%}" if verified(cell) else 'Small sample · raw only',
-                'Status': 'Winner' if is_winner(cell) else 'Below winner threshold' if verified(cell) else 'Small sample',
-            } for cell in cells], hide_index=True, use_container_width=True)
+            render_edge_cell_cards(cells, featured=True)
         for tier, direction in (('Standard', 'LESS'), ('Goblin', 'MORE')):
             st.markdown(f'**{tier} MC V1 60%+ {direction}**')
             cohort = next((row for row in report.get('model_cohorts', ())
@@ -11539,17 +11569,9 @@ def render_winning_edges():
         else:
             show = 0 < cell['n'] < 100
         if show:
-            rows.append({
-                'Tier': cell['tier'], 'Direction': cell['direction'], 'Stat': cell['stat'],
-                'Confidence bin': f"{cell['confidence_min']:.0%}–{cell['confidence_max']:.0%}",
-                'Mean model confidence': f"{cell['mean_model_confidence']:.1%}",
-                'Historical hit rate': f"{cell['observed']:.1%}", 'Settled': cell['n'],
-                'Calibrated (smoothed)': f"{cell['smoothed']:.1%}" if verified(cell) else 'Small sample · raw only',
-                'Flag': 'Standard MORE below 50%' if standard_more_trap(cell) else
-                        'MORE confidence below 50%' if cell['direction'] == 'MORE' and cell['confidence_max'] <= .50 else '',
-            })
+            rows.append(cell)
     if rows:
-        st.dataframe(rows, hide_index=True, use_container_width=True)
+        render_edge_cell_cards(rows)
     else:
         st.info('No matching cells in the saved audit.')
     if view == 'Traps':
@@ -12135,14 +12157,8 @@ def ui_board(page, *, moved_lines=False):
     rows = st.session_state.get('v4_rows', [])
     reference = combo_clock()
     from injury_news import card_news_key
-    winning_edges = page == 'Winning Edges'
-    plays_layout = page == 'Plays' or winning_edges
-    board_page = 'Plays' if winning_edges else page
-    key_prefix = 'edges' if winning_edges else 'plays'
     forecasts, health, coverage, blocked_news, warnings = board_sources(
-        rows, workflow_store, reference,
-        lambda: (st.session_state.get('edges_clean_stat') == 'Fantasy' if winning_edges
-                 else page == 'Plays' and is_fantasy_plays_view()),
+        rows, workflow_store, reference, lambda: page == 'Plays' and is_fantasy_plays_view(),
         forecast_index=forecast_index, saved_forecast_records=saved_forecast_records,
         fantasy_plays_index=fantasy_plays_index, slate_day=slate_day,
         board_live_injuries=board_live_injuries, saved_prediction=saved_prediction,
@@ -12165,15 +12181,14 @@ def ui_board(page, *, moved_lines=False):
             st.warning(warning)
         ui_detail(selected, forecasts)
         return
-    if not winning_edges:
-        st.subheader('Your NBA plays')
-    view = 'Top plays' if winning_edges else 'All props'
+    st.subheader('Your NBA plays')
+    view='All props'
     market_filter='All'
     sharp_sort='Model score'
     if page=='Plays':
         board_choice=st.segmented_control('Board',['Model picks','All props'],default='Model picks',key='plays_clean_board',width='stretch') or 'Model picks'
         view='Top plays' if board_choice=='Model picks' else 'All props'
-    stat_choice=st.segmented_control('Stat',['All','PTS','REB','AST','PRA','3PM','Fantasy'],default='All',key=key_prefix+'_clean_stat',width='stretch') or 'All'
+    stat_choice=st.segmented_control('Stat',['All','PTS','REB','AST','PRA','3PM','Fantasy'],default='All',key='plays_clean_stat',width='stretch') or 'All'
     stat={'PTS':'Points','REB':'Rebounds','AST':'Assists','Fantasy':'Fantasy Score'}.get(stat_choice,stat_choice)
     kind='Fantasy' if stat=='Fantasy Score' else 'All'
     confidence_filter=direction_filter='All'
@@ -12181,27 +12196,27 @@ def ui_board(page, *, moved_lines=False):
     game_window='All upcoming'
     compact_lines=False
     search=''
-    if plays_layout:
-        tier=st.segmented_control('Line type',['Standard','Goblin'],default='Standard',key=key_prefix+'_clean_tier',width='stretch') or 'Standard'
-        direction_filter=st.segmented_control('Direction',['All','MORE','LESS'],default='All',key=key_prefix+'_direction_filter_v3',width='stretch') or 'All'
+    if page=='Plays':
+        tier=st.segmented_control('Line type',['Standard','Goblin'],default='Standard',key='plays_clean_tier',width='stretch') or 'Standard'
+        direction_filter=st.segmented_control('Direction',['All','MORE','LESS'],default='All',key='plays_direction_filter_v3',width='stretch') or 'All'
         with st.expander('Filters'):
-            if st.session_state.get(key_prefix+'_clean_market') == 'Moved-Line +EV':
-                st.session_state.pop(key_prefix+'_clean_market')
+            if st.session_state.get('plays_clean_market') == 'Moved-Line +EV':
+                st.session_state.pop('plays_clean_market')
             market_choice = st.segmented_control(
                 'Market', ['All', 'Sharp aligned', 'Sharp 54%+'],
-                default='All', key=key_prefix+'_clean_market', width='stretch',
+                default='All', key='plays_clean_market', width='stretch',
             ) or 'All'
             market_filter = {'All': 'All', 'Sharp aligned': '✓ Sharp aligned (53.5%+)',
                              'Sharp 54%+': '🔥 Sharp +EV (54%+)'}[market_choice]
-            search=st.text_input('Find player',placeholder='Search by name…',key=key_prefix+'_clean_search')
-            compact_lines=st.checkbox('Group alternate lines',value=False,key=key_prefix+'_clean_group')
+            search=st.text_input('Find player',placeholder='Search by name…',key='plays_clean_search')
+            compact_lines=st.checkbox('Group alternate lines',value=False,key='plays_clean_group')
             st.caption('Sharp filters use saved no-vig sportsbook probabilities, not entry payout EV.')
     else:
         tier=st.selectbox('Line type',['All','Standard','Goblin','Demon','Unverified'],key='saved_clean_tier')
     auto=workflow_store.get('automation',slate_day()) or {}
     if auto.get('feed_partial') or auto.get('fantasy_partial'):st.caption('Partial feed · Missing provider pages are excluded.')
     records = board_market_records(
-        rows, blocked_news, board_page, kind, stat, platform, search, game_window,
+        rows, blocked_news, page, kind, stat, platform, search, game_window,
         utc_timestamp=utc_timestamp, market_columns=market_columns, today_pregame=today_pregame,
         fantasy_weights=fantasy_weights, ui_name=ui_name, market_signature=market_signature,
     )
@@ -12216,26 +12231,8 @@ def ui_board(page, *, moved_lines=False):
         records, forecasts, tier, direction_filter, confidence_filter,
         saved_prediction=saved_prediction, fantasy_weights=fantasy_weights, market_columns=market_columns,
     )
-    if winning_edges:
-        from core.calibration_display import is_winner, load_crosstab, matching_cell
-        from probability_calibration import display_probability
-
-        try:
-            cutoff = load_crosstab()['through_date_pacific']
-            winners = []
-            for card in records:
-                result = (saved_prediction(forecasts, card) or {}).get('result') or {}
-                if (pick_is_selectable(card, result) and
-                        is_winner(matching_cell(card, result.get('direction'), display_probability(result)))):
-                    winners.append(card)
-            records = winners
-        except (OSError, ValueError, KeyError):
-            st.info('Saved calibration audit unavailable.')
-            return
-        st.caption(f"Winning audit cells through {cutoff} · 100 settled minimum")
-
     sharp_infos={}
-    if page in ('Plays', 'Winning Edges') and (market_filter!='All' or sharp_sort=='Highest sharp %'):
+    if page=='Plays' and (market_filter!='All' or sharp_sort=='Highest sharp %'):
         records, sharp_infos = board_sharp_records(
             rows, ui_saved_quote_rows(), records, forecasts, market_filter,
             engine_team_key=engine_team_key, identity=identity, consensus_edge_info=consensus_edge_info,
@@ -12257,7 +12254,7 @@ def ui_board(page, *, moved_lines=False):
     else:
         records.sort(key=lambda c: (str(c['Player']), ui_stat(c), float(c['Line'])))
     records, hidden = board_ordered_records(
-        records, forecasts, board_page, view, compact_lines, sharp_infos, sharp_sort,
+        records, forecasts, page, view, compact_lines, sharp_infos, sharp_sort,
         identity=identity, pick_is_selectable=pick_is_selectable, utc_timestamp=utc_timestamp,
         ui_stat=ui_stat, earliest_game_first=earliest_game_first, consensus_sort_records=consensus_sort_records,
     )
@@ -12267,17 +12264,14 @@ def ui_board(page, *, moved_lines=False):
             'Turn off grouping to see all lines; saved picks and grading are unchanged.'
         )
     if not records:
-        if winning_edges:
-            st.info('No upcoming picks match a Winning Edges cell and these filters.')
-            return
         st.info("No matching upcoming picks for today (Pacific time). Try All props or clear filters. The app will not substitute tomorrow's games. Imports and calculation are under Settings.")
         return
     page_key = (page, slate_day(reference), view, market_filter, stat, tier, direction_filter)
-    visible = plays_page(records, page_key, per_page=50 if plays_layout else 24)
+    visible = plays_page(records, page_key, per_page=50 if page == 'Plays' else 24)
     if view != 'Top plays':
         line_checks = dict(workflow_store.items('odds_refresh'))
     # Standard cards may also show a saved moved-line badge.
-    if plays_layout:
+    if page == 'Plays':
         ui_saved_quote_rows()
     for offset in range(0, len(visible), 2):
         card_columns = st.columns(2, gap='small')
@@ -12714,17 +12708,7 @@ def render_app_pages():
         for history_key in list(history_cache)[:-3]:
             history_cache.pop(history_key, None)
     if app_page == 'Winning Edges':
-        edge_view = st.segmented_control('Winning Edges view', ['Picks', 'Audit'],
-                                         default='Picks', key='winning_edges_view') or 'Picks'
-        if edge_view == 'Audit':
-            render_winning_edges()
-        else:
-            render_saved_workspace(controls=False)
-            allowed, note = combo_board_ready(workflow.store)
-            if allowed:
-                ui_board('Winning Edges')
-            else:
-                st.info('Winning Edges picks are waiting for the saved board. ' + note)
+        render_winning_edges()
         return
     # A single placeholder clears the previous page before slow reads begin.
     # This runs at app scope; timed fragments never own or empty the page body.
