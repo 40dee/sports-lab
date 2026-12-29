@@ -11506,12 +11506,14 @@ def render_edge_cell_cards(cells, *, featured=False):
             arrow = '↑' if side == 'MORE' else '↓'
             title = ui_text(f"{cell['tier']} · {cell['stat']}")
             confidence_bin = f"{cell['confidence_min']:.0%}–{cell['confidence_max']:.0%}"
+            smoothed = '—'
+            status = 'Small sample · raw only'
             if verified(cell):
-                calibration = f"Calibrated (smoothed) {cell['smoothed']:.1%}"
+                smoothed = f"{cell['smoothed']:.1%}"
+                status = ''
                 if featured:
-                    calibration += ' · Winner' if is_winner(cell) else ' · Below winner threshold'
-            else:
-                calibration = 'Small sample · raw only'
+                    status = 'Winner' if is_winner(cell) else 'Below winner threshold'
+            status_badge = f'<span class="sl-badge">{status}</span>' if status else ''
             flag = ''
             if standard_more_trap(cell):
                 flag = '<span class="sl-badge">⚠ Standard MORE below 50%</span>'
@@ -11520,20 +11522,19 @@ def render_edge_cell_cards(cells, *, featured=False):
             column.markdown(
                 f'<div class="sl-card sl-compact"><div class="sl-person">'
                 f'<div class="sl-player-info"><h3>{title}</h3>'
-                f'<div class="sl-muted">Confidence bin {confidence_bin}</div></div></div>'
-                f'<div class="sl-pickline"><div class="sl-side {side.lower()}">{arrow} {side}</div>'
-                f'<div class="sl-proj"><small>Model confidence (mean)</small>'
-                f'<b>{cell["mean_model_confidence"]:.1%}</b></div>'
-                f'<div class="sl-proj"><small>Historical hit rate</small>'
-                f'<b>{cell["observed"]:.1%}</b></div></div>'
-                f'<span class="sl-badge">{calibration}</span>'
-                f'<span class="sl-badge">n={cell["n"]:,} settled</span>{flag}</div>',
+                f'<div class="sl-muted">Bin {confidence_bin} · Mean model {cell["mean_model_confidence"]:.1%}</div>'
+                f'</div><div class="sl-side {side.lower()}">{arrow} {side}</div></div>'
+                f'<div class="sl-pickline">'
+                f'<div class="sl-proj"><small>Observed</small><b>{cell["observed"]:.1%}</b></div>'
+                f'<div class="sl-proj"><small>Smoothed</small><b>{smoothed}</b></div>'
+                f'<div class="sl-proj"><small>Settled (n)</small><b>{cell["n"]:,}</b></div></div>'
+                f'{status_badge}{flag}</div>',
                 unsafe_allow_html=True,
             )
 
 
 def render_winning_edges():
-    from core.calibration_display import edge_groups, is_winner, load_crosstab, verified
+    from core.calibration_display import is_winner, load_crosstab
 
     st.subheader('Winning Edges')
     try:
@@ -11542,7 +11543,23 @@ def render_winning_edges():
         st.info('Saved calibration audit unavailable.')
         return
     st.caption(f"As of {report['through_date_pacific']} · Standard ≥53%, Goblin ≥65% · 100 settled minimum")
-    view = st.radio('Audit cells', ['Winners', 'Featured cohorts', 'Traps', 'Small samples'], horizontal=True)
+    with st.expander('Audit diagnostics', expanded=False):
+        view = st.selectbox('Diagnostic view', ['Featured cohorts', 'Traps', 'Small samples'],
+                            index=None, placeholder='Choose a diagnostic')
+        if view:
+            render_edge_diagnostics(report, view)
+
+    st.markdown('**Winners**')
+    winners = [cell for cell in report['cells'] if is_winner(cell)]
+    if winners:
+        render_edge_cell_cards(winners)
+    else:
+        st.info('No winners in the saved audit.')
+
+
+def render_edge_diagnostics(report, view):
+    from core.calibration_display import edge_groups, verified
+
     if view == 'Featured cohorts':
         for label, cells in edge_groups(report):
             st.markdown(f'**{label}**')
@@ -11561,9 +11578,7 @@ def render_winning_edges():
         return
     rows = []
     for cell in report['cells']:
-        if view == 'Winners':
-            show = is_winner(cell)
-        elif view == 'Traps':
+        if view == 'Traps':
             show = verified(cell) and (cell['observed'] < .50 or
                                        (cell['direction'] == 'MORE' and cell['confidence_max'] <= .50))
         else:
