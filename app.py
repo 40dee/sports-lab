@@ -12167,13 +12167,13 @@ def board_live_injuries(rows, posts, reference):
     return shared(rows, posts, reference)
 
 
-def ui_board(page, *, moved_lines=False):
+def ui_board(page, *, moved_lines=False, winning_edges=False):
     # Browsing renders saved forecasts only; worker controls live in Settings.
     rows = st.session_state.get('v4_rows', [])
     reference = combo_clock()
     from injury_news import card_news_key
     forecasts, health, coverage, blocked_news, warnings = board_sources(
-        rows, workflow_store, reference, lambda: page == 'Plays' and is_fantasy_plays_view(),
+        rows, workflow_store, reference, lambda: winning_edges or (page == 'Plays' and is_fantasy_plays_view()),
         forecast_index=forecast_index, saved_forecast_records=saved_forecast_records,
         fantasy_plays_index=fantasy_plays_index, slate_day=slate_day,
         board_live_injuries=board_live_injuries, saved_prediction=saved_prediction,
@@ -12196,14 +12196,15 @@ def ui_board(page, *, moved_lines=False):
             st.warning(warning)
         ui_detail(selected, forecasts)
         return
-    st.subheader('Your NBA plays')
-    view='All props'
+    if not winning_edges:
+        st.subheader('Your NBA plays')
+    view = 'Top plays' if winning_edges else 'All props'
     market_filter='All'
     sharp_sort='Model score'
-    if page=='Plays':
+    if page == 'Plays' and not winning_edges:
         board_choice=st.segmented_control('Board',['Model picks','All props'],default='Model picks',key='plays_clean_board',width='stretch') or 'Model picks'
         view='Top plays' if board_choice=='Model picks' else 'All props'
-    stat_choice=st.segmented_control('Stat',['All','PTS','REB','AST','PRA','3PM','Fantasy'],default='All',key='plays_clean_stat',width='stretch') or 'All'
+    stat_choice='All' if winning_edges else st.segmented_control('Stat',['All','PTS','REB','AST','PRA','3PM','Fantasy'],default='All',key='plays_clean_stat',width='stretch') or 'All'
     stat={'PTS':'Points','REB':'Rebounds','AST':'Assists','Fantasy':'Fantasy Score'}.get(stat_choice,stat_choice)
     kind='Fantasy' if stat=='Fantasy Score' else 'All'
     confidence_filter=direction_filter='All'
@@ -12211,7 +12212,9 @@ def ui_board(page, *, moved_lines=False):
     game_window='All upcoming'
     compact_lines=False
     search=''
-    if page=='Plays':
+    if winning_edges:
+        tier = 'All'
+    elif page=='Plays':
         tier=st.segmented_control('Line type',['Standard','Goblin'],default='Standard',key='plays_clean_tier',width='stretch') or 'Standard'
         direction_filter=st.segmented_control('Direction',['All','MORE','LESS'],default='All',key='plays_direction_filter_v3',width='stretch') or 'All'
         with st.expander('Filters'):
@@ -12246,6 +12249,25 @@ def ui_board(page, *, moved_lines=False):
         records, forecasts, tier, direction_filter, confidence_filter,
         saved_prediction=saved_prediction, fantasy_weights=fantasy_weights, market_columns=market_columns,
     )
+    if winning_edges:
+        from core.calibration_display import is_winner, load_crosstab, matching_cell
+        from probability_calibration import display_probability
+
+        try:
+            load_crosstab()
+        except (OSError, ValueError, KeyError):
+            st.info('Saved calibration audit unavailable.')
+            return
+        winners = []
+        for card in records:
+            result = (saved_prediction(forecasts, card) or {}).get('result') or {}
+            direction = str(result.get('direction') or '').upper()
+            if pick_is_selectable(card, result) and is_winner(
+                matching_cell(card, direction, display_probability(result))
+            ):
+                winners.append(card)
+        records = winners
+
     sharp_infos={}
     if page=='Plays' and (market_filter!='All' or sharp_sort=='Highest sharp %'):
         records, sharp_infos = board_sharp_records(
@@ -12279,9 +12301,12 @@ def ui_board(page, *, moved_lines=False):
             'Turn off grouping to see all lines; saved picks and grading are unchanged.'
         )
     if not records:
+        if winning_edges:
+            st.info('No winning-edge plays on the current board')
+            return
         st.info("No matching upcoming picks for today (Pacific time). Try All props or clear filters. The app will not substitute tomorrow's games. Imports and calculation are under Settings.")
         return
-    page_key = (page, slate_day(reference), view, market_filter, stat, tier, direction_filter)
+    page_key = ('Winning Edges' if winning_edges else page, slate_day(reference), view, market_filter, stat, tier, direction_filter)
     visible = plays_page(records, page_key, per_page=50 if page == 'Plays' else 24)
     if view != 'Top plays':
         line_checks = dict(workflow_store.items('odds_refresh'))
@@ -12723,7 +12748,14 @@ def render_app_pages():
         for history_key in list(history_cache)[:-3]:
             history_cache.pop(history_key, None)
     if app_page == 'Winning Edges':
-        render_winning_edges()
+        view = st.segmented_control('Winning Edges view', ['Picks', 'Audit'],
+                                    default='Picks', key='winning_edges_view') or 'Picks'
+        if view == 'Audit':
+            st.session_state.pop('selected_prop_card', None)
+            render_winning_edges()
+        else:
+            render_saved_workspace(controls=False)
+            ui_board('Plays', winning_edges=True)
         return
     # A single placeholder clears the previous page before slow reads begin.
     # This runs at app scope; timed fragments never own or empty the page body.
