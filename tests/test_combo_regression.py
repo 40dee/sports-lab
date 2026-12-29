@@ -1,5 +1,6 @@
 import ast
 import copy
+from functools import partial
 import hashlib
 import json
 import math
@@ -26,7 +27,17 @@ names.update(n.name for n in tree.body if isinstance(n,ast.FunctionDef) and
 env=dict(globals(),SLATE_TIMEZONE='America/Los_Angeles',COMBO_POLICIES=('balanced-v1','diverse-v1'),now=lambda:REF)
 env.update(market_columns=lambda c:c.get('Stat Key'),fantasy_weights=lambda c: {'PTS':1.0} if 'fantasy' in c.get('Stat','').lower() else None)
 exec(compile(ast.Module(body=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name in names],type_ignores=[]),str(SOURCE),'exec'),env)
+# These fixtures exercise the archived v3 contract and its original 50–60% legs.
+ladder_env = env.copy()
+exec(compile(ast.Module(body=[n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names],
+                        type_ignores=[]), str(SOURCE), 'exec'), ladder_env)
+for name in ('combo_edge_evidence', 'combo_pool', 'combo_candidates', 'combo_snapshot',
+             'combo_inputs_version', 'combo_save_standard_suggestions', 'combo_research_suggestions',
+             'combo_live_check', 'update_combos'):
+    env[name] = partial(env[name], ladder=False)
+
 REF='2026-11-09T18:00:00Z'
+ladder_env['now'] = lambda: REF
 
 class Memory:
  def __init__(self):self.records={}

@@ -66,40 +66,15 @@ class TestGoblinTracker(unittest.TestCase):
         self.assertEqual(suggestions, [[first, second], [same_game, second]])
         self.assertEqual(suggestions, suggested_pairs(reversed(rows), self.now, self.day))
 
-    def test_combo_view_suggests_and_saves_a_pair_without_manual_pick_selection(self):
-        from unittest.mock import patch
-
-        import goblin_tracker
-        import pandas as pd
+    def test_goblin_history_does_not_offer_legacy_pair_generation(self):
         from streamlit.testing.v1 import AppTest
-        from test_combo_regression import populated
 
-        current = pd.Timestamp.now(tz='UTC')
-        day = current.tz_convert('America/Los_Angeles').date()
-        tipoff = min(current + pd.Timedelta(hours=1),
-                     (pd.Timestamp(day, tz='America/Los_Angeles') + pd.DateOffset(days=1)
-                      - pd.Timedelta(microseconds=1)).tz_convert('UTC'))
-        store = populated(2)
-        for key, frozen in store.items('forecast'):
-            frozen['created_at'] = (current - pd.Timedelta(minutes=1)).isoformat()
-            frozen['card'].update({
-                'Line Type': 'Goblin', 'Available Sides': ['MORE'],
-                'Stat': 'Fantasy Score', 'Start (UTC)': tipoff.isoformat(),
-            })
-            store.put('forecast', key, frozen)
         app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / 'app.py'), default_timeout=60).run()
-        app.session_state['_sports_lab_offline_records_v1'].update(store.records)
         app.button_group(key='sports_lab_page_buttons').set_value('Combos').run()
-        # Simulate a worker still holding the old module on the first rerun.
-        with patch.object(goblin_tracker, 'suggested_pairs'):
-            del goblin_tracker.suggested_pairs
-            app.button_group(key='combo_mode').set_value('Goblin Combos').run()
+        app.button_group(key='combo_mode').set_value('Goblin Combos').run()
         self.assertFalse(app.exception, list(app.exception))
-        save = next(button for button in app.button if button.label == 'Save paper pair')
-        self.assertTrue(any('Option 1' in item.value for item in app.markdown))
-        save.click().run()
-        self.assertFalse(app.exception, list(app.exception))
-        self.assertEqual(app.dataframe[-1].value.iloc[0]['Result'], 'Pending')
+        self.assertTrue(any('Current winning-edge combos are in Suggestions' in row.value for row in app.caption))
+        self.assertFalse(any(button.label == 'Save paper pair' for button in app.button))
 
     def test_saved_pair_grade_renders_in_combos(self):
         from streamlit.testing.v1 import AppTest

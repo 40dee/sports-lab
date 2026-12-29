@@ -120,8 +120,18 @@ def main():
     args = parser.parse_args()
     goldens = build_goldens()
     artifacts = [(FIXTURES / 'goldens.json', goldens)]
-    artifacts.extend((SCHEMAS / f'{name}.schema.json', schema_for(name, value))
-                     for name, value in goldens.items())
+    stable_combo_schemas = {'combos.suggestions', 'combos.goblin', 'combos.leg'}
+    for name, value in goldens.items():
+        path = SCHEMAS / f'{name}.schema.json'
+        if name in stable_combo_schemas and path.exists():
+            # An empty slate changes the examples without narrowing the v1.3 contract.
+            from jsonschema import Draft202012Validator
+
+            validator = Draft202012Validator(json.loads(path.read_text()))
+            for record in value:
+                validator.validate(record)
+        else:
+            artifacts.append((path, schema_for(name, value)))
     for path, payload in artifacts:
         contents = json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False, allow_nan=False) + '\n'
         if args.check:
