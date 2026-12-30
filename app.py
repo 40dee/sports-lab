@@ -12250,6 +12250,79 @@ def board_live_injuries(rows, posts, reference):
     return shared(rows, posts, reference)
 
 
+def render_play_cards(records, forecasts, health, line_checks, warnings):
+    from injury_news import card_news_key
+
+    for offset in range(0, len(records), 2):
+        columns = st.columns(2, gap='small')
+        for column, card in zip(columns, records[offset:offset + 2]):
+            with column:
+                frozen = saved_prediction(forecasts, card)
+                ui_card(card, frozen, health, line_checks, warnings.get(card_news_key(card), ''))
+
+
+def render_winning_edge_picks(report, records, matches, forecasts, health, line_checks, warnings, reference):
+    from core.calibration_display import is_winner
+    from probability_calibration import display_probability
+
+    st.caption(f"Saved audit through {report['through_date_pacific']}")
+    tiers = {matches[id(card)]['tier'] for card in records}
+    if tiers == {'Goblin'}:
+        st.info("No Standard winning-edge plays on today's board — showing Goblin only")
+    if not records:
+        st.info('No winning-edge plays on the current board')
+
+    by_cell = {}
+    for card in records:
+        by_cell.setdefault(id(matches[id(card)]), []).append(card)
+
+    def show_players(players, key):
+        if not players:
+            st.caption('0 qualifying plays today')
+            return
+        visible = plays_page(players, ('Winning Edges', slate_day(reference), key), per_page=50)
+        render_play_cards(visible, forecasts, health, line_checks, warnings)
+
+    for tier in ('Standard', 'Goblin'):
+        st.subheader(tier)
+        for cell in report['cells']:
+            if cell['tier'] != tier or not is_winner(cell):
+                continue
+            band = f"{cell['confidence_min']:.0%}–{cell['confidence_max']:.0%}"
+            st.markdown(f"**{cell['stat']} {cell['direction']} · {band} model confidence**")
+            st.caption(f"Observed {cell['observed']:.1%} · Smoothed {cell['smoothed']:.1%} · n={cell['n']:,}")
+            show_players(by_cell.get(id(cell), []),
+                         (tier, cell['stat'], cell['direction'], cell['confidence_min']))
+
+        direction = 'LESS' if tier == 'Standard' else 'MORE'
+        st.markdown(f'**MC V1 60%+ {direction}**')
+        cohort = next((row for row in report.get('model_cohorts', ())
+                       if (row['tier'], row['direction'], row['bucket']) ==
+                       (tier, direction, 'MC V1 60%+')), None)
+        players = []
+        if cohort:
+            n, smoothed = cohort['settled'], cohort.get('smoothed')
+            rate = f'{smoothed:.1%}' if smoothed is not None else 'unavailable'
+            st.caption(f"Observed {cohort['hit_rate']:.1%} · Smoothed {rate} · n={n:,}")
+            if is_winner({'tier': tier, 'n': n, 'smoothed': smoothed}):
+                for card in records:
+                    cell = matches[id(card)]
+                    result = (saved_prediction(forecasts, card) or {}).get('result') or {}
+                    if ((cell['tier'], cell['direction']) == (tier, direction)
+                            and result.get('forecast_model') == 'player-game-mc-v1'
+                            and (display_probability(result) or 0) >= .60):
+                        players.append(card)
+            else:
+                st.caption('Model-specific cohort has not met the verified winning threshold.')
+        else:
+            st.caption('Model-specific audit evidence unavailable.')
+        if players:
+            for card in players:
+                st.text(f"{card['Player']} · {card['Stat']} · {direction} {card['Line']}")
+        else:
+            st.caption('0 qualifying plays today')
+
+
 def ui_board(page, *, moved_lines=False, winning_edges=False):
     # Browsing renders saved forecasts only; worker controls live in Settings.
     rows = st.session_state.get('v4_rows', [])
@@ -12337,17 +12410,18 @@ def ui_board(page, *, moved_lines=False, winning_edges=False):
         from probability_calibration import display_probability
 
         try:
-            load_crosstab()
+            report = load_crosstab()
         except (OSError, ValueError, KeyError):
             st.info('Saved calibration audit unavailable.')
             return
+        matches = {}
         winners = []
         for card in records:
             result = (saved_prediction(forecasts, card) or {}).get('result') or {}
             direction = str(result.get('direction') or '').upper()
-            if pick_is_selectable(card, result) and is_winner(
-                matching_cell(card, direction, display_probability(result))
-            ):
+            cell = matching_cell(card, direction, display_probability(result))
+            if pick_is_selectable(card, result) and is_winner(cell):
+                matches[id(card)] = cell
                 winners.append(card)
         records = winners
 
@@ -12383,25 +12457,22 @@ def ui_board(page, *, moved_lines=False, winning_edges=False):
             f'{hidden} alternate threshold(s) hidden from display only. '
             'Turn off grouping to see all lines; saved picks and grading are unchanged.'
         )
+    if winning_edges:
+        if records:
+            ui_saved_quote_rows()
+        render_winning_edge_picks(report, records, matches, forecasts, health, line_checks, warnings, reference)
+        return
     if not records:
-        if winning_edges:
-            st.info('No winning-edge plays on the current board')
-            return
         st.info("No matching upcoming picks for today (Pacific time). Try All props or clear filters. The app will not substitute tomorrow's games. Imports and calculation are under Settings.")
         return
-    page_key = ('Winning Edges' if winning_edges else page, slate_day(reference), view, market_filter, stat, tier, direction_filter)
+    page_key = (page, slate_day(reference), view, market_filter, stat, tier, direction_filter)
     visible = plays_page(records, page_key, per_page=50 if page == 'Plays' else 24)
     if view != 'Top plays':
         line_checks = dict(workflow_store.items('odds_refresh'))
     # Standard cards may also show a saved moved-line badge.
     if page == 'Plays':
         ui_saved_quote_rows()
-    for offset in range(0, len(visible), 2):
-        card_columns = st.columns(2, gap='small')
-        for column, card in zip(card_columns, visible[offset:offset + 2]):
-            with column:
-                frozen = saved_prediction(forecasts,card)
-                ui_card(card, frozen, health, line_checks, warnings.get(card_news_key(card), ''))
+    render_play_cards(visible, forecasts, health, line_checks, warnings)
 
 
 # ---------------- APP HEADER ----------------
