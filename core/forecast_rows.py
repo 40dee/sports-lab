@@ -149,10 +149,13 @@ def unique_forecasts(records, across_platforms=False, *, signature_for=market_si
 def research_rows(store, columns=market_columns, across_platforms=False, *,
                   deduplicate=unique_forecasts):
     rows = []
-    grades = dict(store.items("grade"))
-
-    reader=getattr(store,"research_forecast_items",None)
-    records=reader() if callable(reader) else _forecast_rows(store)
+    paired_reader = getattr(store, "research_forecasts_with_grades", None)
+    if callable(paired_reader):
+        records, grades = paired_reader()
+    else:
+        grades = dict(store.items("grade"))
+        reader = getattr(store, "research_forecast_items", None)
+        records = reader() if callable(reader) else _forecast_rows(store)
     for key, frozen in deduplicate(records, across_platforms=across_platforms):
         grade = grades.get(key)
         card = frozen["card"]
