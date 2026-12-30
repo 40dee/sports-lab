@@ -94,6 +94,32 @@ class TursoReader:
             "json_remove(payload,'$.snapshot','$.result.roster','$.result.game_context')",
             'forecast')]
 
+    def research_forecasts_with_grades(self):
+        """Page forecasts first, then look up only the grades for that page."""
+        records = []
+        grades = {}
+        cursor = ''
+        while True:
+            rows = self._select(
+                """WITH page AS MATERIALIZED (
+                       SELECT key,payload FROM sports_records
+                       WHERE namespace='forecast' AND key>? ORDER BY key LIMIT 200
+                   )
+                   SELECT page.key,
+                          json_remove(page.payload,'$.snapshot','$.result.roster','$.result.game_context'),
+                          grade.payload
+                   FROM page LEFT JOIN sports_records AS grade
+                     ON grade.namespace='grade' AND grade.key=page.key
+                   ORDER BY page.key""",
+                (cursor,), operation='research forecast and grade page')
+            for key, forecast, grade in rows:
+                records.append((key, json.loads(forecast)))
+                if grade is not None:
+                    grades[key] = json.loads(grade)
+            if len(rows) < 200:
+                return records, grades
+            cursor = rows[-1][0]
+
     def versions(self, *namespaces):
         return tuple((namespace, key, updated) for namespace in namespaces
                      for key, updated in self._pages('updated', namespace))
