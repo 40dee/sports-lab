@@ -240,6 +240,13 @@ if __name__ == '__main__':
     assert len(response.json()['data']['rows']) == 25
     assert api.get('/v1/results/summary' + query).status_code == 200
     assert store.data_pages == 37  # The summary shares the compact cached snapshot.
+    # Linux ru_maxrss can inherit the pytest parent's pre-exec high-water mark.
+    status = Path('/proc/self/status')
+    if status.exists():
+        peak_kib = int(next(line.split()[1] for line in status.read_text().splitlines()
+                            if line.startswith('VmHWM:')))
+    else:
+        peak_kib = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     print(json.dumps({'scope': scope, 'cold_seconds': round(elapsed, 3),
-                      'peak_mib': round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 1),
+                      'peak_mib': round(peak_kib / 1024, 1),
                       'rows': response.json()['page']['total']}))
