@@ -11,6 +11,10 @@ from threading import Event
 from time import monotonic
 
 import pytest
+
+pytest.importorskip("fastapi")
+pytest.importorskip("httpx")
+
 from fastapi.testclient import TestClient
 
 from sports_api import results_cache
