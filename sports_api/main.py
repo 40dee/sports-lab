@@ -31,7 +31,13 @@ from core.combo_payload import build_combos
 from sports_api.board import ReadSnapshot, combo_params, load_status, plays_params, read_params
 from sports_api.combo_research import RESEARCH_NAMESPACES, RESEARCH_SECTIONS, build_combo_research
 from sports_api.meta import with_ages
-from sports_api.results import OUTCOMES, build_results, game_date, table
+from sports_api.results import OUTCOMES, filter_results, game_date, table
+from core.forecast_rows import utc_timestamp
+from core.results import results_comparison_rows, results_summary as summarize_results
+from sports_api.results_cache import (
+    NESTED_COLUMNS, RESULTS_TIMEOUT, ResultsBusy, ResultsCache, check_deadline, memory_mib,
+    monotonic as results_clock,
+)
 from sports_api.settings import PANELS, PANEL_BY_ID, TOOLS, panel_data, settings_shell, public_config
 from sports_api.store import TursoReader, UpstreamTimeout, UpstreamUnavailable
 
@@ -154,6 +160,7 @@ def create_app(store=None):
     app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
     app.add_middleware(GZipMiddleware, minimum_size=0)
     data_cache = {}
+    results_cache = ResultsCache()
     cache_lock = Lock()
     tool_calls = deque()
     tool_lock = Lock()
@@ -171,6 +178,7 @@ def create_app(store=None):
             raise UpstreamUnavailable from None
 
     def failure(request, error):
+        request.state.error_code = error.code
         return JSONResponse(
             {'error': {'code': error.code, 'message': error.message,
                        'details': error.details, 'request_id': request.state.id}},
@@ -182,6 +190,11 @@ def create_app(store=None):
         supplied = request.headers.get('X-Request-Id', '')
         request.state.id = supplied if re.fullmatch(r'[A-Za-z0-9_-]{1,80}', supplied) else 'r_' + uuid4().hex
         start = monotonic()
+        is_results = request.url.path in ('/v1/results', '/v1/results/summary', '/v1/results/chart')
+        if is_results:
+            request.state.results_deadline = results_clock() + RESULTS_TIMEOUT
+            LOG.info('results_start request_id=%s endpoint=%s rss_mib=%.1f',
+                     request.state.id, request.url.path, memory_mib())
         try:
             if not (request.url.path == '/healthz' and request.method == 'GET') and not authorized(request.headers.get('Authorization', '')):
                 response = failure(request, APIError(401, 'unauthorized', 'Bearer authentication required.',
@@ -200,6 +213,9 @@ def create_app(store=None):
             'cache': getattr(request.state, 'cache', None),
             'rev': getattr(request.state, 'rev', None),
             'status': response.status_code,
+            **({'rss_mib': memory_mib()} if is_results else {}),
+            **({'error_code': getattr(request.state, 'error_code', None)}
+               if response.status_code in (503, 504) else {}),
         }))
         return response
 
@@ -404,30 +420,64 @@ def create_app(store=None):
             pin = params.pop('pin', None)
             if pin is not None and not re.fullmatch(r'[0-9a-f]{12}', pin):
                 raise bad_param('pin')
-        # Formatting changes neither the filtered cohort nor its pagination pin.
-        canonical = dict(params)
-        fmt = canonical.pop('fmt', None)
-        if kind == 'chart':
-            canonical['fmt'] = 'col'
-        entry, stale, settling = cached_response(
-            request, ('results', kind, digest(canonical)), ('forecast', 'grade'),
-            lambda db: build_results(db, kind, canonical))
-        body = entry.body
+        deadline = request.state.results_deadline
+        try:
+            snapshot, state = results_cache.get(reader, params.get('date'), deadline, request.state.id)
+        except ResultsBusy:
+            raise APIError(503, 'results_busy', 'Another Results date is loading.',
+                           headers={'Retry-After': '5'}) from None
+        request.state.cache = state
+        frame = snapshot.frame if kind == 'summary' else filter_results(snapshot.frame, params)
+        fmt = params.get('fmt', 'col')
         pagination = None
         if kind == 'log':
-            if pin is not None and pin != entry.rev:
-                raise APIError(409, 'snap_changed', 'New data is available.', {'pin': entry.rev})
-            total = len(body['rows'])
+            cols = list(frame.columns)
+            total = len(frame)
             pages = ceil(total / size)
+            # Hash the same served-data projection without materializing the full pick log.
+            nested = {cols.index(column) for column in NESTED_COLUMNS}
+            rev_hash = sha1()
+            rev_hash.update(b'{"cols":' + json.dumps(cols, separators=(',', ':')).encode() + b',"rows":[')
+            visible = []
+            start, end = (page - 1) * size, page * size
+            for index, values in enumerate(frame.itertuples(index=False, name=None)):
+                if index % 200 == 0:
+                    check_deadline(deadline)
+                record = {column: json_safe(json.loads(value)) if i in nested and isinstance(value, str)
+                          else json_safe(value)
+                          for i, (column, value) in enumerate(zip(cols, values))}
+                if index:
+                    rev_hash.update(b',')
+                rev_hash.update(json.dumps(record, sort_keys=True, separators=(',', ':'),
+                                           allow_nan=False).encode())
+                if start <= index < end:
+                    visible.append(record)
+            rev_hash.update(b']}')
+            rev = rev_hash.hexdigest()[:12]
+            if pin is not None and pin != rev:
+                raise APIError(409, 'snap_changed', 'New data is available.', {'pin': rev})
             if page > max(1, pages):
                 raise bad_param('page')
             pagination = {'page': page, 'page_size': size, 'total': total,
-                          'pages': pages, 'pin': entry.rev}
-            body = table(body['cols'], body['rows'][(page - 1) * size:page * size], fmt)
+                          'pages': pages, 'pin': rev}
+            body = table(cols, visible, fmt)
             params.update(page=page, page_size=size)
-        if kind == 'chart' and fmt == 'obj':
-            body = [dict(zip(body['cols'], row)) for row in body['rows']]
-        return success(request, body, entry.rev, params, pagination, stale=stale, settling=settling)
+        elif kind == 'summary':
+            summary = summarize_results(frame)
+            body = {'n': summary.wins + summary.losses, 'hit_rate': summary.hit_rate,
+                    'brier': summary.brier}
+            rev = digest(body)
+        else:
+            ordered = frame.assign(_start=frame['Start (UTC)'].map(utc_timestamp))
+            ordered = ordered.sort_values(['_start', 'ID'], ascending=[False, True])
+            ordered['Start (UTC)'] = ordered.pop('_start')
+            bars = results_comparison_rows(ordered.head(6))
+            cols = ('Pick', 'Series', 'Value', 'Outcome', 'Direction')
+            rev = digest(table(cols, bars, 'col'))
+            body = table(cols, bars, fmt)
+        check_deadline(deadline)
+        return success(request, body, rev, params, pagination,
+                       stale=state == 'stale', settling=state == 'settling')
 
     @app.get('/v1/results')
     def results_log(request: Request):
