@@ -192,7 +192,7 @@ class ResultsCache:
                 snapshot = ResultsSnapshot(revision, frame)
                 confirmed = store.versions('forecast', 'grade')
             check_deadline(deadline)
-        except UpstreamUnavailable:
+        except (UpstreamUnavailable, UpstreamTimeout):
             if saved is None:
                 raise
             return saved, 'stale'

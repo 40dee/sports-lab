@@ -137,6 +137,27 @@ def test_deadline_and_error_release_lock(tmp_path, monkeypatch):
     assert cache.get(lambda: store, None, monotonic() + 2, 'retry')[1] == 'miss'
 
 
+@pytest.mark.parametrize('failure', (UpstreamTimeout, UpstreamUnavailable))
+def test_saved_results_served_stale_when_turso_fails(tmp_path, monkeypatch, failure):
+    monkeypatch.setenv('API_SECRET', 'results-test')
+    store = fixture(tmp_path / 'stale.db')
+    api = client(store)
+    saved = api.get(f'/v1/results?date={DAY}').json()
+
+    def fail(*args, **kwargs):
+        raise failure('simulated Turso failure')
+
+    monkeypatch.setattr(store, 'results_pages', fail)
+    response = api.get(f'/v1/results?date={DAY}')
+    assert response.status_code == 200
+    assert response.json()['meta']['stale'] is True
+    assert response.json()['data'] == saved['data']
+    assert response.json()['page']['pin'] == saved['page']['pin']
+    # With nothing saved for a date, the failure still surfaces.
+    expected = 504 if failure is UpstreamTimeout else 503
+    assert api.get('/v1/results?date=2026-12-29').status_code == expected
+
+
 def test_join_timeout_does_not_release_leaders_slot(tmp_path):
     store = fixture(tmp_path / 'join-deadline.db')
     cache = ResultsCache()
