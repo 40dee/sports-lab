@@ -1,6 +1,8 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { readApi } from '../../lib/api';
+import { failureView } from '../../lib/errors';
+import RetryLink from './RetryLink';
 
 export const dynamic = 'force-dynamic';
 
@@ -83,16 +85,12 @@ export default async function Section({ params, searchParams }) {
       section === 'results' ? readApi('/v1/results/summary') : null,
     ]);
   } catch (error) {
-    const waitingForBoard = error.status === 503 && error.code === 'no_snapshot';
+    const { message, wait } = failureView(error);
     return (
       <>
         <h1>{sections[section]}</h1>
-        <p className="notice" role="status">{
-          waitingForBoard
-            ? 'Waiting for today’s board to finish preparing.'
-            : 'This view couldn’t load. The API may be unavailable or the snapshot may have changed.'
-        }</p>
-        <a href={`/${section}`}>Reload {sections[section]}</a>
+        <p className="notice" role="status">{message}</p>
+        <RetryLink key={wait} href={`/${section}`} label={`Reload ${sections[section]}`} wait={wait} />
       </>
     );
   }
