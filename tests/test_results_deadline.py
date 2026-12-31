@@ -35,7 +35,7 @@ class SQLiteReader(TursoReader):
         self.expire = False
         self.slow = 0
 
-    def _select(self, sql, args=(), *, timeout=5, operation=None, session=None, deadline=None):
+    def _select(self, sql, args=(), *, timeout=5, operation=None, session=None, deadline=None, label=None):
         if deadline is not None:
             assert 0 < timeout <= 10
             assert timeout <= max(0, deadline - monotonic()) + .015
