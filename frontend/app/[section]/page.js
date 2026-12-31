@@ -6,7 +6,7 @@ import RetryLink from './RetryLink';
 
 export const dynamic = 'force-dynamic';
 
-const sections = { plays: 'Plays', combos: 'Combos', results: 'Results' };
+const sections = { plays: 'Plays', combos: 'Combos' };
 const percent = (value) => value == null ? '—' : `${(100 * value).toFixed(1)}%`;
 
 function Table({ columns, rows }) {
@@ -51,39 +51,15 @@ function Combos({ data }) {
     ));
 }
 
-function Results({ payload, summary }) {
-  const { data, page } = payload;
-  const columns = ['Game date', 'Player', 'Stat', 'Pick', 'Line', 'Actual', 'Outcome'];
-  return (
-    <>
-      <dl className="metrics">
-        <div><dt>Settled picks</dt><dd>{summary.n}</dd></div>
-        <div><dt>Hit rate</dt><dd>{percent(summary.hit_rate)}</dd></div>
-        <div><dt>Brier score</dt><dd>{summary.brier?.toFixed(3) ?? '—'}</dd></div>
-      </dl>
-      <Table columns={columns} rows={data.map((row) => [row.ID, ...columns.map((column) => row[column])])} />
-      {page.page > 1 && <Link className="paging" href={`/results?page=${page.page - 1}&pin=${page.pin}`}>Previous</Link>}
-      {page.page < page.pages && <Link className="paging" href={`/results?page=${page.page + 1}&pin=${page.pin}`}>Next results</Link>}
-    </>
-  );
-}
-
 export default async function Section({ params, searchParams }) {
   const { section } = await params;
   if (!Object.hasOwn(sections, section)) notFound();
   const query = await searchParams;
-  const paging = section === 'results'
-    ? { fmt: 'obj', ...(typeof query.page === 'string' && { page: query.page }),
-        ...(typeof query.pin === 'string' && { pin: query.pin }) }
-    : section === 'plays' && typeof query.cursor === 'string' ? { cursor: query.cursor } : {};
+  const paging = section === 'plays' && typeof query.cursor === 'string' ? { cursor: query.cursor } : {};
 
   let payload;
-  let summary;
   try {
-    [payload, summary] = await Promise.all([
-      readApi(`/v1/${section}`, paging),
-      section === 'results' ? readApi('/v1/results/summary') : null,
-    ]);
+    payload = await readApi(`/v1/${section}`, paging);
   } catch (error) {
     const { message, wait } = failureView(error);
     return (
@@ -98,11 +74,10 @@ export default async function Section({ params, searchParams }) {
   return (
     <>
       <h1>{sections[section]}</h1>
-      {(payload.meta?.stale || payload.meta?.settling || summary?.meta?.stale || summary?.meta?.settling) &&
+      {(payload.meta?.stale || payload.meta?.settling) &&
         <p className="notice" role="status">Showing saved data while the current snapshot updates.</p>}
       {section === 'plays' && <Plays payload={payload} />}
       {section === 'combos' && <Combos data={payload.data} />}
-      {section === 'results' && <Results payload={payload} summary={summary.data} />}
     </>
   );
 }
