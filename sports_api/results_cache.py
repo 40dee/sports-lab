@@ -7,7 +7,6 @@ import json
 import logging
 import math
 import os
-import resource
 from threading import Lock, Thread
 from time import monotonic
 from types import SimpleNamespace
@@ -16,6 +15,7 @@ import pandas as pd
 
 from core.forecast_rows import RESEARCH_COLUMNS, market_signature, research_rows, utc_timestamp
 from result_scopes import standard_playable_rows
+from sports_api.memory import memory_mib
 from sports_api.results import results_frame
 from sports_api.results_view import NESTED_COLUMNS, precompute
 from sports_api.store import UpstreamTimeout, UpstreamUnavailable
@@ -41,14 +41,6 @@ class ResultsSnapshot:
     frame: pd.DataFrame
     # Values derived from the frame, reused until this snapshot is replaced (results_view).
     memo: dict = field(default_factory=dict, compare=False)
-
-
-def memory_mib():
-    try:
-        with open('/proc/self/statm', encoding='ascii') as statm:
-            return round(int(statm.readline().split()[1]) * os.sysconf('SC_PAGE_SIZE') / 2**20, 1)
-    except (OSError, ValueError, IndexError):
-        return round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 1)
 
 
 def load_limit_seconds():
