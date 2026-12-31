@@ -1,0 +1,35 @@
+name: Keep Render API awake
+
+# Render's free plan sleeps a web service after 15 minutes without inbound traffic,
+# which also discards the saved Results. This pings /healthz only; it never loads Results.
+#
+# Disable: set the repository variable KEEP_AWAKE to "off"
+# (Settings -> Secrets and variables -> Actions -> Variables), or disable this workflow.
+# Override the target with the repository variable KEEP_AWAKE_URL.
+#
+# GitHub may delay or drop scheduled runs, so this is best effort. For a dependable
+# schedule, point an external cron (such as cron-job.org) at the same URL every
+# 10 minutes and set KEEP_AWAKE to "off".
+
+on:
+  schedule:
+    - cron: '3,13,23,33,43,53 * * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: keep-awake
+  cancel-in-progress: false
+
+jobs:
+  ping:
+    if: vars.KEEP_AWAKE != 'off'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Ping health endpoint
+        env:
+          PING_URL: ${{ vars.KEEP_AWAKE_URL || 'https://sports-lab.onrender.com/healthz' }}
+        # A sleeping instance takes about a minute to answer the first request.
+        run: curl --fail --silent --show-error --max-time 100 --retry 2 --retry-delay 5 "$PING_URL"
