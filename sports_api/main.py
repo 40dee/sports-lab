@@ -31,7 +31,10 @@ from sports_api.meta import with_ages
 from sports_api.results import OUTCOMES, filter_results, game_date, table
 from core.forecast_rows import utc_timestamp
 from core.results import results_comparison_rows
-from sports_api.results_view import build_summary, digest, json_safe, log_key, log_revision, records, remember
+from sports_api.results_view import (
+    build_dashboard, build_summary, digest, json_safe, log_key, log_revision, newest_first,
+    newest_revision, records, remember,
+)
 from sports_api.results_cache import (
     BUSY_RETRY_SECONDS, RESULTS_TIMEOUT, ResultsBusy, ResultsCache, check_deadline, memory_mib,
     monotonic as results_clock,
@@ -88,8 +91,9 @@ def positive_int(value, name, maximum=None):
 def result_params(query, kind):
     allowed = {
         'summary': ('date',),
+        'dashboard': ('date',),
         'chart': CHART_FIELDS,
-        'log': (*CHART_FIELDS, 'page', 'page_size', 'pin'),
+        'log': (*CHART_FIELDS, 'page', 'page_size', 'pin', 'sort'),
     }[kind]
     params = {}
     for name, value in query.multi_items():
@@ -104,7 +108,9 @@ def result_params(query, kind):
             raise bad_param('date') from None
     if 'result' in params and params['result'] not in OUTCOMES:
         raise bad_param('result')
-    if kind != 'summary':
+    if 'sort' in params and params['sort'] != 'newest':
+        raise bad_param('sort')
+    if kind not in ('summary', 'dashboard'):
         params.setdefault('fmt', 'col')
         if params['fmt'] not in ('col', 'obj'):
             raise bad_param('fmt')
@@ -168,7 +174,8 @@ def create_app(store=None):
         supplied = request.headers.get('X-Request-Id', '')
         request.state.id = supplied if re.fullmatch(r'[A-Za-z0-9_-]{1,80}', supplied) else 'r_' + uuid4().hex
         start = monotonic()
-        is_results = request.url.path in ('/v1/results', '/v1/results/summary', '/v1/results/chart')
+        is_results = request.url.path in ('/v1/results', '/v1/results/summary', '/v1/results/chart',
+                                           '/v1/results/dashboard')
         if is_results:
             request.state.results_deadline = results_clock() + RESULTS_TIMEOUT
             LOG.info('results_start request_id=%s endpoint=%s rss_mib=%.1f',
@@ -406,7 +413,7 @@ def create_app(store=None):
             raise APIError(503, 'results_busy', 'Results are loading. Try again shortly.',
                            headers={'Retry-After': str(BUSY_RETRY_SECONDS)}) from None
         request.state.cache = state
-        frame = snapshot.frame if kind == 'summary' else filter_results(snapshot.frame, params)
+        frame = snapshot.frame if kind in ('summary', 'dashboard') else filter_results(snapshot.frame, params)
         fmt = params.get('fmt', 'col')
         pagination = None
         if kind == 'log':
@@ -418,6 +425,9 @@ def create_app(store=None):
             rev, reused = remember(snapshot, log_key(params),
                                    lambda: log_revision(frame, check))
             request.state.view = 'reused' if reused else 'built'
+            newest = params.get('sort') == 'newest'
+            if newest:
+                rev = newest_revision(rev)
             if pin is not None and pin != rev:
                 raise APIError(409, 'snap_changed', 'New data is available.', {'pin': rev})
             if page > max(1, pages):
@@ -425,9 +435,18 @@ def create_app(store=None):
             pagination = {'page': page, 'page_size': size, 'total': total,
                           'pages': pages, 'pin': rev}
             start = (page - 1) * size
-            visible = list(records(frame.iloc[start:start + size], check))
+            ordered = newest_first(frame) if newest else frame
+            visible = list(records(ordered.iloc[start:start + size], check))
             body = table(cols, visible, fmt)
             params.update(page=page, page_size=size)
+        elif kind == 'dashboard':
+            (body, rev), reused = remember(snapshot, ('dashboard',), lambda: build_dashboard(
+                frame, lambda: check_deadline(deadline)))
+            request.state.view = 'reused' if reused else 'built'
+            # Dates come from the all-dates snapshot, so the picker stays complete when one is chosen.
+            every, _ = results_cache.get(reader, None, request.state.id)
+            body = {**body, 'dates': sorted(every.frame['Game date'].dropna().unique().tolist(), reverse=True)}
+            rev = digest(body)
         elif kind == 'summary':
             (body, rev), reused = remember(snapshot, ('summary',), lambda: build_summary(frame))
             request.state.view = 'reused' if reused else 'built'
@@ -450,6 +469,10 @@ def create_app(store=None):
     @app.get('/v1/results/chart')
     def results_chart(request: Request):
         return results(request, 'chart')
+
+    @app.get('/v1/results/dashboard')
+    def results_dashboard(request: Request):
+        return results(request, 'dashboard')
 
     @app.get('/v1/results/summary')
     def results_summary(request: Request):
