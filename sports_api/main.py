@@ -4,19 +4,16 @@ import asyncio
 from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from decimal import Decimal
-from hashlib import sha1
 from hmac import compare_digest
 import json
 import logging
-from math import ceil, isfinite
+from math import ceil
 import os
 import re
 from threading import Lock
 from time import monotonic
 from uuid import uuid4
 
-import numpy as np
 import pandas as pd
 
 from fastapi import FastAPI, Request
@@ -33,8 +30,8 @@ from sports_api.combo_research import RESEARCH_NAMESPACES, RESEARCH_SECTIONS, bu
 from sports_api.meta import with_ages
 from sports_api.results import OUTCOMES, filter_results, game_date, table
 from core.forecast_rows import utc_timestamp
-from core.results import results_comparison_rows, results_summary as summarize_results
-from sports_api.results_view import log_revision, records, remember
+from core.results import results_comparison_rows
+from sports_api.results_view import build_summary, digest, json_safe, log_key, log_revision, records, remember
 from sports_api.results_cache import (
     BUSY_RETRY_SECONDS, RESULTS_TIMEOUT, ResultsBusy, ResultsCache, check_deadline, memory_mib,
     monotonic as results_clock,
@@ -47,27 +44,6 @@ from sports_api.store import TursoReader, UpstreamTimeout, UpstreamUnavailable
 LOG = logging.getLogger('uvicorn.error')
 PRIVATE = 'private, max-age=0, must-revalidate'
 CHART_FIELDS = ('date', 'result', 'player', 'prop', 'fmt')
-
-
-def json_safe(value):
-    if value is pd.NaT or value is pd.NA:
-        return None
-    if isinstance(value, np.generic):
-        return json_safe(value.item())
-    if isinstance(value, dict):
-        return {key: json_safe(item) for key, item in value.items()}
-    if isinstance(value, (tuple, list, np.ndarray)):
-        return [json_safe(item) for item in value]
-    if isinstance(value, (float, Decimal)):
-        return float(value) if isfinite(value) else None
-    if isinstance(value, datetime):
-        return value.isoformat()
-    return value
-
-
-def digest(value):
-    encoded = json.dumps(json_safe(value), sort_keys=True, separators=(',', ':'), allow_nan=False)
-    return sha1(encoded.encode()).hexdigest()[:12]
 
 
 def authorized(header):
@@ -439,8 +415,8 @@ def create_app(store=None):
             pages = ceil(total / size)
             check = lambda: check_deadline(deadline)
             # Every filter is part of the key; page and page size do not change the revision.
-            rev, reused = remember(snapshot, ('log', *sorted(params.items() - {('fmt', fmt)})),
-                                   lambda: log_revision(frame, json_safe, check))
+            rev, reused = remember(snapshot, log_key(params),
+                                   lambda: log_revision(frame, check))
             request.state.view = 'reused' if reused else 'built'
             if pin is not None and pin != rev:
                 raise APIError(409, 'snap_changed', 'New data is available.', {'pin': rev})
@@ -449,16 +425,11 @@ def create_app(store=None):
             pagination = {'page': page, 'page_size': size, 'total': total,
                           'pages': pages, 'pin': rev}
             start = (page - 1) * size
-            visible = list(records(frame.iloc[start:start + size], json_safe, check))
+            visible = list(records(frame.iloc[start:start + size], check))
             body = table(cols, visible, fmt)
             params.update(page=page, page_size=size)
         elif kind == 'summary':
-            def build():
-                summary = summarize_results(frame)
-                body = {'n': summary.wins + summary.losses, 'hit_rate': summary.hit_rate,
-                        'brier': summary.brier}
-                return body, digest(body)
-            (body, rev), reused = remember(snapshot, ('summary',), build)
+            (body, rev), reused = remember(snapshot, ('summary',), lambda: build_summary(frame))
             request.state.view = 'reused' if reused else 'built'
         else:
             ordered = frame.assign(_start=frame['Start (UTC)'].map(utc_timestamp))

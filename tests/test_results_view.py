@@ -7,11 +7,7 @@ import pandas as pd
 import pytest
 
 from sports_api.results_cache import ResultsSnapshot
-from sports_api.results_view import MEMO_LIMIT, log_revision, records, remember
-
-
-def clean(value):
-    return None if isinstance(value, float) and value != value else value
+from sports_api.results_view import MEMO_LIMIT, log_key, log_revision, precompute, records, remember
 
 
 def frame(count=450):
@@ -22,16 +18,16 @@ def frame(count=450):
 
 def test_revision_matches_hashing_the_whole_table():
     data = frame()
-    rows = list(records(data, clean, lambda: None))
+    rows = list(records(data, lambda: None))
     whole = json.dumps({'cols': list(data.columns)}, separators=(',', ':'))[:-1] + ',"rows":['
     whole += ','.join(json.dumps(row, sort_keys=True, separators=(',', ':')) for row in rows) + ']}'
-    assert log_revision(data, clean, lambda: None) == sha1(whole.encode()).hexdigest()[:12]
+    assert log_revision(data, lambda: None) == sha1(whole.encode()).hexdigest()[:12]
 
 
 def test_page_slice_matches_the_same_rows_of_the_full_log():
     data = frame()
-    rows = list(records(data, clean, lambda: None))
-    assert list(records(data.iloc[25:50], clean, lambda: None)) == rows[25:50]
+    rows = list(records(data, lambda: None))
+    assert list(records(data.iloc[25:50], lambda: None)) == rows[25:50]
 
 
 def test_value_is_built_once_per_snapshot_and_memo_is_bounded():
@@ -54,4 +50,32 @@ def test_failed_build_saves_nothing():
 
     with pytest.raises(TimeoutError):
         remember(snapshot, 'key', fail)
+    assert snapshot.memo == {}
+
+
+def results_like(count=5):
+    data = frame(count)
+    return data.assign(**{'Outcome': 'WIN', 'Grade status': 'FINAL', 'Pick': 'MORE',
+                          'Created (UTC)': '2026-12-30T10:00:00Z', 'Start (UTC)': '2026-12-30T12:00:00Z',
+                          'Estimated hit probability': .6})
+
+
+@pytest.mark.parametrize('day', [None, '2026-12-30'])
+def test_precompute_fills_the_keys_requests_use(day):
+    snapshot = ResultsSnapshot('r', results_like())
+    precompute(snapshot, day, lambda: None)
+    params = {'fmt': 'obj', **({'date': day} if day else {})}
+    assert set(snapshot.memo) == {('summary',), log_key(params)}
+    assert snapshot.memo[log_key(params)] == log_revision(snapshot.frame, lambda: None)
+    assert snapshot.memo[('summary',)][0]['n'] == 5
+
+
+def test_precompute_stops_when_the_check_fails():
+    snapshot = ResultsSnapshot('r', results_like())
+
+    def expired():
+        raise TimeoutError
+
+    with pytest.raises(TimeoutError):
+        precompute(snapshot, None, expired)
     assert snapshot.memo == {}

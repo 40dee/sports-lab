@@ -17,6 +17,7 @@ import pandas as pd
 from core.forecast_rows import RESEARCH_COLUMNS, market_signature, research_rows, utc_timestamp
 from result_scopes import standard_playable_rows
 from sports_api.results import results_frame
+from sports_api.results_view import NESTED_COLUMNS, precompute
 from sports_api.store import UpstreamTimeout, UpstreamUnavailable
 
 
@@ -28,7 +29,6 @@ LOAD_LIMIT_ENV = 'RESULTS_LOAD_LIMIT_SECONDS'
 REFRESH_SECONDS = 60
 FAILURE_SECONDS = 30
 BUSY_RETRY_SECONDS = 15
-NESTED_COLUMNS = ('Market', 'Analytical forecast')
 
 
 class ResultsBusy(Exception):
@@ -202,6 +202,18 @@ class ResultsCache:
             while len(self._entries) > 2:
                 self._entries.popitem(last=False)
 
+    def _precompute(self, snapshot, day, deadline, request_id):
+        """Best effort: on failure the snapshot is still saved and requests build what is missing."""
+        started = monotonic()
+        try:
+            precompute(snapshot, day, lambda: check_deadline(deadline))
+        except Exception as error:
+            LOG.warning('results_precompute_failed request_id=%s error=%s elapsed_s=%.1f',
+                        request_id, type(error).__name__, monotonic() - started)
+        else:
+            LOG.info('results_precompute_done request_id=%s elapsed_s=%.1f rss_mib=%.1f',
+                     request_id, monotonic() - started, memory_mib())
+
     def _run(self, store, day, request_id):
         started = monotonic()
         deadline = started + self.load_limit
@@ -217,6 +229,9 @@ class ResultsCache:
             snapshot = load_snapshot(store, day, deadline, request_id, progress)
             confirmed = read_revision(store, deadline, request_id, progress)
             check_deadline(deadline)
+            if snapshot.revision == confirmed or saved is None:
+                # Before saving, so no request has to build these for itself.
+                self._precompute(snapshot, day, deadline, request_id)
             if snapshot.revision == confirmed:
                 self._save(day, CacheEntry(snapshot, monotonic()))
             elif saved is None:

@@ -317,3 +317,30 @@ def test_repeat_requests_reuse_built_values_without_changing_them(tmp_path):
         for part in ('data', 'page'):
             assert first.json().get(part) == again.json().get(part)
         assert first.headers['ETag'] == again.headers['ETag']
+
+
+def test_first_request_after_load_reuses_values_built_in_background(tmp_path, caplog):
+    path = tmp_path / 'data.db'
+    fixture(path, 30)
+    api = client(SQLiteReader(path))
+    with caplog.at_level(logging.INFO, logger='uvicorn.error'):
+        assert loaded(api, '/v1/results/summary').status_code == 200
+        assert loaded(api, '/v1/results?fmt=obj').status_code == 200
+    views = [json.loads(r.getMessage()) for r in caplog.records if r.getMessage().startswith('{')]
+    used = [v['view'] for v in views if 'view' in v]
+    assert used and set(used) == {'reused'}
+    assert 'results_precompute_done' in caplog.text
+
+
+def test_precompute_failure_still_saves_results(tmp_path, monkeypatch, caplog):
+    path = tmp_path / 'data.db'
+    fixture(path, 30)
+    api = client(SQLiteReader(path))
+
+    def fail(*args):
+        raise ValueError
+
+    monkeypatch.setattr(results_cache, 'precompute', fail)
+    with caplog.at_level(logging.INFO, logger='uvicorn.error'):
+        assert loaded(api, '/v1/results/summary').status_code == 200
+    assert 'results_precompute_failed' in caplog.text
