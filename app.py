@@ -5157,27 +5157,61 @@ def render_goblin_tracker(wf, st, *, allow_save=False, history_only=False):
 
 
 def render_direction_confidence_cards(st, rows):
-    from core.results_dashboard import direction_confidence
-    cards = direction_confidence(rows)
+    from result_scopes import results_breakdowns
+    breakdowns = results_breakdowns(rows)
+    directions = {r['Direction']: r for r in breakdowns['direction']}
     st.markdown('##### MORE vs LESS')
-    render_result_record_cards(st, cards['direction'])
+    render_result_record_cards(st, [(side, directions.get(side, {}).get('Wins', 0),
+        directions.get(side, {}).get('Losses', 0)) for side in ('MORE', 'LESS')])
+    confidence = {r['Saved confidence']: r for r in breakdowns['confidence']}
+    groups = [('Gold Zone (50–65%)', ('50–54.9%', '55–59.9%', '60–64.9%')),
+              ('High Confidence (65%+)', ('65–69.9%', '70%+')),
+              ('Low Confidence (<50%)', ('Below 50%',))]
     st.markdown('##### Saved confidence')
-    render_result_record_cards(st, cards['confidence'])
-    st.caption(f"Gold: 50% to below 65%; High: 65% and above. {cards['unavailable']} settled picks with unavailable confidence excluded from confidence cards.")
+    render_result_record_cards(st, [(label,
+        sum(confidence.get(key, {}).get('Wins', 0) for key in keys),
+        sum(confidence.get(key, {}).get('Losses', 0) for key in keys))
+        for label, keys in groups])
+    unavailable = confidence.get('Unavailable', {}).get('Settled picks', 0)
+    st.caption(f'Gold: 50% to below 65%; High: 65% and above. {unavailable} settled picks with unavailable confidence excluded from confidence cards.')
 
 
 def render_standard_prop_cards(st, rows):
-    from core.results_dashboard import standard_prop_records
+    from result_scopes import results_breakdowns
+    groups = {}
+    for row in rows:
+        if 'fantasy' in str(row.get('Stat', '')).lower():
+            continue
+        label = compact_result_stat(row.get('Stat', 'Unknown'))
+        if '+' in label:
+            label = ' + '.join(sorted(part.strip() for part in label.split('+')))
+        groups.setdefault(label, []).append(row)
     st.markdown('#### Standard Props Breakdown')
-    render_result_record_cards(st, standard_prop_records(rows))
+    order = ('PTS', 'REB', 'AST', '3PM', 'STL', 'BLK', 'TOV', 'AST + PTS + REB')
+    labels = list(order) + sorted(set(groups) - set(order))
+    records = []
+    for label in labels:
+        directions = results_breakdowns(groups.get(label, []))['direction']
+        records.append(('PRA' if label == 'AST + PTS + REB' else label,
+                        sum(r['Wins'] for r in directions), sum(r['Losses'] for r in directions)))
+    render_result_record_cards(st, records)
     st.caption('Standard selectable pregame props only, excluding Fantasy Score. Date and platform filters apply; only final MORE/LESS wins and losses count.')
 
 
 def result_brier_card_html(brier):
     """Display-only rating of an existing Brier score."""
-    from core.results_dashboard import brier_rating
-    label, color = brier_rating(brier)
-    value = '—' if pd.isna(brier) else f'{brier:.3f}'
+    if pd.isna(brier):
+        value, label, color = '—', 'No settled estimates', '#9db1c0'
+    else:
+        value = f'{brier:.3f}'
+        if brier < .24:
+            label, color = 'Excellent Calibration', '#23e689'
+        elif brier < .25:
+            label, color = 'Good Calibration', '#86efac'
+        elif brier <= .26:
+            label, color = 'Coin Flip', '#facc15'
+        else:
+            label, color = 'Poor Calibration', '#e04f5f'
     return ('<div class="sl-results-kpi"><span>Brier score</span><strong>'
             + ui_text(value) + '</strong><span style="color:' + color + '">'
             + ui_text(label) + '</span></div>')
@@ -5190,14 +5224,21 @@ def render_fantasy_results(st, rows):
     if frame.empty:
         st.info('No saved Standard Fantasy Score predictions match these filters.')
         return
-    from core.results_dashboard import fantasy_summary
-    fantasy = fantasy_summary(frame)
-    settled, wins, losses = fantasy['settled'], fantasy['wins'], fantasy['losses']
-    render_compact_result_summary(st, wins, losses, fantasy['brier'], fantasy['pushes'])
+    settled = frame[frame['Outcome'].isin(['WIN', 'LOSS']) & frame['Grade status'].eq('FINAL')]
+    wins = int(settled['Outcome'].eq('WIN').sum())
+    losses = len(settled) - wins
+    pushes = int(frame['Outcome'].eq('TIE').sum())
+    probabilities = pd.to_numeric(settled['Estimated hit probability'], errors='coerce') if 'Estimated hit probability' in settled else pd.Series(index=settled.index, dtype=float)
+    valid = probabilities.between(0, 1)
+    brier = ((probabilities[valid] - settled.loc[valid, 'Outcome'].eq('WIN').astype(float)) ** 2).mean()
+    metrics = [('Wins', wins), ('Losses', losses), ('Pushes', pushes),
+               ('Settled picks', len(settled)), ('Hit rate', f'{wins/len(settled):.1%}' if len(settled) else '—')]
+    render_compact_result_summary(st, wins, losses, brier, pushes)
     if settled.empty:
         st.info('Fantasy Score graphs appear after Standard picks settle.')
         return
-    daily = pd.DataFrame(fantasy['daily'])
+    daily = pd.DataFrame(results_daily_summary(settled))
+    daily['Cumulative hit rate'] = daily['Wins'].cumsum() / daily['Settled picks'].cumsum()
     st.vega_lite_chart({'data':{'values':daily.to_dict('records')},'height':210,
         'background':'transparent','config':{'view':{'stroke':None},'axis':{'gridColor':'#1a2d3d','domainColor':'#1e3547','labelColor':'#9db1c0'}},
         'encoding':{'x':{'field':'Date','type':'ordinal','sort':'ascending','title':None,'axis':{'labelAngle':0,'labelOverlap':True}}},
@@ -5207,7 +5248,7 @@ def render_fantasy_results(st, rows):
             {'mark':{'type':'line','color':'#38bdf8','strokeDash':[4,3]},'encoding':{'y':{'field':'Cumulative hit rate','type':'quantitative','scale':{'domain':[0,1]},'title':'Daily hit rate'}}}]},use_container_width=True)
     st.caption('Green: daily hit rate. Dashed blue: cumulative hit rate.')
     render_direction_confidence_cards(st, settled.to_dict('records'))
-    st.caption(f'Brier score uses {fantasy["brier_count"]} settled picks with valid frozen probabilities. Pushes, pending, DNP and excluded picks do not count toward hit rate. No paid requests.')
+    st.caption(f'Brier score uses {int(valid.sum())} settled picks with valid frozen probabilities. Pushes, pending, DNP and excluded picks do not count toward hit rate. No paid requests.')
 
 
 SHADOW_VERSION = "hybrid-proxy-v2"

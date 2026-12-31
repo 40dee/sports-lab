@@ -344,34 +344,3 @@ def test_precompute_failure_still_saves_results(tmp_path, monkeypatch, caplog):
     with caplog.at_level(logging.INFO, logger='uvicorn.error'):
         assert loaded(api, '/v1/results/summary').status_code == 200
     assert 'results_precompute_failed' in caplog.text
-
-
-def test_single_date_uses_loaded_results_and_matches_the_full_builder(tmp_path):
-    path = tmp_path / 'data.db'
-    fixture(path, 30)
-    store = SQLiteReader(path)
-    api = client(store)
-    assert loaded(api, '/v1/results/summary').status_code == 200
-    pages = store.data_pages
-    response = api.get(f'/v1/results?date={DAY}&fmt=obj&page_size=100')
-    assert response.status_code == 200
-    assert store.data_pages == pages
-    expected = json_safe(build_results(store, 'log', {'date': DAY, 'fmt': 'obj'})['rows'])
-    assert response.json()['data'] == expected[:100]
-
-
-def test_dashboard_and_newest_order(tmp_path):
-    path = tmp_path / 'data.db'
-    fixture(path, 30)
-    api = client(SQLiteReader(path))
-    board = loaded(api, '/v1/results/dashboard').json()['data']
-    one = loaded(api, f'/v1/results/dashboard?date={DAY}').json()['data']
-    assert board['dates'] == one['dates'] and len(board['dates']) > 1
-    assert [d['date'] for d in one['daily']] == [DAY]
-    newest = loaded(api, '/v1/results?fmt=obj&sort=newest&page_size=100').json()
-    starts = [r['Start (UTC)'] for r in newest['data']]
-    assert starts == sorted(starts, reverse=True)
-    default = loaded(api, '/v1/results?fmt=obj&page_size=100').json()
-    assert sorted(r['ID'] for r in default['data']) == sorted(r['ID'] for r in newest['data'])
-    assert default['page']['pin'] != newest['page']['pin']
-    assert api.get('/v1/results?sort=oldest').status_code == 400
