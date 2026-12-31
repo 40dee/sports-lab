@@ -42,8 +42,11 @@ class TursoReader:
         self.endpoint = f'https://{parsed.netloc}/v2/pipeline'
         self.headers = {'Authorization': f'Bearer {token}'}
 
-    def _select(self, sql, args=(), timeout=5, *, operation='query', session=None, deadline=None):
+    def _select(self, sql, args=(), timeout=5, *, operation='query', session=None, deadline=None, label=None):
         started = monotonic()
+        if label:
+            # Written before the download, so a crash still shows which read was running.
+            LOG.info('store_read_start %s rss_mib=%.1f', label, memory_mib())
         try:
             options = {}
             if deadline is not None:
@@ -64,6 +67,10 @@ class TursoReader:
             if deadline is None:
                 if response.status_code != 200:
                     raise UpstreamUnavailable
+                if label:
+                    LOG.info('store_read_received %s bytes=%d duration_ms=%d rss_mib=%.1f', label,
+                             len(getattr(response, 'content', b'')),
+                             round((monotonic() - started) * 1000), memory_mib())
                 body = response.json()
             else:
                 with response:
@@ -95,7 +102,7 @@ class TursoReader:
     def get(self, namespace, key):
         rows = self._select(
             'SELECT payload FROM sports_records WHERE namespace=? AND key=?', (namespace, key),
-            operation=f'{namespace} point read')
+            operation=f'{namespace} point read', label=f'namespace={namespace} keys=1')
         return json.loads(rows[0][0]) if rows else None
 
     def records(self, keys):
@@ -108,7 +115,8 @@ class TursoReader:
             f'WITH wanted(ns,k) AS (VALUES {pairs}) '
             'SELECT r.namespace,r.key,r.payload FROM wanted CROSS JOIN sports_records AS r '
             'WHERE r.namespace=wanted.ns AND r.key=wanted.k', args,
-            operation=f'batch read ({namespaces})')
+            operation=f'batch read ({namespaces})',
+            label=f'namespace={namespaces.replace(", ", ",")} keys={len(keys)}')
         return {(namespace, key): json.loads(payload) for namespace, key, payload in rows}
 
     def _pages(self, expression, namespace):

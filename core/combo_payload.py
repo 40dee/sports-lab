@@ -1,5 +1,6 @@
 """Saved suggestions, paper Goblin pairs and tracked entries."""
 
+import logging
 
 from injury_news import card_news_key, live_status_for, read_live_posts
 from goblin_tracker import NAMESPACE, combo_outcome
@@ -11,6 +12,9 @@ from core.combo_evidence import (
 from core.combos import combo_hit_rates
 from core.goblin import leg_outcome
 from core.slate import slate_day
+
+
+LOG = logging.getLogger('uvicorn.error')
 
 
 def read_many(store, namespace, keys):
@@ -99,7 +103,12 @@ def played_combos(store, reference):
 
 def build_combos(store, reference, sections):
     builders = {'suggestions': suggestions, 'goblin': goblin_combos, 'played': played_combos}
-    payload = {name: builder(store, reference) for name, builder in builders.items() if name in sections}
+    payload = {}
+    for name, builder in builders.items():
+        if name in sections:
+            LOG.info('combos_step name=%s', name)
+            payload[name] = builder(store, reference)
+    LOG.info('combos_step name=hit_rates')
     # Hit rates read every combo ever saved, so ask the store for just the fields they use.
     summaries = getattr(store, 'combo_summaries', None)
     combos = dict(summaries()) if callable(summaries) else dict(store.items('combo'))
