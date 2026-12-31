@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 from urllib.parse import urlsplit
 
 import requests
+from urllib3.util import Timeout
 
 
 class UpstreamUnavailable(Exception):
@@ -28,20 +29,42 @@ class TursoReader:
         self.endpoint = f'https://{parsed.netloc}/v2/pipeline'
         self.headers = {'Authorization': f'Bearer {token}'}
 
-    def _select(self, sql, args=(), timeout=5, *, operation='query'):
+    def _select(self, sql, args=(), timeout=5, *, operation='query', session=None, deadline=None):
         started = monotonic()
         try:
-            response = requests.post(
-                self.endpoint, headers=self.headers, allow_redirects=False, timeout=timeout,
+            options = {}
+            if deadline is not None:
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    raise UpstreamTimeout('Results request deadline expired')
+                timeout = Timeout(total=min(timeout, remaining))
+                options['stream'] = True
+            post = session.post if session is not None else requests.post
+            response = post(
+                self.endpoint, headers=self.headers, allow_redirects=False, timeout=timeout, **options,
                 json={'requests': [
                     {'type': 'execute', 'stmt': {'sql': sql, 'want_rows': True,
                      'args': [{'type': 'text', 'value': arg} for arg in args]}},
                     {'type': 'close'},
                 ]},
             )
-            if response.status_code != 200:
-                raise UpstreamUnavailable
-            item = response.json()['results'][0]
+            if deadline is None:
+                if response.status_code != 200:
+                    raise UpstreamUnavailable
+                body = response.json()
+            else:
+                with response:
+                    if response.status_code != 200:
+                        raise UpstreamUnavailable
+                    content = bytearray()
+                    for chunk in response.iter_content(chunk_size=16_384):
+                        if monotonic() >= deadline:
+                            raise UpstreamTimeout('Results request deadline expired')
+                        content.extend(chunk)
+                    if monotonic() >= deadline:
+                        raise UpstreamTimeout('Results request deadline expired')
+                    body = json.loads(content)
+            item = body['results'][0]
             if item['type'] != 'ok' or item['response']['type'] != 'execute':
                 raise UpstreamUnavailable
             return [[cell.get('value') for cell in row]
@@ -49,6 +72,8 @@ class TursoReader:
         except requests.Timeout:
             raise UpstreamTimeout(f'{operation} timed out after {monotonic() - started:.1f}s') from None
         except (requests.RequestException, ValueError, KeyError, IndexError, TypeError):
+            if deadline is not None and monotonic() >= deadline:
+                raise UpstreamTimeout('Results request deadline expired') from None
             raise UpstreamUnavailable from None
 
     def ping(self):
@@ -119,6 +144,54 @@ class TursoReader:
             if len(rows) < 200:
                 return records, grades
             cursor = rows[-1][0]
+
+    def results_pages(self, deadline, *, metadata_only=False):
+        """Read at most 200 indexed forecasts and their exact grade keys per call."""
+        card_fields = (
+            'Fixture ID', 'Platform', 'Player', 'Stat Key', 'Period', 'Line',
+            'Line Type', 'Line type', 'Start (UTC)', 'Stat', 'Game', 'Available Sides',
+        )
+        result_fields = (
+            'selection_allowed', 'direction', 'tie', 'forecast_model',
+            'analytical_forecast', 'projection', 'estimated_hit_probability',
+            'raw_p_more', 'raw_p_less', 'market',
+        )
+        # Field names are constants. Preserve JSON booleans and nested response fields.
+        def projected(prefix, names):
+            pairs = (f"""'{name}', page.payload -> '$.{prefix}."{name}"'""" for name in names)
+            return 'json_object(' + ','.join(pairs) + ')'
+
+        fields = 'page.key,page.updated,grade.key,grade.updated'
+        if not metadata_only:
+            fields += (
+                ",page.payload ->> '$.created_at',page.payload -> '$.event_id',"
+                + projected('card', card_fields) + ',' + projected('result', result_fields)
+                + """,grade.payload -> '$.actual',grade.payload ->> '$.outcome',
+                      grade.payload ->> '$.status', grade.payload IS NOT NULL AND grade.payload <> '{}'"""
+            )
+        payload = ',payload' if not metadata_only else ''
+        with requests.Session() as session:
+            cursor = ''
+            while True:
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    raise UpstreamTimeout('Results request deadline expired')
+                rows = self._select(
+                    f"""WITH page AS MATERIALIZED (
+                            SELECT key,updated{payload} FROM sports_records
+                            WHERE namespace='forecast' AND key>? ORDER BY key LIMIT 200
+                        )
+                        SELECT {fields}
+                        FROM page LEFT JOIN sports_records AS grade
+                          ON grade.namespace='grade' AND grade.key=page.key
+                        ORDER BY page.key""", (cursor,), timeout=min(5, remaining), session=session, deadline=deadline,
+                    operation='Results revision page' if metadata_only else 'Results data page')
+                if monotonic() >= deadline:
+                    raise UpstreamTimeout('Results request deadline expired')
+                yield rows
+                if len(rows) < 200:
+                    return
+                cursor = rows[-1][0]
 
     def versions(self, *namespaces):
         return tuple((namespace, key, updated) for namespace in namespaces
