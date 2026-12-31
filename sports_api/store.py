@@ -2,12 +2,18 @@
 
 from datetime import date, datetime, time, timedelta, timezone
 import json
+import logging
 from time import monotonic
 from zoneinfo import ZoneInfo
 from urllib.parse import urlsplit
 
 import requests
 from urllib3.util import Timeout
+
+
+LOG = logging.getLogger('uvicorn.error')
+# A Results page call that has not finished in this time is slow and is retried once.
+RESULTS_PAGE_TIMEOUT = 10
 
 
 class UpstreamUnavailable(Exception):
@@ -146,7 +152,10 @@ class TursoReader:
             cursor = rows[-1][0]
 
     def results_pages(self, deadline, *, metadata_only=False):
-        """Read at most 200 indexed forecasts and their exact grade keys per call."""
+        """Read at most 200 indexed forecasts and their exact grade keys per call.
+
+        deadline is the whole load's budget. A slow page is retried once, same cursor.
+        """
         card_fields = (
             'Fixture ID', 'Platform', 'Player', 'Stat Key', 'Period', 'Line',
             'Line Type', 'Line type', 'Start (UTC)', 'Stat', 'Game', 'Available Sides',
@@ -172,22 +181,34 @@ class TursoReader:
         payload = ',payload' if not metadata_only else ''
         with requests.Session() as session:
             cursor = ''
+            number = 0
             while True:
-                remaining = deadline - monotonic()
-                if remaining <= 0:
-                    raise UpstreamTimeout('Results request deadline expired')
-                rows = self._select(
-                    f"""WITH page AS MATERIALIZED (
+                number += 1
+                for attempt in (1, 2):
+                    now = monotonic()
+                    remaining = deadline - now
+                    if remaining <= 0:
+                        raise UpstreamTimeout('Results load deadline expired')
+                    try:
+                        rows = self._select(
+                            f"""WITH page AS MATERIALIZED (
                             SELECT key,updated{payload} FROM sports_records
                             WHERE namespace='forecast' AND key>? ORDER BY key LIMIT 200
                         )
                         SELECT {fields}
                         FROM page LEFT JOIN sports_records AS grade
                           ON grade.namespace='grade' AND grade.key=page.key
-                        ORDER BY page.key""", (cursor,), timeout=min(5, remaining), session=session, deadline=deadline,
-                    operation='Results revision page' if metadata_only else 'Results data page')
+                        ORDER BY page.key""", (cursor,), timeout=min(RESULTS_PAGE_TIMEOUT, remaining),
+                            session=session, deadline=min(deadline, now + RESULTS_PAGE_TIMEOUT),
+                            operation='Results revision page' if metadata_only else 'Results data page')
+                        break
+                    except UpstreamTimeout:
+                        if attempt == 2 or monotonic() >= deadline:
+                            raise
+                        LOG.warning('results_slow_page_retry phase=%s page=%d',
+                                    'revision' if metadata_only else 'data', number)
                 if monotonic() >= deadline:
-                    raise UpstreamTimeout('Results request deadline expired')
+                    raise UpstreamTimeout('Results load deadline expired')
                 yield rows
                 if len(rows) < 200:
                     return

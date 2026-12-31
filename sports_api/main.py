@@ -35,7 +35,7 @@ from sports_api.results import OUTCOMES, filter_results, game_date, table
 from core.forecast_rows import utc_timestamp
 from core.results import results_comparison_rows, results_summary as summarize_results
 from sports_api.results_cache import (
-    NESTED_COLUMNS, RESULTS_TIMEOUT, ResultsBusy, ResultsCache, check_deadline, memory_mib,
+    BUSY_RETRY_SECONDS, NESTED_COLUMNS, RESULTS_TIMEOUT, ResultsBusy, ResultsCache, check_deadline, memory_mib,
     monotonic as results_clock,
 )
 from sports_api.settings import PANELS, PANEL_BY_ID, TOOLS, panel_data, settings_shell, public_config
@@ -161,6 +161,7 @@ def create_app(store=None):
     app.add_middleware(GZipMiddleware, minimum_size=0)
     data_cache = {}
     results_cache = ResultsCache()
+    app.state.results_cache = results_cache
     cache_lock = Lock()
     tool_calls = deque()
     tool_lock = Lock()
@@ -422,10 +423,10 @@ def create_app(store=None):
                 raise bad_param('pin')
         deadline = request.state.results_deadline
         try:
-            snapshot, state = results_cache.get(reader, params.get('date'), deadline, request.state.id)
+            snapshot, state = results_cache.get(reader, params.get('date'), request.state.id)
         except ResultsBusy:
-            raise APIError(503, 'results_busy', 'Another Results date is loading.',
-                           headers={'Retry-After': '5'}) from None
+            raise APIError(503, 'results_busy', 'Results are loading. Try again shortly.',
+                           headers={'Retry-After': str(BUSY_RETRY_SECONDS)}) from None
         request.state.cache = state
         frame = snapshot.frame if kind == 'summary' else filter_results(snapshot.frame, params)
         fmt = params.get('fmt', 'col')

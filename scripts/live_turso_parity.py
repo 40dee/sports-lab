@@ -23,6 +23,7 @@ from sports_api.board import ReadSnapshot, load_status
 from sports_api.combo_research import build_combo_research
 from sports_api.main import create_app, digest, json_safe
 from sports_api.results import filter_results, prop_family, results_frame
+from sports_api.results_cache import load_limit_seconds
 from sports_api.settings import public_config
 from sports_api.store import TursoReader, UpstreamTimeout
 
@@ -60,8 +61,16 @@ def deadline(seconds, label):
 
 
 def endpoint_get(client, path, **kwargs):
-    with deadline(60, path):
-        return client.get(path, **kwargs)
+    # Results loads in the background; wait out results_busy for up to one load budget.
+    give_up = monotonic() + load_limit_seconds() + 60
+    while True:
+        with deadline(60, path):
+            response = client.get(path, **kwargs)
+        busy = (response.status_code == 503
+                and response.json().get('error', {}).get('code') == 'results_busy')
+        if not busy or monotonic() >= give_up:
+            return response
+        sleep(int(response.headers.get('Retry-After', 15)))
 
 
 def require(condition, message):
