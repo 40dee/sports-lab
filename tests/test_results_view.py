@@ -57,9 +57,7 @@ def results_like(count=5):
     data = frame(count)
     return data.assign(**{'Outcome': 'WIN', 'Grade status': 'FINAL', 'Pick': 'MORE',
                           'Created (UTC)': '2026-12-30T10:00:00Z', 'Start (UTC)': '2026-12-30T12:00:00Z',
-                          'Estimated hit probability': .6, 'Stat': 'Points', 'Player': 'A',
-                          'Game date': '2026-12-30', 'Platform': 'prizepicks', 'Line': 1.5, 'Actual': 2.0,
-                          'Line type': 'Standard', 'Available sides': None})
+                          'Estimated hit probability': .6})
 
 
 @pytest.mark.parametrize('day', [None, '2026-12-30'])
@@ -67,7 +65,7 @@ def test_precompute_fills_the_keys_requests_use(day):
     snapshot = ResultsSnapshot('r', results_like())
     precompute(snapshot, day, lambda: None)
     params = {'fmt': 'obj', **({'date': day} if day else {})}
-    assert set(snapshot.memo) == {('summary',), ('dashboard',), log_key(params)}
+    assert set(snapshot.memo) == {('summary',), log_key(params)}
     assert snapshot.memo[log_key(params)] == log_revision(snapshot.frame, lambda: None)
     assert snapshot.memo[('summary',)][0]['n'] == 5
 

@@ -29,7 +29,6 @@ LOAD_LIMIT_ENV = 'RESULTS_LOAD_LIMIT_SECONDS'
 REFRESH_SECONDS = 60
 FAILURE_SECONDS = 30
 BUSY_RETRY_SECONDS = 15
-DAY_VIEW_LIMIT = 4
 
 
 class ResultsBusy(Exception):
@@ -42,8 +41,6 @@ class ResultsSnapshot:
     frame: pd.DataFrame
     # Values derived from the frame, reused until this snapshot is replaced (results_view).
     memo: dict = field(default_factory=dict, compare=False)
-    # Single-date views of an all-dates snapshot, newest used last.
-    days: OrderedDict = field(default_factory=OrderedDict, compare=False)
 
 
 def memory_mib():
@@ -147,17 +144,6 @@ def load_snapshot(store, day, deadline, request_id, progress):
     return ResultsSnapshot(digest.hexdigest(), frame)
 
 
-def day_view(snapshot, day):
-    """One date's rows, filtered from the loaded all-dates snapshot instead of re-reading Turso."""
-    view = snapshot.days.get(day)
-    if view is None:
-        frame = snapshot.frame[snapshot.frame['Game date'].eq(day)].reset_index(drop=True)
-        view = snapshot.days[day] = ResultsSnapshot(snapshot.revision, frame)
-        while len(snapshot.days) > DAY_VIEW_LIMIT:
-            snapshot.days.popitem(last=False)
-    return view
-
-
 @dataclass
 class CacheEntry:
     snapshot: ResultsSnapshot
@@ -179,14 +165,6 @@ class ResultsCache:
         store = reader()
         if not callable(getattr(store, 'results_pages', None)):
             return self._get_inline(store, day)
-        snapshot, state = self._get_saved(store, request_id)
-        if day is None:
-            return snapshot, state
-        with self._lock:
-            return day_view(snapshot, day), state
-
-    def _get_saved(self, store, request_id):
-        day = None  # Only the all-dates snapshot is loaded; dates are views of it.
         with self._lock:
             entry = self._entries.get(day)
             if entry is not None:
