@@ -1,14 +1,14 @@
-"""Bounded, single-flight Results snapshots for the read-only API."""
+"""Background-loaded, single-flight Results snapshots for the read-only API."""
 
 from collections import OrderedDict
-from concurrent.futures import Future, wait
 from dataclasses import dataclass
 from hashlib import sha256
 import json
 import logging
+import math
 import os
 import resource
-from threading import Lock
+from threading import Lock, Thread
 from time import monotonic
 from types import SimpleNamespace
 
@@ -21,7 +21,13 @@ from sports_api.store import UpstreamTimeout, UpstreamUnavailable
 
 
 LOG = logging.getLogger('uvicorn.error')
+# Response building inside a request. Loading has its own budget and never holds a request open.
 RESULTS_TIMEOUT = 45
+DEFAULT_LOAD_LIMIT = 300
+LOAD_LIMIT_ENV = 'RESULTS_LOAD_LIMIT_SECONDS'
+REFRESH_SECONDS = 60
+FAILURE_SECONDS = 30
+BUSY_RETRY_SECONDS = 15
 NESTED_COLUMNS = ('Market', 'Analytical forecast')
 
 
@@ -43,12 +49,20 @@ def memory_mib():
         return round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 1)
 
 
+def load_limit_seconds():
+    try:
+        value = float(os.getenv(LOAD_LIMIT_ENV, ''))
+    except ValueError:
+        return DEFAULT_LOAD_LIMIT
+    return value if math.isfinite(value) and value > 0 else DEFAULT_LOAD_LIMIT
+
+
 def check_deadline(deadline):
     if monotonic() >= deadline:
         raise UpstreamTimeout('Results request deadline expired')
 
 
-def read_pages(store, deadline, request_id, *, metadata_only):
+def read_pages(store, deadline, request_id, progress, *, metadata_only):
     pages = iter(store.results_pages(deadline, metadata_only=metadata_only))
     page_number = 0
     while True:
@@ -58,6 +72,7 @@ def read_pages(store, deadline, request_id, *, metadata_only):
         if page is None:
             return
         page_number += 1
+        progress['revision' if metadata_only else 'data'] += 1
         LOG.info('results_page request_id=%s phase=%s page=%d duration_ms=%d rows=%d rss_mib=%.1f',
                  request_id, 'revision' if metadata_only else 'data', page_number,
                  round((monotonic() - started) * 1000), len(page), memory_mib())
@@ -74,9 +89,9 @@ def update_revision(digest, page):
         digest.update(b'\n')
 
 
-def read_revision(store, deadline, request_id):
+def read_revision(store, deadline, request_id, progress):
     digest = sha256()
-    for page in read_pages(store, deadline, request_id, metadata_only=True):
+    for page in read_pages(store, deadline, request_id, progress, metadata_only=True):
         update_revision(digest, page)
     return digest.hexdigest()
 
@@ -93,10 +108,10 @@ def parse_page(page):
     return records, grades
 
 
-def load_snapshot(store, day, deadline, request_id):
+def load_snapshot(store, day, deadline, request_id, progress):
     digest = sha256()
     earliest = {}
-    for page in read_pages(store, deadline, request_id, metadata_only=False):
+    for page in read_pages(store, deadline, request_id, progress, metadata_only=False):
         update_revision(digest, page)
         records, grades = parse_page(page)
         page_store = SimpleNamespace(items=lambda _: grades.items(),
@@ -127,80 +142,130 @@ def load_snapshot(store, day, deadline, request_id):
     return ResultsSnapshot(digest.hexdigest(), frame)
 
 
+@dataclass
+class CacheEntry:
+    snapshot: ResultsSnapshot
+    checked: float
+    state: str = 'hit'
+
+
 class ResultsCache:
-    """One expensive database reader, with same-date callers joining its future."""
+    """Serve saved snapshots at once; load and refresh them on one background thread."""
 
-    def __init__(self):
+    def __init__(self, load_limit=None):
+        self.load_limit = load_limit or load_limit_seconds()
         self._lock = Lock()
-        self._active = None
-        self._snapshots = OrderedDict()
+        self._job = None
+        self._entries = OrderedDict()
+        self._failures = {}
 
-    def get(self, reader, day, deadline, request_id):
-        check_deadline(deadline)
+    def get(self, reader, day, request_id):
+        store = reader()
+        if not callable(getattr(store, 'results_pages', None)):
+            return self._get_inline(store, day)
         with self._lock:
-            if self._active is not None:
-                active_day, future = self._active
-                if day != active_day:
-                    raise ResultsBusy
-                leader = False
-            else:
-                future = Future()
-                self._active = (day, future)
-                leader = True
-                saved = self._snapshots.get(day)
-                if saved is not None:
-                    self._snapshots.move_to_end(day)
-        if not leader:
-            finished, _ = wait((future,), timeout=max(0, deadline - monotonic()))
-            if not finished:
-                raise UpstreamTimeout('Results request deadline expired while waiting for snapshot')
-            check_deadline(deadline)
-            return future.result()
+            entry = self._entries.get(day)
+            if entry is not None:
+                self._entries.move_to_end(day)
+                served = entry.snapshot, entry.state
+                if self._job is None and monotonic() - entry.checked >= REFRESH_SECONDS:
+                    self._start(store, day, request_id)
+                return served
+            # A failed first load is reported for a short window, then may be tried again.
+            failure = self._failures.get(day)
+            if failure is not None and monotonic() < failure[1]:
+                raise failure[0]('Results background load failed')
+            if self._job is None:
+                self._failures.pop(day, None)
+                self._start(store, day, request_id)
+        raise ResultsBusy
 
+    def join(self, timeout=None):
+        """Wait for the current background job, if any. Used by tests."""
+        job = self._job
+        if job is not None:
+            job.join(timeout)
+
+    def _start(self, store, day, request_id):
+        # Caller holds the lock. The thread cannot clear _job until it is released.
+        job = Thread(target=self._run, args=(store, day, request_id), daemon=True,
+                     name='results-load')
+        job.start()
+        self._job = job
+
+    def _save(self, day, entry):
+        with self._lock:
+            self._entries[day] = entry
+            self._entries.move_to_end(day)
+            while len(self._entries) > 2:
+                self._entries.popitem(last=False)
+
+    def _run(self, store, day, request_id):
+        started = monotonic()
+        deadline = started + self.load_limit
+        progress = {'data': 0, 'revision': 0}
+        with self._lock:
+            saved = self._entries.get(day)
         try:
-            result = self._load(reader, day, saved, deadline, request_id)
+            if saved is not None:
+                if read_revision(store, deadline, request_id, progress) == saved.snapshot.revision:
+                    saved.state, saved.checked = 'hit', monotonic()
+                    return
+                saved.state = 'settling'
+            snapshot = load_snapshot(store, day, deadline, request_id, progress)
+            confirmed = read_revision(store, deadline, request_id, progress)
             check_deadline(deadline)
-            future.set_result(result)
-            return result
-        except BaseException as error:
-            future.set_exception(error)
-            raise
+            if snapshot.revision == confirmed:
+                self._save(day, CacheEntry(snapshot, monotonic()))
+            elif saved is None:
+                self._save(day, CacheEntry(snapshot, monotonic(), 'settling'))
+            else:
+                # Keep the last consistent snapshot until a later refresh succeeds.
+                saved.checked = monotonic()
+            LOG.info('results_load_done request_id=%s data_pages_completed=%d '
+                     'revision_pages_completed=%d elapsed_s=%.1f rss_mib=%.1f',
+                     request_id, progress['data'], progress['revision'],
+                     monotonic() - started, memory_mib())
+        except Exception as error:
+            now = monotonic()
+            LOG.warning('%s request_id=%s data_pages_completed=%d revision_pages_completed=%d '
+                        'elapsed_s=%.1f error=%s rss_mib=%.1f',
+                        'results_load_limit' if now >= deadline else 'results_load_failed',
+                        request_id, progress['data'], progress['revision'], now - started,
+                        type(error).__name__, memory_mib())
+            if saved is not None:
+                saved.state, saved.checked = 'stale', now
+            else:
+                kind = (type(error) if isinstance(error, (UpstreamTimeout, UpstreamUnavailable))
+                        else RuntimeError)
+                with self._lock:
+                    self._failures = {key: value for key, value in self._failures.items()
+                                      if value[1] > now}
+                    self._failures[day] = (kind, now + FAILURE_SECONDS)
         finally:
             with self._lock:
-                self._active = None
+                self._job = None
 
-    def _load(self, reader, day, saved, deadline, request_id):
+    def _get_inline(self, store, day):
+        """Injected in-memory stores (parity tests) have no transport, so load directly."""
+        saved = self._entries.get(day)
         try:
-            store = reader()
-            if callable(getattr(store, 'results_pages', None)):
-                revision = read_revision(store, deadline, request_id) if saved is not None else None
-                if saved is not None and revision == saved.revision:
-                    return saved, 'hit'
-                snapshot = load_snapshot(store, day, deadline, request_id)
-                confirmed = read_revision(store, deadline, request_id)
-            else:
-                # The injected in-memory stores used by parity tests have no transport.
-                revision = store.versions('forecast', 'grade')
-                if saved is not None and revision == saved.revision:
-                    return saved, 'hit'
-                frame = results_frame(store)
-                if day is not None:
-                    frame = frame[frame['Game date'].eq(day)].copy()
-                for column in NESTED_COLUMNS:
-                    frame[column] = frame[column].map(
-                        lambda value: json.dumps(value) if value is not None else None)
-                snapshot = ResultsSnapshot(revision, frame)
-                confirmed = store.versions('forecast', 'grade')
-            check_deadline(deadline)
+            revision = store.versions('forecast', 'grade')
+            if saved is not None and revision == saved.snapshot.revision:
+                return saved.snapshot, 'hit'
+            frame = results_frame(store)
+            if day is not None:
+                frame = frame[frame['Game date'].eq(day)].copy()
+            for column in NESTED_COLUMNS:
+                frame[column] = frame[column].map(
+                    lambda value: json.dumps(value) if value is not None else None)
+            snapshot = ResultsSnapshot(revision, frame)
+            confirmed = store.versions('forecast', 'grade')
         except (UpstreamUnavailable, UpstreamTimeout):
             if saved is None:
                 raise
-            return saved, 'stale'
-        if snapshot.revision != confirmed:
+            return saved.snapshot, 'stale'
+        if revision != confirmed:
             return snapshot, 'settling'
-        with self._lock:
-            self._snapshots[day] = snapshot
-            self._snapshots.move_to_end(day)
-            while len(self._snapshots) > 2:
-                self._snapshots.popitem(last=False)
+        self._save(day, CacheEntry(snapshot, monotonic()))
         return snapshot, 'miss'

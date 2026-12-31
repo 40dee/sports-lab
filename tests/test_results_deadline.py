@@ -1,11 +1,11 @@
 import json
+import logging
 import os
 from pathlib import Path
 import resource
 import sqlite3
 import subprocess
 import sys
-from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from threading import Event
 from time import monotonic
@@ -33,10 +33,11 @@ class SQLiteReader(TursoReader):
         self.data_pages = 0
         self.block = None
         self.expire = False
+        self.slow = 0
 
     def _select(self, sql, args=(), *, timeout=5, operation=None, session=None, deadline=None):
         if deadline is not None:
-            assert 0 < timeout <= 5
+            assert 0 < timeout <= 10
             assert timeout <= max(0, deadline - monotonic()) + .015
         if operation == 'Results data page':
             self.data_pages += 1
@@ -46,6 +47,9 @@ class SQLiteReader(TursoReader):
                 assert release.wait(5)
             if self.expire:
                 raise UpstreamTimeout('simulated transport deadline')
+            if self.slow:
+                self.slow -= 1
+                raise UpstreamTimeout('simulated slow page')
         with sqlite3.connect(self.path) as db:
             return db.execute(sql, args).fetchall()
 
@@ -90,120 +94,143 @@ def client(store):
     return TestClient(create_app(store), headers={'Authorization': 'Bearer results-test'})
 
 
-def test_same_date_routes_share_load_and_other_date_gets_retry_after(tmp_path, monkeypatch):
+def loaded(api, url):
+    """Request, wait for the background job, then request the saved result."""
+    api.get(url)
+    api.app.state.results_cache.join(10)
+    response = api.get(url)
+    api.app.state.results_cache.join(10)
+    return response
+
+
+@pytest.fixture(autouse=True)
+def secret(monkeypatch):
     monkeypatch.setenv('API_SECRET', 'results-test')
-    store = fixture(tmp_path / 'single-flight.db')
-    entered, release, joined = Event(), Event(), Event()
+
+
+def assert_busy(response):
+    assert response.status_code == 503
+    assert response.headers['Retry-After'] == '15'
+    assert response.json()['error']['code'] == 'results_busy'
+
+
+def test_first_load_is_busy_at_once_and_shared(tmp_path):
+    store = fixture(tmp_path / 'busy.db')
+    entered, release = Event(), Event()
     store.block = (entered, release)
-    real_wait = results_cache.wait
-
-    def observed_wait(*args, **kwargs):
-        joined.set()
-        return real_wait(*args, **kwargs)
-
-    monkeypatch.setattr(results_cache, 'wait', observed_wait)
     api = client(store)
-    with ThreadPoolExecutor(2) as pool:
-        try:
-            log = pool.submit(api.get, f'/v1/results?date={DAY}')
-            assert entered.wait(5)
-            summary = pool.submit(api.get, f'/v1/results/summary?date={DAY}')
-            assert joined.wait(5)
-            busy = api.get('/v1/results?date=2026-12-29')
-            assert busy.status_code == 503
-            assert busy.headers['Retry-After'] == '5'
-            assert busy.json()['error']['code'] == 'results_busy'
-        finally:
-            release.set()
-        assert log.result().status_code == summary.result().status_code == 200
+    try:
+        started = monotonic()
+        assert_busy(api.get(f'/v1/results?date={DAY}'))
+        assert entered.wait(5)
+        assert_busy(api.get(f'/v1/results/summary?date={DAY}'))
+        assert_busy(api.get('/v1/results?date=2026-12-29'))
+        assert monotonic() - started < 4  # The load is still blocked.
+    finally:
+        release.set()
+    api.app.state.results_cache.join(10)
+    assert api.get(f'/v1/results?date={DAY}').status_code == 200
+    assert api.get(f'/v1/results/summary?date={DAY}').status_code == 200
     assert store.data_pages == 1
 
 
-def test_deadline_and_error_release_lock(tmp_path, monkeypatch):
-    monkeypatch.setenv('API_SECRET', 'results-test')
-    store = fixture(tmp_path / 'deadline.db')
+def test_saved_results_served_while_refresh_runs(tmp_path, monkeypatch):
+    store = fixture(tmp_path / 'refresh.db')
     api = client(store)
-    store.expire = True
-    response = api.get('/v1/results')
-    assert response.status_code == 504
-    assert response.json()['error']['code'] == 'timeout'
-    store.expire = False
-    assert api.get(f'/v1/results/summary?date={DAY}').status_code == 200
-    cache = ResultsCache()
-    with pytest.raises(UpstreamUnavailable):
-        cache.get(lambda: (_ for _ in ()).throw(UpstreamUnavailable()), None, monotonic() + 2, 'test')
-    with pytest.raises(UpstreamTimeout):
-        cache.get(lambda: store, None, monotonic() - 1, 'expired')
-    assert cache.get(lambda: store, None, monotonic() + 2, 'retry')[1] == 'miss'
-
-
-@pytest.mark.parametrize('failure', (UpstreamTimeout, UpstreamUnavailable))
-def test_saved_results_served_stale_when_turso_fails(tmp_path, monkeypatch, failure):
-    monkeypatch.setenv('API_SECRET', 'results-test')
-    store = fixture(tmp_path / 'stale.db')
-    api = client(store)
-    saved = api.get(f'/v1/results?date={DAY}').json()
-
-    def fail(*args, **kwargs):
-        raise failure('simulated Turso failure')
-
-    monkeypatch.setattr(store, 'results_pages', fail)
-    response = api.get(f'/v1/results?date={DAY}')
-    assert response.status_code == 200
-    assert response.json()['meta']['stale'] is True
-    assert response.json()['data'] == saved['data']
-    assert response.json()['page']['pin'] == saved['page']['pin']
-    # With nothing saved for a date, the failure still surfaces.
-    expected = 504 if failure is UpstreamTimeout else 503
-    assert api.get('/v1/results?date=2026-12-29').status_code == expected
-
-
-def test_join_timeout_does_not_release_leaders_slot(tmp_path):
-    store = fixture(tmp_path / 'join-deadline.db')
-    cache = ResultsCache()
+    url = f'/v1/results?date={DAY}&fmt=obj'
+    saved = loaded(api, url).json()
+    store.write('grade', '000000', {'status': 'FINAL', 'outcome': 'WIN', 'actual': 24}, 'new')
     entered, release = Event(), Event()
     store.block = (entered, release)
-    with ThreadPoolExecutor(1) as pool:
-        leader = pool.submit(cache.get, lambda: store, DAY, monotonic() + 5, 'leader')
-        try:
-            assert entered.wait(2)
-            with pytest.raises(UpstreamTimeout):
-                cache.get(lambda: store, DAY, monotonic() + .01, 'waiter')
-            with pytest.raises(results_cache.ResultsBusy):
-                cache.get(lambda: store, None, monotonic() + 2, 'other')
-        finally:
-            release.set()
-        assert leader.result()[1] == 'miss'
+    monkeypatch.setattr(results_cache, 'REFRESH_SECONDS', 0)
+    try:
+        assert api.get(url).json()['data'] == saved['data']
+        assert entered.wait(5)
+        during = api.get(url).json()
+        assert during['data'] == saved['data'] and during['meta']['settling'] is True
+    finally:
+        release.set()
+    api.app.state.results_cache.join(10)
+    assert api.get(url).json()['data'] != saved['data']
 
 
-def test_deadline_checked_between_pages(tmp_path, monkeypatch):
-    store = fixture(tmp_path / 'pages.db', 201)
+def test_slow_page_is_retried_once(tmp_path):
+    store = fixture(tmp_path / 'retry.db')
+    store.slow = 1
+    assert loaded(client(store), '/v1/results').status_code == 200
+    assert store.data_pages == 2
+
+
+def test_second_slow_attempt_fails_then_can_be_retried(tmp_path):
+    store = fixture(tmp_path / 'slow.db')
+    store.slow = 2
+    api = client(store)
+    response = loaded(api, '/v1/results')
+    assert response.status_code == 504
+    assert response.json()['error']['code'] == 'timeout'
+    assert store.data_pages == 2
+    api.app.state.results_cache._failures.clear()
+    assert loaded(api, '/v1/results').status_code == 200
+
+
+def test_load_limit_logs_pages_completed(tmp_path, monkeypatch, caplog):
+    store = fixture(tmp_path / 'limit.db', 201)
+    monkeypatch.setenv('RESULTS_LOAD_LIMIT_SECONDS', '5')
     clock = [monotonic()]
-    deadline = clock[0] + 5
     monkeypatch.setattr(results_cache, 'monotonic', lambda: clock[0])
     original = results_cache.parse_page
 
     def reduce_page(page):
         reduced = original(page)
-        clock[0] = deadline
+        clock[0] += 10
         return reduced
 
     monkeypatch.setattr(results_cache, 'parse_page', reduce_page)
-    cache = ResultsCache()
-    with pytest.raises(UpstreamTimeout):
-        cache.get(lambda: store, None, deadline, 'deadline')
-    assert store.data_pages == 1
-    monkeypatch.setattr(results_cache, 'parse_page', original)
-    assert cache.get(lambda: store, DAY, monotonic() + 5, 'retry')[1] == 'miss'
+    api = client(store)
+    with caplog.at_level(logging.INFO, logger='uvicorn.error'):
+        assert_busy(api.get('/v1/results'))
+        api.app.state.results_cache.join(10)
+    assert 'results_load_limit' in caplog.text
+    assert 'data_pages_completed=1 revision_pages_completed=0' in caplog.text
+    assert api.get('/v1/results').status_code == 504
+
+
+@pytest.mark.parametrize('value, expected', (
+    ('', 300), ('120', 120), ('0', 300), ('-1', 300), ('inf', 300), ('soon', 300)))
+def test_load_limit_is_configurable(monkeypatch, value, expected):
+    monkeypatch.setenv('RESULTS_LOAD_LIMIT_SECONDS', value)
+    assert ResultsCache().load_limit == expected
+
+
+@pytest.mark.parametrize('failure', (UpstreamTimeout, UpstreamUnavailable))
+def test_saved_results_served_stale_when_turso_fails(tmp_path, monkeypatch, failure):
+    store = fixture(tmp_path / 'stale.db')
+    api = client(store)
+    url = f'/v1/results?date={DAY}'
+    saved = loaded(api, url).json()
+
+    def fail(*args, **kwargs):
+        raise failure('simulated Turso failure')
+
+    monkeypatch.setattr(store, 'results_pages', fail)
+    monkeypatch.setattr(results_cache, 'REFRESH_SECONDS', 0)
+    api.get(url)
+    api.app.state.results_cache.join(10)
+    response = api.get(url)
+    api.app.state.results_cache.join(10)
+    assert response.status_code == 200
+    assert response.json()['meta']['stale'] is True
+    assert response.json()['data'] == saved['data']
+    assert response.json()['page']['pin'] == saved['page']['pin']
 
 
 def test_revision_tracks_new_changed_deleted_and_missing_grade(tmp_path, monkeypatch):
-    monkeypatch.setenv('API_SECRET', 'results-test')
+    monkeypatch.setattr(results_cache, 'REFRESH_SECONDS', 0)
     store = fixture(tmp_path / 'revisions.db')
     api = client(store)
 
     def read():
-        response = api.get(f'/v1/results?date={DAY}&fmt=obj')
+        response = loaded(api, f'/v1/results?date={DAY}&fmt=obj')
         assert response.status_code == 200
         return response.json()
 
@@ -259,6 +286,8 @@ if __name__ == '__main__':
     api = client(store)
     query = f'?date={DAY}' if scope == 'date' else ''
     started = monotonic()
+    assert api.get('/v1/results' + query).status_code == 503
+    api.app.state.results_cache.join(40)
     response = api.get('/v1/results' + query)
     elapsed = monotonic() - started
     assert response.status_code == 200, response.text
