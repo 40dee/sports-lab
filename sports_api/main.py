@@ -34,8 +34,9 @@ from sports_api.meta import with_ages
 from sports_api.results import OUTCOMES, filter_results, game_date, table
 from core.forecast_rows import utc_timestamp
 from core.results import results_comparison_rows, results_summary as summarize_results
+from sports_api.results_view import log_revision, records, remember
 from sports_api.results_cache import (
-    BUSY_RETRY_SECONDS, NESTED_COLUMNS, RESULTS_TIMEOUT, ResultsBusy, ResultsCache, check_deadline, memory_mib,
+    BUSY_RETRY_SECONDS, RESULTS_TIMEOUT, ResultsBusy, ResultsCache, check_deadline, memory_mib,
     monotonic as results_clock,
 )
 from sports_api.settings import PANELS, PANEL_BY_ID, TOOLS, panel_data, settings_shell, public_config
@@ -215,6 +216,7 @@ def create_app(store=None):
             'rev': getattr(request.state, 'rev', None),
             'status': response.status_code,
             **({'rss_mib': memory_mib()} if is_results else {}),
+            **({'view': request.state.view} if getattr(request.state, 'view', None) else {}),
             **({'error_code': getattr(request.state, 'error_code', None)}
                if response.status_code in (503, 504) else {}),
         }))
@@ -435,39 +437,29 @@ def create_app(store=None):
             cols = list(frame.columns)
             total = len(frame)
             pages = ceil(total / size)
-            # Hash the same served-data projection without materializing the full pick log.
-            nested = {cols.index(column) for column in NESTED_COLUMNS}
-            rev_hash = sha1()
-            rev_hash.update(b'{"cols":' + json.dumps(cols, separators=(',', ':')).encode() + b',"rows":[')
-            visible = []
-            start, end = (page - 1) * size, page * size
-            for index, values in enumerate(frame.itertuples(index=False, name=None)):
-                if index % 200 == 0:
-                    check_deadline(deadline)
-                record = {column: json_safe(json.loads(value)) if i in nested and isinstance(value, str)
-                          else json_safe(value)
-                          for i, (column, value) in enumerate(zip(cols, values))}
-                if index:
-                    rev_hash.update(b',')
-                rev_hash.update(json.dumps(record, sort_keys=True, separators=(',', ':'),
-                                           allow_nan=False).encode())
-                if start <= index < end:
-                    visible.append(record)
-            rev_hash.update(b']}')
-            rev = rev_hash.hexdigest()[:12]
+            check = lambda: check_deadline(deadline)
+            # Every filter is part of the key; page and page size do not change the revision.
+            rev, reused = remember(snapshot, ('log', *sorted(params.items() - {('fmt', fmt)})),
+                                   lambda: log_revision(frame, json_safe, check))
+            request.state.view = 'reused' if reused else 'built'
             if pin is not None and pin != rev:
                 raise APIError(409, 'snap_changed', 'New data is available.', {'pin': rev})
             if page > max(1, pages):
                 raise bad_param('page')
             pagination = {'page': page, 'page_size': size, 'total': total,
                           'pages': pages, 'pin': rev}
+            start = (page - 1) * size
+            visible = list(records(frame.iloc[start:start + size], json_safe, check))
             body = table(cols, visible, fmt)
             params.update(page=page, page_size=size)
         elif kind == 'summary':
-            summary = summarize_results(frame)
-            body = {'n': summary.wins + summary.losses, 'hit_rate': summary.hit_rate,
-                    'brier': summary.brier}
-            rev = digest(body)
+            def build():
+                summary = summarize_results(frame)
+                body = {'n': summary.wins + summary.losses, 'hit_rate': summary.hit_rate,
+                        'brier': summary.brier}
+                return body, digest(body)
+            (body, rev), reused = remember(snapshot, ('summary',), build)
+            request.state.view = 'reused' if reused else 'built'
         else:
             ordered = frame.assign(_start=frame['Start (UTC)'].map(utc_timestamp))
             ordered = ordered.sort_values(['_start', 'ID'], ascending=[False, True])
