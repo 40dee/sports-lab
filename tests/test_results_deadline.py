@@ -304,3 +304,16 @@ if __name__ == '__main__':
     print(json.dumps({'scope': scope, 'cold_seconds': round(elapsed, 3),
                       'peak_mib': round(peak_kib / 1024, 1),
                       'rows': response.json()['page']['total']}))
+
+
+def test_repeat_requests_reuse_built_values_without_changing_them(tmp_path):
+    path = tmp_path / 'data.db'
+    fixture(path, 30)
+    api = client(SQLiteReader(path))
+    for url in ('/v1/results/summary', '/v1/results?fmt=obj&page_size=10',
+                '/v1/results?fmt=obj&page_size=10&page=2', f'/v1/results?date={DAY}'):
+        first, again = loaded(api, url), loaded(api, url)
+        assert first.status_code == again.status_code == 200
+        for part in ('data', 'page'):
+            assert first.json().get(part) == again.json().get(part)
+        assert first.headers['ETag'] == again.headers['ETag']

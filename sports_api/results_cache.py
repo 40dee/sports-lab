@@ -1,7 +1,7 @@
 """Background-loaded, single-flight Results snapshots for the read-only API."""
 
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from hashlib import sha256
 import json
 import logging
@@ -39,6 +39,8 @@ class ResultsBusy(Exception):
 class ResultsSnapshot:
     revision: object
     frame: pd.DataFrame
+    # Values derived from the frame, reused until this snapshot is replaced (results_view).
+    memo: dict = field(default_factory=dict, compare=False)
 
 
 def memory_mib():
