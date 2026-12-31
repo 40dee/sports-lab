@@ -1,4 +1,5 @@
 import 'server-only';
+import { apiError } from './errors';
 
 export async function readApi(path, params = {}) {
   const base = process.env.SPORTS_API_URL?.trim();
@@ -19,12 +20,7 @@ export async function readApi(path, params = {}) {
     });
     if (!response.ok) {
       const payload = await response.json().catch(() => null);
-      const code = payload?.error?.code;
-      const error = new Error(`Sports API returned HTTP ${response.status}.`);
-      error.status = response.status;
-      if (['no_snapshot', 'upstream_unavailable', 'timeout', 'unauthorized'].includes(code)) {
-        error.code = code;
-      }
+      const error = apiError(response.status, payload, response.headers.get('retry-after'));
       throw error;
     }
     return await response.json();
