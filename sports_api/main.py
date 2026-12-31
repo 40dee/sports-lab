@@ -140,6 +140,7 @@ def create_app(store=None):
     results_cache = ResultsCache()
     app.state.results_cache = results_cache
     cache_lock = Lock()
+    combo_build_lock = Lock()
     tool_calls = deque()
     tool_lock = Lock()
     health = {}
@@ -324,13 +325,19 @@ def create_app(store=None):
     def combos(request: Request):
         sections, columns = combo_params(request.query_params, bad_param)
         reference = datetime.now(timezone.utc)
-        payload, ready, stale, settling = board_response(
-            request, ('combos', sections), reference,
-            ('combo_suggestions', 'combo', 'combo_grade', 'combo_played', 'combo_actual',
-             'goblin_combo', 'forecast', 'grade', 'injury_news', 'board', 'board_run', 'coverage',
-             'health', 'odds_refresh'),
-            lambda db: build_combos(db, reference, sections),
-        )
+        # One build at a time: page reloads must not stack copies of the same read in memory.
+        with combo_build_lock:
+            started = monotonic()
+            LOG.info('combos_start request_id=%s rss_mib=%.1f', request.state.id, memory_mib())
+            payload, ready, stale, settling = board_response(
+                request, ('combos', sections), reference,
+                ('combo_suggestions', 'combo', 'combo_grade', 'combo_played', 'combo_actual',
+                 'goblin_combo', 'forecast', 'grade', 'injury_news', 'board', 'board_run', 'coverage',
+                 'health', 'odds_refresh'),
+                lambda db: build_combos(db, reference, sections),
+            )
+            LOG.info('combos_done request_id=%s elapsed_s=%.1f rss_mib=%.1f',
+                     request.state.id, monotonic() - started, memory_mib())
         if columns:
             payload = {key: [{field: combo[field] for field in columns if field in combo} for combo in records]
                        if key in ('suggestions', 'goblin', 'played') else records

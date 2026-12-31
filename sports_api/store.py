@@ -10,6 +10,8 @@ from urllib.parse import urlsplit
 import requests
 from urllib3.util import Timeout
 
+from sports_api.memory import memory_mib
+
 
 LOG = logging.getLogger('uvicorn.error')
 # A Results page call that has not finished in this time is slow and is retried once.
@@ -22,6 +24,11 @@ class UpstreamUnavailable(Exception):
 
 class UpstreamTimeout(Exception):
     pass
+
+
+def log_page(namespace, kind, page, started, rows):
+    LOG.info('store_page namespace=%s kind=%s page=%d duration_ms=%d rows=%d rss_mib=%.1f',
+             namespace, kind, page, round((monotonic() - started) * 1000), rows, memory_mib())
 
 
 class TursoReader:
@@ -106,12 +113,17 @@ class TursoReader:
 
     def _pages(self, expression, namespace):
         cursor = ''
+        page = 0
         while True:
+            started = monotonic()
+            page += 1
             predicate = " AND key GLOB 'the_odds_api_game_v2:*'" if namespace == 'source' else ''
             rows = self._select(
                 f'SELECT key,{expression} FROM sports_records '
                 f'WHERE namespace=? AND key>?{predicate} ORDER BY key LIMIT 200', (namespace, cursor),
                 operation=f'{namespace} page ({expression})')
+            log_page(namespace, 'updated' if expression == 'updated' else 'payload', page, started,
+                     len(rows))
             yield from rows
             if len(rows) < 200:
                 return
@@ -119,6 +131,58 @@ class TursoReader:
 
     def items(self, namespace):
         return [(key, json.loads(value)) for key, value in self._pages('payload', namespace)]
+
+    def _projected_pages(self, namespace, expression):
+        """Page a namespace 200 keys at a time, selecting only `expression` from each record."""
+        cursor = ''
+        page = 0
+        while True:
+            started = monotonic()
+            page += 1
+            rows = self._select(
+                f"""WITH page AS MATERIALIZED (
+                       SELECT key,payload FROM sports_records
+                       WHERE namespace=? AND key>? ORDER BY key LIMIT 200
+                   )
+                   SELECT key,{expression} FROM page ORDER BY key""",
+                (namespace, cursor), operation=f'{namespace} projected page')
+            log_page(namespace, 'projected', page, started, len(rows))
+            yield from rows
+            if len(rows) < 200:
+                return
+            cursor = rows[-1][0]
+
+    def combo_summaries(self):
+        """The only combo fields hit rates use: day, size and each leg's tier and direction."""
+        expression = """json_object(
+            'day', page.payload -> '$.day', 'size', page.payload -> '$.size',
+            'legs', json((SELECT json_group_array(json_object(
+                        'direction', leg.value -> '$.direction',
+                        'card', json_object('Line Type', leg.value -> '$.card."Line Type"')))
+                    FROM json_each(page.payload, '$.legs') AS leg)))"""
+        for key, value in self._projected_pages('combo', expression):
+            yield key, json.loads(value)
+
+    def combo_grade_states(self):
+        for key, state in self._projected_pages('combo_grade', "page.payload -> '$.state'"):
+            # A grade without a state keeps the caller's own default.
+            yield key, {} if state is None else {'state': json.loads(state)}
+
+    def goblin_forecasts(self, keys):
+        """Frozen card and projection only, without the saved research snapshot."""
+        keys = list(dict.fromkeys(keys))
+        result = {}
+        for offset in range(0, len(keys), 100):
+            batch = keys[offset:offset + 100]
+            started = monotonic()
+            rows = self._select(
+                """SELECT key, json_object('card', payload -> '$.card',
+                       'result', json_object('projection', payload -> '$.result.projection'))
+                   FROM sports_records WHERE namespace='forecast' AND key IN ("""
+                + ','.join('?' * len(batch)) + ')', tuple(batch), operation='goblin forecast read')
+            log_page('forecast', 'goblin', offset // 100 + 1, started, len(rows))
+            result.update((key, json.loads(value)) for key, value in rows)
+        return result
 
     def research_forecast_items(self):
         return [(key, json.loads(value)) for key, value in self._pages(

@@ -49,7 +49,9 @@ def suggestions(store, reference, *, tier=None):
 def goblin_combos(store, reference):
     pairs = sorted(store.items(NAMESPACE), key=lambda item: item[1]['created_at'], reverse=True)
     output = []
-    forecasts = read_many(store, 'forecast', (leg['forecast_id'] for _, pair in pairs for leg in pair['legs']))
+    wanted = tuple(leg['forecast_id'] for _, pair in pairs for leg in pair['legs'])
+    compact = getattr(store, 'goblin_forecasts', None)
+    forecasts = compact(wanted) if callable(compact) else read_many(store, 'forecast', wanted)
     grades = read_many(store, 'grade', (leg['forecast_id'] for _, pair in pairs for leg in pair['legs']))
     output.extend(
         {**combo, 'kind': 'suggestion', 'outcome': 'Pending',
@@ -98,9 +100,13 @@ def played_combos(store, reference):
 def build_combos(store, reference, sections):
     builders = {'suggestions': suggestions, 'goblin': goblin_combos, 'played': played_combos}
     payload = {name: builder(store, reference) for name, builder in builders.items() if name in sections}
-    combos = dict(store.items('combo'))
+    # Hit rates read every combo ever saved, so ask the store for just the fields they use.
+    summaries = getattr(store, 'combo_summaries', None)
+    combos = dict(summaries()) if callable(summaries) else dict(store.items('combo'))
     combos.pop('dashboard:goblin-suggestions', None)
-    rows = combo_hit_rates(combos, dict(store.items('combo_grade')), 'Standard + Goblin', 'All dates')
+    states = getattr(store, 'combo_grade_states', None)
+    grades = dict(states()) if callable(states) else dict(store.items('combo_grade'))
+    rows = combo_hit_rates(combos, grades, 'Standard + Goblin', 'All dates')
     counts = ('Full combo hits', 'Misses', 'Settled combos', 'Pending', 'Tie / DNP review')
     by_size = [{'tier': tier, **row,
                 'Hit rate': row['Full combo hits'] / row['Settled combos'] if row['Settled combos'] else None}
