@@ -130,3 +130,13 @@ def test_a_board_replaced_between_reads_is_not_mixed():
     store.board_cards_at = replaced
     with pytest.raises(BoardChanged):
         build_plays(ReadSnapshot(store), REFERENCE, params())
+
+
+def test_build_logs_time_and_memory_per_step(caplog):
+    with caplog.at_level('INFO', logger='uvicorn.error'):
+        build_plays(ReadSnapshot(seeded()), REFERENCE, params(view='model'))
+    lines = [record.getMessage() for record in caplog.records if record.getMessage().startswith('plays_step')]
+    names = [line.split('name=')[1].split()[0] for line in lines]
+    assert {'board_read', 'forecasts_read', 'forecasts_index', 'sources', 'filter_picks', 'shown_rows',
+            'saved_quotes', 'line_checks', 'ready', 'order', 'cards', 'consensus', 'total'} <= set(names)
+    assert all(' duration_ms=' in line and ' cpu_ms=' in line and ' rss_mib=' in line for line in lines)
