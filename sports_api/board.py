@@ -79,6 +79,7 @@ class ReadSnapshot:
         self.store = store
         self.by_namespace = {}
         self.by_key = {}
+        self.cards = None
 
     def __getattr__(self, name):
         return getattr(self.store, name)
@@ -90,6 +91,13 @@ class ReadSnapshot:
         if record not in self.by_key:
             self.by_key[record] = self.store.get(namespace, key)
         return self.by_key[record]
+
+    def prizepicks_board_cards(self):
+        if self.cards is None:
+            reader = getattr(self.store, 'prizepicks_board_cards', None)
+            self.cards = (reader() if callable(reader)
+                          else (self.get('board', 'board') or {}).get('v4_rows') or [])
+        return self.cards
 
     def items(self, namespace):
         if namespace not in self.by_namespace:
