@@ -312,6 +312,57 @@ class TursoReader:
         LOG.info('store_board_cards rows=%d rss_mib=%.1f', len(cards), memory_mib())
         return cards
 
+    # What Plays needs from a row to filter it and to compare sportsbook prices.
+    SLATE_CARD_FIELDS = BOARD_CARD_FIELDS + (
+        'Stat', 'Decoded', 'Available Sides', 'Direction', 'Odds', 'Market ID', 'Provider fetched at',
+    )
+
+    def board_slate(self, day):
+        """Today's board rows, every platform, trimmed to SLATE_CARD_FIELDS.
+
+        Returns (positions, rows) in board order; positions let `board_cards_at` fetch full rows.
+        """
+        pacific = ZoneInfo('America/Los_Angeles')
+        first = date.fromisoformat(day)
+        # Providers can differ by up to 15 minutes, which is the comparison's matching window.
+        start, end = (datetime.combine(d, time.min, pacific).astimezone(timezone.utc)
+                      for d in (first, first + timedelta(days=1)))
+        bounds = ((start - timedelta(minutes=15)).isoformat(), (end + timedelta(minutes=15)).isoformat())
+        paths = [f'''card.value -> '$."{name}"\'''' for name in self.SLATE_CARD_FIELDS]
+        fields = ','.join(f"'{name}', {path}" for name, path in zip(self.SLATE_CARD_FIELDS, paths))
+        # One character per field: 1 means the row never had it, which differs from a saved null.
+        missing = ' || '.join(f'(({path}) IS NULL)' for path in paths)
+        tipoff = '''card.value ->> '$."Start (UTC)"\''''
+        records = self._select(
+            f"""SELECT card.key, json_object({fields}), {missing}
+                FROM sports_records AS r, json_each(r.payload, '$.v4_rows') AS card
+                WHERE r.namespace='board' AND r.key='board' AND {tipoff} IS NOT NULL
+                      AND (julianday({tipoff}) IS NULL
+                           OR (julianday({tipoff}) >= julianday(?) AND julianday({tipoff}) < julianday(?)))
+                ORDER BY card.key""",
+            bounds, timeout=20, operation='board slate rows', label='namespace=board cards=slate')
+        positions, rows = [], []
+        for position, fields_json, absent in records:
+            row = json.loads(fields_json)
+            for name, flag in zip(self.SLATE_CARD_FIELDS, str(absent)):
+                if flag == '1':
+                    del row[name]
+            positions.append(int(position))
+            rows.append(row)
+        LOG.info('store_board_slate rows=%d rss_mib=%.1f', len(rows), memory_mib())
+        return positions, rows
+
+    def board_cards_at(self, positions):
+        """Complete board rows at these positions, as saved."""
+        records = self._select(
+            """SELECT card.key, card.value
+               FROM sports_records AS r, json_each(r.payload, '$.v4_rows') AS card
+               WHERE r.namespace='board' AND r.key='board'
+                     AND card.key IN (SELECT value FROM json_each(?))""",
+            (json.dumps(list(positions)),), timeout=20, operation='board shown cards',
+            label='namespace=board cards=shown')
+        return {int(position): json.loads(value) for position, value in records}
+
     # Large namespaces whose records are added once; counting them never opens a payload.
     COUNT_ONLY = ('combo', 'combo_grade', 'forecast', 'grade', 'monte_carlo_results')
 
