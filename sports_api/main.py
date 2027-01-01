@@ -23,7 +23,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse, Response
 
 from core.slate import slate_day
-from core.board_payload import build_plays
+from core.board_payload import BoardChanged, build_plays
 from core.combo_payload import build_combos
 from sports_api.board import ReadSnapshot, combo_params, load_status, plays_params, read_params
 from sports_api.combo_research import RESEARCH_NAMESPACES, RESEARCH_SECTIONS, build_combo_research
@@ -280,6 +280,10 @@ def create_app(store=None):
                     if saved is not None:
                         return saved, False, False, False
                     raise APIError(503, 'no_snapshot', 'No complete board snapshot is available.')
+            except BoardChanged:
+                if saved is None:
+                    raise UpstreamUnavailable from None
+                return saved, False, True, False
             except (UpstreamUnavailable, UpstreamTimeout):
                 if saved is None:
                     raise

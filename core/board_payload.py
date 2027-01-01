@@ -4,6 +4,7 @@ from functools import partial
 
 from injury_news import card_news_key
 from line_edges import saved_quotes
+from market_compare import fuzzy_name_match
 
 from core.forecast_rows import fantasy_weights, identity, market_columns, market_signature, utc_timestamp
 from core.play_evidence import (
@@ -18,6 +19,10 @@ from core.plays import (
     board_sharp_records, board_sources, play_card_data,
 )
 from core.slate import slate_day
+
+
+class BoardChanged(Exception):
+    pass
 
 
 STAT_LABELS = {
@@ -48,9 +53,35 @@ def list_card(card, frozen, health, checks, store, warning, *, freshness, consen
     return {key: data[key] for key in CARD_FIELDS}
 
 
+def shown_rows(store, records, rows, positions):
+    """Swap the trimmed candidates for full rows and keep only their sportsbook comparisons."""
+    wanted = {id(card) for card in records}
+    picked = {id(row): position for row, position in zip(rows, positions) if id(row) in wanted}
+    full = store.board_cards_at(sorted(picked.values()))
+    cards = []
+    for card in records:
+        saved = full.get(picked[id(card)])
+        if saved is None or identity(saved) != identity(card):
+            # The board was replaced between the two reads; never mix them.
+            raise BoardChanged
+        cards.append(saved)
+    players = {card.get('Player') for card in records}
+    matches = {name: any(fuzzy_name_match(player, name) for player in players)
+               for name in {row.get('Player') for row in rows}}
+    # Every PrizePicks name stays: the comparison uses them to reject ambiguous aliases.
+    comparisons = [row for row in rows
+                   if str(row.get('Platform', '')).lower() == 'prizepicks' or matches[row.get('Player')]]
+    return cards, comparisons
+
+
 def build_plays(store, reference, params):
     day = slate_day(reference)
-    rows = (store.get('board', 'board') or {}).get('v4_rows') or []
+    # The API store can read just today's rows; other stores load the saved board as before.
+    reader = getattr(store, 'board_slate', None)
+    if callable(reader):
+        positions, rows = reader(day)
+    else:
+        positions, rows = None, (store.get('board', 'board') or {}).get('v4_rows') or []
     is_fantasy = params['stat'] == ('fantasy',)
     view = 'Top plays' if params['view'] == 'model' else 'All props'
     forecasts, health, coverage, blocked, warnings = board_sources(
@@ -81,6 +112,8 @@ def build_plays(store, reference, params):
         records, forecasts, params['line_type'], params['dir'], 'All',
         saved_prediction=saved_prediction, fantasy_weights=fantasy_weights, market_columns=market_columns,
     )
+    if positions is not None and records:
+        records, rows = shown_rows(store, records, rows, positions)
     quotes = saved_quotes(store, day)[0] if records else []
     sharp = {'Sharp aligned': '✓ Sharp aligned (53.5%+)', 'Sharp 54%+': '🔥 Sharp +EV (54%+)'}
     sharp_infos = {}
