@@ -142,10 +142,12 @@ def combo_live_check(store, combo, reference=None, *, board_ready, ladder=True):
     if any(live_status_for(news_posts, *card_news_key(leg['card']), current) == 'OUT'
            for leg in combo['legs']):
         return False, 'A player was ruled out by Bluesky injury news.'
-    board = store.get('board','board') or {}
+    # Legs are PrizePicks lines; the API store can load just those instead of the whole board.
+    reader = getattr(store, 'prizepicks_board_cards', None)
+    rows = reader() if callable(reader) else (store.get('board','board') or {}).get('v4_rows') or []
     if len({str(leg['team_id']) for leg in combo['legs']}) != len(combo['legs']):
         return False,'Rebuild needed: each player must be from a different team.'
-    cards = {identity(c):c for c in board.get('v4_rows') or []}
+    cards = {identity(c):c for c in rows}
     health = (store.get('health',slate_day(current)) or {}).get('players') or {}
     line_checks=dict(store.items('odds_refresh'))
     for leg in combo['legs']:

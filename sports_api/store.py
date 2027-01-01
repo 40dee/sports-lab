@@ -286,6 +286,27 @@ class TursoReader:
                     return
                 cursor = rows[-1][0]
 
+    def prizepicks_board_cards(self):
+        """PrizePicks rows of the saved board, without downloading every sportsbook's rows."""
+        rows = self._select(
+            """SELECT card.value FROM sports_records AS r, json_each(r.payload, '$.v4_rows') AS card
+               WHERE r.namespace='board' AND r.key='board'
+                     AND lower(card.value ->> '$.Platform')='prizepicks'
+               ORDER BY card.key""",
+            timeout=15, operation='board PrizePicks cards', label='namespace=board cards=prizepicks')
+        return [json.loads(row[0]) for row in rows]
+
+    def change_stamp(self, *namespaces):
+        """One small query that differs when any record is added, removed or rewritten."""
+        marks = ','.join('?' * len(namespaces))
+        return tuple(tuple(row) for row in self._select(
+            f"""SELECT namespace, COUNT(*), MAX(updated), TOTAL(julianday(updated))
+                FROM sports_records
+                WHERE namespace IN ({marks})
+                      AND (namespace<>'source' OR key GLOB 'the_odds_api_game_v2:*')
+                GROUP BY namespace ORDER BY namespace""",
+            tuple(namespaces), timeout=30, operation='change stamp', label='change_stamp'))
+
     def versions(self, *namespaces):
         return tuple((namespace, key, updated) for namespace in namespaces
                      for key, updated in self._pages('updated', namespace))

@@ -271,9 +271,10 @@ def create_app(store=None):
                     if saved is not None:
                         return saved, False, False, False
                     raise APIError(503, 'no_snapshot', 'No complete board snapshot is available.')
-                before = db.versions(*namespaces)
+                stamp = getattr(db, 'change_stamp', None) or db.versions
+                before = stamp(*namespaces)
                 payload = json_safe(build(ReadSnapshot(db)))
-                after = db.versions(*namespaces)
+                after = stamp(*namespaces)
                 confirmed = load_status(db, day, digest)
                 if not (confirmed['import_complete'] and confirmed['preparation_complete']):
                     if saved is not None:
