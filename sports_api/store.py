@@ -312,16 +312,28 @@ class TursoReader:
         LOG.info('store_board_cards rows=%d rss_mib=%.1f', len(cards), memory_mib())
         return cards
 
+    # Large namespaces whose records are added once; counting them never opens a payload.
+    COUNT_ONLY = ('combo', 'combo_grade', 'forecast', 'grade', 'monte_carlo_results')
+
     def change_stamp(self, *namespaces):
-        """One small query that differs when any record is added, removed or rewritten."""
-        marks = ','.join('?' * len(namespaces))
-        return tuple(tuple(row) for row in self._select(
-            f"""SELECT namespace, COUNT(*), MAX(updated), TOTAL(julianday(updated))
-                FROM sports_records
-                WHERE namespace IN ({marks})
-                      AND (namespace<>'source' OR key GLOB 'the_odds_api_game_v2:*')
-                GROUP BY namespace ORDER BY namespace""",
-            tuple(namespaces), timeout=30, operation='change stamp', label='change_stamp'))
+        """One small query to notice that saved data moved while a view was being built.
+
+        `updated` is stored after `payload`, so reading it makes the database walk the whole
+        record. The large namespaces are therefore compared by record count only.
+        """
+        counted = tuple(name for name in namespaces if name in self.COUNT_ONLY)
+        dated = tuple(name for name in namespaces if name not in self.COUNT_ONLY)
+        parts = []
+        for names, latest in ((counted, "''"), (dated, 'MAX(updated)')):
+            if names:
+                marks = ','.join('?' * len(names))
+                parts.append(f"""SELECT namespace, COUNT(*), {latest} FROM sports_records
+                    WHERE namespace IN ({marks})
+                          AND (namespace<>'source' OR key GLOB 'the_odds_api_game_v2:*')
+                    GROUP BY namespace""")
+        rows = self._select(' UNION ALL '.join(parts) + ' ORDER BY 1', counted + dated,
+                            timeout=20, operation='change stamp', label='change_stamp')
+        return tuple(tuple(row) for row in rows)
 
     def versions(self, *namespaces):
         return tuple((namespace, key, updated) for namespace in namespaces
