@@ -42,16 +42,26 @@ def test_board_cards_match_the_full_board_filtered_to_prizepicks():
     assert ReadSnapshot(SqliteReader()).prizepicks_board_cards() == []
 
 
-def test_change_stamp_moves_on_add_rewrite_and_delete():
+def test_change_stamp_sees_adds_and_deletes_everywhere_and_rewrites_outside_large_namespaces():
     store = SqliteReader()
-    stamp = lambda: store.change_stamp('combo', 'source')
+    stamp = lambda: store.change_stamp('combo', 'board_run', 'source')
+    later = '2026-12-31T00:00:01+00:00'
     store.put('combo', 'a', {})
+    store.put('board_run', 'day', {})
     first = stamp()
     store.put('source', 'unrelated', {})
+    store.put('combo', 'a', {}, later)
     assert stamp() == first
     store.put('combo', 'b', {})
     added = stamp()
-    store.put('combo', 'a', {}, '2026-12-31T00:00:01+00:00')
+    store.put('board_run', 'day', {}, later)
     rewritten = stamp()
     store.db.execute("DELETE FROM sports_records WHERE key='b'")
     assert len({first, added, rewritten, stamp()}) == 4
+
+
+def test_counting_large_namespaces_uses_only_the_index():
+    store = SqliteReader()
+    plan = store.db.execute('EXPLAIN QUERY PLAN SELECT namespace, COUNT(*) FROM sports_records '
+                            "WHERE namespace IN ('combo','forecast') GROUP BY namespace").fetchall()
+    assert 'COVERING INDEX' in str(plan)
