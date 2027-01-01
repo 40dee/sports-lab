@@ -19,6 +19,7 @@ from core.plays import (
     board_sharp_records, board_sources, play_card_data,
 )
 from core.slate import slate_day
+from core.step_timer import StepTimer
 
 
 class BoardChanged(Exception):
@@ -75,25 +76,38 @@ def shown_rows(store, records, rows, positions):
 
 
 def build_plays(store, reference, params):
+    timer = StepTimer('plays')
+    with timer.step('total'):
+        payload = _build_plays(store, reference, params, timer)
+    return payload
+
+
+def _build_plays(store, reference, params, timer):
     day = slate_day(reference)
     # The API store can read just today's rows; other stores load the saved board as before.
     reader = getattr(store, 'board_slate', None)
-    if callable(reader):
-        positions, rows = reader(day)
-    else:
-        positions, rows = None, (store.get('board', 'board') or {}).get('v4_rows') or []
+    with timer.step('board_read'):
+        if callable(reader):
+            positions, rows = reader(day)
+        else:
+            positions, rows = None, (store.get('board', 'board') or {}).get('v4_rows') or []
     is_fantasy = params['stat'] == ('fantasy',)
     view = 'Top plays' if params['view'] == 'model' else 'All props'
-    forecasts, health, coverage, blocked, warnings = board_sources(
-        rows, store, reference, lambda: is_fantasy, forecast_index=forecast_index,
-        saved_forecast_records=saved_forecast_records, fantasy_plays_index=fantasy_plays_index,
-        slate_day=lambda: day, board_live_injuries=board_live_injuries,
-        saved_prediction=saved_prediction, identity=identity,
-    )
+    # `sources` includes the two forecast steps logged inside it.
+    with timer.step('sources'):
+        forecasts, health, coverage, blocked, warnings = board_sources(
+            rows, store, reference, lambda: is_fantasy,
+            forecast_index=timer.timed('forecasts_index', forecast_index),
+            saved_forecast_records=timer.timed('forecasts_read', saved_forecast_records),
+            fantasy_plays_index=fantasy_plays_index,
+            slate_day=lambda: day, board_live_injuries=board_live_injuries,
+            saved_prediction=saved_prediction, identity=identity,
+        )
     if not is_fantasy and 'fantasy' in params['stat']:
-        forecasts.update(fantasy_plays_index(store, rows, forecasts, reference))
+        with timer.step('fantasy_index'):
+            forecasts.update(fantasy_plays_index(store, rows, forecasts, reference))
     stat = STAT_LABELS[params['stat'][0]] if len(params['stat']) == 1 else 'All'
-    records = board_market_records(
+    records = timer.timed('filter_market', board_market_records)(
         rows, blocked, 'Plays', 'Fantasy' if is_fantasy else 'All', stat,
         'PrizePicks', params['q'], 'All upcoming', utc_timestamp=utc_timestamp,
         market_columns=market_columns, today_pregame=partial(today_pregame, reference=reference),
@@ -108,41 +122,47 @@ def build_plays(store, reference, params):
             return (stat_key.get(rendered) in params['stat']
                     or ('pra' in params['stat'] and set(rendered.split(' + ')) == {'PTS', 'REB', 'AST'}))
         records = [card for card in records if selected(card)]
-    records = board_pick_records(
+    records = timer.timed('filter_picks', board_pick_records)(
         records, forecasts, params['line_type'], params['dir'], 'All',
         saved_prediction=saved_prediction, fantasy_weights=fantasy_weights, market_columns=market_columns,
     )
     if positions is not None and records:
-        records, rows = shown_rows(store, records, rows, positions)
-    quotes = saved_quotes(store, day)[0] if records else []
+        records, rows = timer.timed('shown_rows', shown_rows)(store, records, rows, positions)
+    with timer.step('saved_quotes'):
+        quotes = saved_quotes(store, day)[0] if records else []
     sharp = {'Sharp aligned': '✓ Sharp aligned (53.5%+)', 'Sharp 54%+': '🔥 Sharp +EV (54%+)'}
     sharp_infos = {}
     if params['sharp'] != ('All',):
-        records, sharp_infos = board_sharp_records(
+        records, sharp_infos = timer.timed('sharp_filter', board_sharp_records)(
             rows, quotes, records, forecasts, params['sharp'], engine_team_key=engine_team_key,
             identity=identity, consensus_edge_info=consensus_edge_info, saved_prediction=saved_prediction,
             consensus_matches_filter=lambda info, modes: any(consensus_matches_filter(info, sharp[mode])
                                                              for mode in modes),
         )
-    checks = dict(store.items('odds_refresh'))
+    with timer.step('line_checks'):
+        checks = dict(store.items('odds_refresh'))
     freshness = partial(line_freshness, reference=reference)
     verified = []
     if view == 'Top plays':
-        records, verified = board_ready_records(
+        records, verified = timer.timed('ready', board_ready_records)(
             records, forecasts, health, checks, identity=identity, player_health_key=player_health_key,
             line_freshness=freshness, pick_is_selectable=pick_is_selectable,
         )
     else:
         records.sort(key=lambda card: (str(card['Player']), ui_stat(card), float(card['Line'])))
-    records, hidden = board_ordered_records(
+    records, hidden = timer.timed('order', board_ordered_records)(
         records, forecasts, 'Plays', view, params['group_alt'], sharp_infos, 'Model score',
         identity=identity, pick_is_selectable=pick_is_selectable, utc_timestamp=utc_timestamp,
         ui_stat=ui_stat, earliest_game_first=earliest_game_first, consensus_sort_records=consensus_sort_records,
     )
     consensus = partial(consensus_edge_info, board_rows=rows, saved_quote_rows=quotes)
-    cards = [list_card(card, saved_prediction(forecasts, card), health, checks, store,
-                       warnings.get(card_news_key(card), ''), freshness=freshness, consensus=consensus)
-             for card in records]
+    # `consensus` (the sportsbook comparison) is part of `cards`.
+    consensus = timer.summed('consensus', consensus)
+    with timer.step('cards', count=len(records)):
+        cards = [list_card(card, saved_prediction(forecasts, card), health, checks, store,
+                           warnings.get(card_news_key(card), ''), freshness=freshness, consensus=consensus)
+                 for card in records]
+    timer.report()
     return {'board': {'day': day, 'coverage': coverage, 'hidden_alternates': hidden,
                       'needs_verification': len(records) - len(verified) if view == 'Top plays' else None},
             'cards': cards}

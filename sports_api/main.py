@@ -25,6 +25,7 @@ from fastapi.responses import JSONResponse, Response
 from core.slate import slate_day
 from core.board_payload import BoardChanged, build_plays
 from core.combo_payload import build_combos
+from core.step_timer import StepTimer
 from sports_api.board import ReadSnapshot, combo_params, load_status, plays_params, read_params
 from sports_api.combo_research import RESEARCH_NAMESPACES, RESEARCH_SECTIONS, build_combo_research
 from sports_api.meta import with_ages
@@ -300,13 +301,17 @@ def create_app(store=None):
     def plays(request: Request):
         filters, include, columns, limit, cursor = plays_params(request.query_params, bad_param, positive_int)
         reference = datetime.now(timezone.utc)
-        payload, ready, stale, settling = board_response(
-            request, ('plays', digest(filters)), reference,
-            ('board', 'forecast', 'health', 'coverage', 'injury_news', 'odds_refresh',
-             'monte_carlo_results', 'calculation_status', 'source'),
-            lambda db: build_plays(db, reference, filters),
-        )
-        rev = digest([payload, ready])
+        timer = StepTimer('plays_request')
+        # Covers the build plus the status and change checks around it.
+        with timer.step('board_response'):
+            payload, ready, stale, settling = board_response(
+                request, ('plays', digest(filters)), reference,
+                ('board', 'forecast', 'health', 'coverage', 'injury_news', 'odds_refresh',
+                 'monte_carlo_results', 'calculation_status', 'source'),
+                lambda db: build_plays(db, reference, filters),
+            )
+        with timer.step('revision'):
+            rev = digest([payload, ready])
         offset = 0
         if cursor:
             pin, separator, index = cursor.partition('.')
@@ -323,8 +328,9 @@ def create_app(store=None):
                       if key != 'result' or key in include} for card in cards]
         page = {'next': f'{rev}.{offset + limit}' if offset + limit < len(payload['cards']) else None}
         params = {**filters, 'limit': limit, 'cursor': cursor, 'include': include, 'cols': columns}
-        return success(request, {'board': payload['board'], 'cards': cards}, rev, params, page,
-                       stale=stale, settling=settling, extra_meta={'preparation_complete': ready})
+        with timer.step('serialize'):
+            return success(request, {'board': payload['board'], 'cards': cards}, rev, params, page,
+                           stale=stale, settling=settling, extra_meta={'preparation_complete': ready})
 
     @app.get('/v1/combos')
     def combos(request: Request):
