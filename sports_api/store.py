@@ -140,7 +140,7 @@ class TursoReader:
     def items(self, namespace):
         return [(key, json.loads(value)) for key, value in self._pages('payload', namespace)]
 
-    def _projected_pages(self, namespace, expression, size=2000):
+    def _projected_pages(self, namespace, expression, size=500):
         """Page a namespace `size` keys at a time, selecting only `expression` from each record."""
         cursor = ''
         page = 0
@@ -153,7 +153,7 @@ class TursoReader:
                        WHERE namespace=? AND key>? ORDER BY key LIMIT {size}
                    )
                    SELECT key,{expression} FROM page ORDER BY key""",
-                (namespace, cursor), operation=f'{namespace} projected page')
+                (namespace, cursor), timeout=20, operation=f'{namespace} projected page')
             log_page(namespace, 'projected', page, started, len(rows))
             yield from rows
             if len(rows) < size:
