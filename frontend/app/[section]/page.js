@@ -38,6 +38,13 @@ function Plays({ payload }) {
   );
 }
 
+// Suggested and played legs keep their details under `card`; saved Goblin pairs keep them on the leg.
+function legText(leg) {
+  const player = leg.player ?? leg.card?.Player ?? '—';
+  const line = leg.line ?? leg.card?.Line ?? '—';
+  return `${player} · ${leg.direction} ${line} ${leg.stat_group ?? leg.card?.Stat ?? ''}`.trim();
+}
+
 function Combos({ data }) {
   return [['suggestions', 'Standard suggestions'], ['goblin', 'Goblin'], ['played', 'Played combos']]
     .map(([key, label]) => (
@@ -45,7 +52,7 @@ function Combos({ data }) {
         <h2>{label}</h2>
         <Table columns={['Slate', 'Legs']} rows={(data[key] ?? []).map((combo) => [
           combo.id, combo.day,
-          (combo.legs ?? []).map((leg) => `${leg.player} · ${leg.direction} ${leg.line} ${leg.stat_group ?? ''}`).join(' / '),
+          (combo.legs ?? []).map(legText).join(' / '),
         ])} />
       </section>
     ));
