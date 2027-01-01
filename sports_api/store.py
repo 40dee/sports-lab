@@ -140,8 +140,8 @@ class TursoReader:
     def items(self, namespace):
         return [(key, json.loads(value)) for key, value in self._pages('payload', namespace)]
 
-    def _projected_pages(self, namespace, expression):
-        """Page a namespace 200 keys at a time, selecting only `expression` from each record."""
+    def _projected_pages(self, namespace, expression, size=2000):
+        """Page a namespace `size` keys at a time, selecting only `expression` from each record."""
         cursor = ''
         page = 0
         while True:
@@ -150,13 +150,13 @@ class TursoReader:
             rows = self._select(
                 f"""WITH page AS MATERIALIZED (
                        SELECT key,payload FROM sports_records
-                       WHERE namespace=? AND key>? ORDER BY key LIMIT 200
+                       WHERE namespace=? AND key>? ORDER BY key LIMIT {size}
                    )
                    SELECT key,{expression} FROM page ORDER BY key""",
                 (namespace, cursor), operation=f'{namespace} projected page')
             log_page(namespace, 'projected', page, started, len(rows))
             yield from rows
-            if len(rows) < 200:
+            if len(rows) < size:
                 return
             cursor = rows[-1][0]
 
@@ -286,15 +286,31 @@ class TursoReader:
                     return
                 cursor = rows[-1][0]
 
+    # Everything combo_live_check reads from a board card; each row carries much more.
+    BOARD_CARD_FIELDS = (
+        'Fixture ID', 'Platform', 'Player', 'Game', 'Stat Key', 'Period', 'Line', 'Line Type',
+        'Start (UTC)', 'Tier Source', 'Tier Fetched At', 'Tier Observed At', 'Odds checked (UTC)',
+    )
+
     def prizepicks_board_cards(self):
-        """PrizePicks rows of the saved board, without downloading every sportsbook's rows."""
+        """PrizePicks rows of the saved board, trimmed to the fields the eligibility check uses."""
+        fields = ','.join(f"""'{name}', card.value -> '$."{name}"'""" for name in self.BOARD_CARD_FIELDS)
         rows = self._select(
-            """SELECT card.value FROM sports_records AS r, json_each(r.payload, '$.v4_rows') AS card
-               WHERE r.namespace='board' AND r.key='board'
-                     AND lower(card.value ->> '$.Platform')='prizepicks'
-               ORDER BY card.key""",
+            f"""SELECT json_object({fields}), card.value -> '$."Available Sides"'
+                FROM sports_records AS r, json_each(r.payload, '$.v4_rows') AS card
+                WHERE r.namespace='board' AND r.key='board'
+                      AND lower(card.value ->> '$.Platform')='prizepicks'
+                ORDER BY card.key""",
             timeout=15, operation='board PrizePicks cards', label='namespace=board cards=prizepicks')
-        return [json.loads(row[0]) for row in rows]
+        cards = []
+        for fields_json, sides in rows:
+            card = json.loads(fields_json)
+            # A missing list and a null one mean different things, so only add it when saved.
+            if sides is not None:
+                card['Available Sides'] = json.loads(sides)
+            cards.append(card)
+        LOG.info('store_board_cards rows=%d rss_mib=%.1f', len(cards), memory_mib())
+        return cards
 
     def change_stamp(self, *namespaces):
         """One small query that differs when any record is added, removed or rewritten."""

@@ -74,7 +74,7 @@ class CombosMemoryTests(unittest.TestCase):
         compact = build_combos(store, None, self.sections)
         self.assertEqual(compact, build_combos(FullReads(store), None, self.sections))
         self.assertGreater(sum(row['Settled combos'] for row in compact['hit_rates']), 0)
-        self.assertLessEqual(store.largest, 200)
+        self.assertLessEqual(store.largest, 2000)
 
     def test_goblin_pairs_match_the_full_read(self):
         card = {'Player': 'A', 'Stat': 'Fantasy Score', 'Line': 20.5, 'Line Type': 'Goblin'}
