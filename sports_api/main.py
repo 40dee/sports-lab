@@ -37,6 +37,7 @@ from sports_api.results_cache import (
     BUSY_RETRY_SECONDS, RESULTS_TIMEOUT, ResultsBusy, ResultsCache, check_deadline, memory_mib,
     monotonic as results_clock,
 )
+from sports_api.single_build import SingleBuild
 from sports_api.settings import PANELS, PANEL_BY_ID, TOOLS, panel_data, settings_shell, public_config
 from sports_api.store import TursoReader, UpstreamTimeout, UpstreamUnavailable
 
@@ -142,6 +143,7 @@ def create_app(store=None):
     app.state.results_cache = results_cache
     cache_lock = Lock()
     combo_build_lock = Lock()
+    plays_builds = SingleBuild()
     tool_calls = deque()
     tool_lock = Lock()
     health = {}
@@ -302,14 +304,18 @@ def create_app(store=None):
         filters, include, columns, limit, cursor = plays_params(request.query_params, bad_param, positive_int)
         reference = datetime.now(timezone.utc)
         timer = StepTimer('plays_request')
-        # Covers the build plus the status and change checks around it.
+        key = ('plays', digest(filters))
+        # Covers any wait for another build, then the status and change checks around this one.
         with timer.step('board_response'):
-            payload, ready, stale, settling = board_response(
-                request, ('plays', digest(filters)), reference,
+            # Two Plays builds at once exceed the memory limit.
+            (payload, ready, stale, settling), shared = plays_builds.run(key, lambda: board_response(
+                request, key, reference,
                 ('board', 'forecast', 'health', 'coverage', 'injury_news', 'odds_refresh',
                  'monte_carlo_results', 'calculation_status', 'source'),
                 lambda db: build_plays(db, reference, filters),
-            )
+            ))
+        if shared:
+            request.state.cache = 'shared'
         with timer.step('revision'):
             rev = digest([payload, ready])
         offset = 0
