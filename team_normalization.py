@@ -1,6 +1,7 @@
 """Canonical NBA team identities; unknown or ambiguous aliases fail closed."""
 import re
 import unicodedata
+from functools import lru_cache
 
 def _key(name):
     return re.sub(r"[^a-z0-9]", "", unicodedata.normalize("NFKD", str(name or "")).lower())
@@ -15,4 +16,10 @@ for _code, *_names in [["ATL","Atlanta Hawks","Atlanta","Hawks"],["BOS","Boston 
 
 def normalize_team(name):
     """Return a canonical three-letter NBA code, or empty string if unknown."""
+    return _team_code(str(name or ""))
+
+
+# Board comparisons ask for the same few names many thousands of times.
+@lru_cache(maxsize=1024)
+def _team_code(name):
     return _ALIASES.get(_key(name), "")

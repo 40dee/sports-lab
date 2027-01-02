@@ -63,6 +63,30 @@ def line_edge_info(card, result, board_rows, saved_quote_rows=(), *, compare=eng
     return edge
 
 
+def consensus_by_game(board_rows, saved_quote_rows=(), *, team_key=engine_team_key):
+    """`consensus_edge_info` for many cards, scanning only each card's own game.
+
+    The comparison already discards rows from every other game, so grouping once
+    up front gives the same answer without re-reading the whole slate per card.
+    """
+    from market_compare import matchup_key
+
+    def by_game(rows):
+        games = {}
+        for row in rows:
+            game = matchup_key(row.get('Game'), team_key)
+            if game:
+                games.setdefault(game, []).append(row)
+        return games
+
+    board, saved = by_game(board_rows), by_game(saved_quote_rows)
+
+    def info(card, result):
+        game = matchup_key(card.get('Game'), team_key)
+        return consensus_edge_info(card, result, board.get(game, []), saved.get(game, []))
+    return info
+
+
 def consensus_matches_filter(info, mode):
     return info.get('aligned',False) if mode=='✓ Sharp aligned (53.5%+)' else bool(info.get('sharp_ev') or info.get('line_edge')) if mode=='🔥 Sharp +EV (54%+)' else True
 
