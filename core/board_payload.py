@@ -13,7 +13,9 @@ from core.play_evidence import (
     pick_is_selectable, pick_side_note, player_health_key, saved_forecast_records,
     saved_prediction, today_pregame, ui_name, ui_number, ui_photo, ui_stat,
 )
-from core.play_markets import consensus_edge_info, consensus_matches_filter, consensus_sort_records
+from core.play_markets import (
+    consensus_by_game, consensus_edge_info, consensus_matches_filter, consensus_sort_records,
+)
 from core.plays import (
     board_market_records, board_ordered_records, board_pick_records, board_ready_records,
     board_sharp_records, board_sources, play_card_data,
@@ -155,7 +157,8 @@ def _build_plays(store, reference, params, timer):
         identity=identity, pick_is_selectable=pick_is_selectable, utc_timestamp=utc_timestamp,
         ui_stat=ui_stat, earliest_game_first=earliest_game_first, consensus_sort_records=consensus_sort_records,
     )
-    consensus = partial(consensus_edge_info, board_rows=rows, saved_quote_rows=quotes)
+    with timer.step('group_games'):
+        consensus = consensus_by_game(rows, quotes)
     # `consensus` (the sportsbook comparison) is part of `cards`.
     consensus = timer.summed('consensus', consensus)
     with timer.step('cards', count=len(records)):
