@@ -77,14 +77,14 @@ def shown_rows(store, records, rows, positions):
     return cards, comparisons
 
 
-def build_plays(store, reference, params):
+def build_plays(store, reference, params, unverified=None):
     timer = StepTimer('plays')
     with timer.step('total'):
-        payload = _build_plays(store, reference, params, timer)
+        payload = _build_plays(store, reference, params, timer, unverified)
     return payload
 
 
-def _build_plays(store, reference, params, timer):
+def _build_plays(store, reference, params, timer, unverified):
     day = slate_day(reference)
     # The API store can read just today's rows; other stores load the saved board as before.
     reader = getattr(store, 'board_slate', None)
@@ -152,6 +152,9 @@ def _build_plays(store, reference, params, timer):
         )
     else:
         records.sort(key=lambda card: (str(card['Player']), ui_stat(card), float(card['Line'])))
+    if unverified is not None and view == 'Top plays':
+        ready_ids = {identity(card) for card in verified}
+        unverified.update(identity(card) for card in records if identity(card) not in ready_ids)
     records, hidden = timer.timed('order', board_ordered_records)(
         records, forecasts, 'Plays', view, params['group_alt'], sharp_infos, 'Model score',
         identity=identity, pick_is_selectable=pick_is_selectable, utc_timestamp=utc_timestamp,

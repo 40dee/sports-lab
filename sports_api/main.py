@@ -2,6 +2,7 @@
 
 import asyncio
 from collections import deque
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from hmac import compare_digest
@@ -37,6 +38,7 @@ from sports_api.results_cache import (
     BUSY_RETRY_SECONDS, RESULTS_TIMEOUT, ResultsBusy, ResultsCache, check_deadline, memory_mib,
     monotonic as results_clock,
 )
+from sports_api.plays_prepared import Preparing, PreparedPlays
 from sports_api.single_build import SingleBuild
 from sports_api.settings import PANELS, PANEL_BY_ID, TOOLS, panel_data, settings_shell, public_config
 from sports_api.store import TursoReader, UpstreamTimeout, UpstreamUnavailable
@@ -46,6 +48,12 @@ from sports_api.store import TursoReader, UpstreamTimeout, UpstreamUnavailable
 LOG = logging.getLogger('uvicorn.error')
 PRIVATE = 'private, max-age=0, must-revalidate'
 CHART_FIELDS = ('date', 'result', 'player', 'prop', 'fmt')
+# What the Plays page asks for when no filter is chosen.
+DEFAULT_PLAYS = {'view': 'model', 'line_type': 'Standard', 'dir': 'All', 'group_alt': False,
+                 'stat': (), 'sharp': ('All',), 'q': ''}
+PLAYS_NAMESPACES = ('board', 'forecast', 'health', 'coverage', 'injury_news', 'odds_refresh',
+                    'monte_carlo_results', 'calculation_status', 'source')
+PREPARING_RETRY_SECONDS = 20
 
 
 def authorized(header):
@@ -135,8 +143,15 @@ def success(request, data, rev, params, page=None, *, stale=False, settling=Fals
     return JSONResponse(json_safe(envelope), headers=headers)
 
 
-def create_app(store=None):
-    app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
+def create_app(store=None, *, prepare_plays=False):
+    @asynccontextmanager
+    async def lifespan(_):
+        if prepared is not None:
+            prepared.refresh()
+        yield
+
+    prepared = None
+    app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None, lifespan=lifespan)
     app.add_middleware(GZipMiddleware, minimum_size=0)
     data_cache = {}
     results_cache = ResultsCache()
@@ -262,7 +277,7 @@ def create_app(store=None):
         rev = digest([cached[1], data['is_stale']])
         return success(request, data, rev, {}, stale=stale)
 
-    def board_response(request, key, reference, namespaces, build):
+    def board_response(key, reference, namespaces, build):
         day = slate_day(reference)
         with cache_lock:
             saved = completed.get(key)
@@ -299,6 +314,24 @@ def create_app(store=None):
                 return payload, True, False, False
         return payload, True, False, True
 
+    def plays_build(key, reference, filters, unverified=None):
+        def build(db):
+            # Share the heavy-work lock with Combos so the two never build together.
+            with combo_build_lock:
+                return build_plays(db, reference, filters, unverified)
+        return board_response(key, reference, PLAYS_NAMESPACES, build)
+
+    def prepare_default_plays():
+        key = ('plays', digest(DEFAULT_PLAYS))
+        unverified = set()
+        result, _ = plays_builds.run(('prepare',) + key, lambda: plays_build(
+            key, datetime.now(timezone.utc), DEFAULT_PLAYS, unverified))
+        return (*result, unverified)
+
+    if prepare_plays:
+        prepared = PreparedPlays(prepare_default_plays)
+        app.state.prepared_plays = prepared
+
     @app.get('/v1/plays')
     def plays(request: Request):
         filters, include, columns, limit, cursor = plays_params(request.query_params, bad_param, positive_int)
@@ -307,15 +340,19 @@ def create_app(store=None):
         key = ('plays', digest(filters))
         # Covers any wait for another build, then the status and change checks around this one.
         with timer.step('board_response'):
-            # Two Plays builds at once exceed the memory limit.
-            (payload, ready, stale, settling), shared = plays_builds.run(key, lambda: board_response(
-                request, key, reference,
-                ('board', 'forecast', 'health', 'coverage', 'injury_news', 'odds_refresh',
-                 'monte_carlo_results', 'calculation_status', 'source'),
-                lambda db: build_plays(db, reference, filters),
-            ))
-        if shared:
-            request.state.cache = 'shared'
+            if prepared is not None and filters == DEFAULT_PLAYS:
+                try:
+                    payload, ready, stale, settling = prepared.get(reference)
+                except Preparing:
+                    raise APIError(503, 'plays_preparing', 'Plays is being prepared. Try again shortly.',
+                                   headers={'Retry-After': str(PREPARING_RETRY_SECONDS)}) from None
+                request.state.cache = 'prepared'
+            else:
+                # Two Plays builds at once exceed the memory limit.
+                (payload, ready, stale, settling), shared = plays_builds.run(
+                    key, lambda: plays_build(key, reference, filters))
+                if shared:
+                    request.state.cache = 'shared'
         with timer.step('revision'):
             rev = digest([payload, ready])
         offset = 0
@@ -347,7 +384,7 @@ def create_app(store=None):
             started = monotonic()
             LOG.info('combos_start request_id=%s rss_mib=%.1f', request.state.id, memory_mib())
             payload, ready, stale, settling = board_response(
-                request, ('combos', sections), reference,
+                ('combos', sections), reference,
                 ('combo_suggestions', 'combo', 'combo_grade', 'combo_played', 'combo_actual',
                  'goblin_combo', 'forecast', 'grade', 'injury_news', 'board', 'board_run', 'coverage',
                  'health', 'odds_refresh'),
@@ -576,4 +613,4 @@ def create_app(store=None):
     return app
 
 
-app = create_app()
+app = create_app(prepare_plays=True)

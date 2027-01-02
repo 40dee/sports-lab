@@ -25,3 +25,9 @@ test('other errors keep their existing messages', () => {
   assert.match(failureView(apiError(500, null, null)).message, /couldn’t load/);
   assert.match(failureView(apiError(503, body('upstream_unavailable'), null)).message, /couldn’t load/);
 });
+
+test('plays_preparing explains the wait and keeps Retry-After', () => {
+  const view = failureView(apiError(503, body('plays_preparing'), '20'));
+  assert.equal(view.message, 'Preparing Plays. This takes about a minute.');
+  assert.equal(view.wait, 20);
+});
